@@ -2193,6 +2193,8 @@ func TestValidate_PackageDotSegments(t *testing.T) {
 		{"pypi version is dot-dot", model.RegistryTypePyPI, "test-package", "..", "packages[0].version"},
 		{"nuget version is dot-dot", model.RegistryTypeNuGet, "Test.Package", "..", "packages[0].version"},
 		{"cargo version is dot-dot", model.RegistryTypeCargo, "test-crate", "..", "packages[0].version"},
+		{"rubygems identifier is dot-dot", model.RegistryTypeRubyGems, "..", "1.0.0", "packages[0].identifier"},
+		{"rubygems version is dot-dot", model.RegistryTypeRubyGems, "test-gem", "..", "packages[0].version"},
 		{"mcpb version label with build metadata", model.RegistryTypeMCPB, mcpbURL, ".+build", ""},
 		{"mcpb version is dot-dot", model.RegistryTypeMCPB, mcpbURL, "..", ""},
 		{"identifier is three dots", model.RegistryTypeNPM, "...", "1.0.0", ""},
@@ -2203,10 +2205,11 @@ func TestValidate_PackageDotSegments(t *testing.T) {
 	}
 
 	baseURLs := map[string]string{
-		model.RegistryTypeNPM:   model.RegistryURLNPM,
-		model.RegistryTypePyPI:  model.RegistryURLPyPI,
-		model.RegistryTypeNuGet: model.RegistryURLNuGet,
-		model.RegistryTypeCargo: model.RegistryURLCrates,
+		model.RegistryTypeNPM:      model.RegistryURLNPM,
+		model.RegistryTypePyPI:     model.RegistryURLPyPI,
+		model.RegistryTypeNuGet:    model.RegistryURLNuGet,
+		model.RegistryTypeCargo:    model.RegistryURLCrates,
+		model.RegistryTypeRubyGems: model.RegistryURLRubyGems,
 	}
 
 	for _, tt := range tests {
