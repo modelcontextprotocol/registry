@@ -61,8 +61,8 @@ func validatePyPIPackage(ctx context.Context, pkg model.Package, serverName stri
 	client := &http.Client{Timeout: 10 * time.Second}
 
 	// PathEscape encodes "/" so the identifier or version cannot add path
-	// segments. It leaves a bare "." or ".." as is; on publish and edit,
-	// validatePackageField rejects those before this runs.
+	// segments. It leaves a bare "." or ".." as is; the write preflight in
+	// ValidateWriteRequest rejects those before this runs.
 	fetchURL := fmt.Sprintf("%s/pypi/%s/%s/json",
 		pkg.RegistryBaseURL,
 		url.PathEscape(pkg.Identifier),

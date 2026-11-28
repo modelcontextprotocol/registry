@@ -217,7 +217,7 @@ func validateReadme(ctx context.Context, serverName, lowerID, lowerVersion strin
 
 	// Replace placeholders in the template. PathEscape both the id and version
 	// so a publisher cannot add path segments with "/". A bare "." or ".." is
-	// left as is; on publish and edit, validatePackageField rejects those,
+	// left as is; the write preflight in ValidateWriteRequest rejects those,
 	// including a version that is only "." or ".." once build metadata is
 	// dropped, before this runs.
 	readmeURL := strings.ReplaceAll(readmeURLTemplate, "{lower_id}", url.PathEscape(lowerID))
@@ -281,8 +281,8 @@ func validatePackageExists(ctx context.Context, lowerID, lowerVersion string, cl
 
 	// Fetch the package content index to check if package ID and version exist.
 	// PathEscape encodes "/" so the identifier cannot add path segments. It
-	// leaves a bare "." or ".." as is; on publish and edit,
-	// validatePackageField rejects those before this runs.
+	// leaves a bare "." or ".." as is; the write preflight in
+	// ValidateWriteRequest rejects those before this runs.
 	indexURL := fmt.Sprintf("%s/%s/index.json", strings.TrimRight(packageBaseURL, "/"), url.PathEscape(lowerID))
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, indexURL, nil)

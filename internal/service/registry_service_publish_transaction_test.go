@@ -6,9 +6,11 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 
 	"github.com/modelcontextprotocol/registry/internal/config"
 	"github.com/modelcontextprotocol/registry/internal/database"
+	"github.com/modelcontextprotocol/registry/internal/validators"
 	apiv0 "github.com/modelcontextprotocol/registry/pkg/api/v0"
 	"github.com/modelcontextprotocol/registry/pkg/model"
 )
@@ -158,6 +161,104 @@ func TestUpdateServerValidatesBeforeOpeningTransaction(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Zero(t, db.transactions)
+}
+
+// countingTransport counts outbound HTTP requests and answers none of them.
+type countingTransport struct {
+	requests atomic.Int32
+}
+
+func (c *countingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	c.requests.Add(1)
+	return nil, errors.New("outbound request refused by test transport")
+}
+
+// stubDefaultTransport routes the npm, PyPI, NuGet, cargo, MCPB and OSV
+// clients, which leave Transport unset and so use http.DefaultTransport,
+// through a countingTransport for the duration of t. OCI lookups go through
+// go-containerregistry's own transport and are not counted, so no case below
+// uses an OCI package.
+func stubDefaultTransport(t *testing.T) *countingTransport {
+	t.Helper()
+	transport := &countingTransport{}
+	previous := http.DefaultTransport
+	http.DefaultTransport = transport
+	t.Cleanup(func() { http.DefaultTransport = previous })
+	return transport
+}
+
+// The importer hands records from a /v0/servers source straight to
+// CreateServer without running ValidateServerJSON, so the dot-segment check has
+// to hold in ValidateWriteRequest itself, before any registry or OSV request.
+// Edits go through the same check, including edits of a deleted version, which
+// skip registry validation altogether.
+func TestWritesRejectDotSegmentPackageBeforeOutboundRequests(t *testing.T) {
+	packages := []struct {
+		name string
+		pkg  model.Package
+	}{
+		{"npm identifier", model.Package{RegistryType: model.RegistryTypeNPM, Identifier: "..", Version: "1.0.0"}},
+		{"pypi version", model.Package{RegistryType: model.RegistryTypePyPI, Identifier: "example", Version: ".."}},
+		{"nuget version with build metadata", model.Package{RegistryType: model.RegistryTypeNuGet, Identifier: "Example.Package", Version: "..+build"}},
+	}
+	writes := []struct {
+		name  string
+		write func(RegistryService, *apiv0.ServerJSON) error
+	}{
+		{"create", func(svc RegistryService, req *apiv0.ServerJSON) error {
+			_, err := svc.CreateServer(context.Background(), req)
+			return err
+		}},
+		{"update", func(svc RegistryService, req *apiv0.ServerJSON) error {
+			previous := &apiv0.ServerResponse{Server: *req, Meta: apiv0.ResponseMeta{Official: &apiv0.RegistryExtensions{Status: model.StatusActive}}}
+			_, err := svc.UpdateServer(context.Background(), previous, req, nil)
+			return err
+		}},
+		{"update deleted version", func(svc RegistryService, req *apiv0.ServerJSON) error {
+			previous := &apiv0.ServerResponse{Server: *req, Meta: apiv0.ResponseMeta{Official: &apiv0.RegistryExtensions{Status: model.StatusDeleted}}}
+			_, err := svc.UpdateServer(context.Background(), previous, req, nil)
+			return err
+		}},
+	}
+	cfg := &config.Config{EnableRegistryValidation: true, MalwareCheckMode: config.MalwareCheckEnforce}
+
+	for _, w := range writes {
+		for _, p := range packages {
+			t.Run(w.name+"/"+p.name, func(t *testing.T) {
+				transport := stubDefaultTransport(t)
+				db := &countingDB{}
+				svc := NewRegistryService(db, cfg)
+
+				err := w.write(svc, &apiv0.ServerJSON{
+					Name:        "io.github.example/dot-segment",
+					Description: "server used to assert dot segments are refused before outbound requests",
+					Version:     "1.0.0",
+					Packages:    []model.Package{p.pkg},
+				})
+
+				require.ErrorIs(t, err, validators.ErrPackageDotSegment)
+				assert.Zero(t, transport.requests.Load(), "no registry or OSV request may be made for a dot-segment package")
+				assert.Zero(t, db.transactions)
+			})
+		}
+	}
+
+	// Control: the same setup with an ordinary package does reach the
+	// transport, so a zero count above means the request was never made.
+	t.Run("ordinary package reaches the transport", func(t *testing.T) {
+		transport := stubDefaultTransport(t)
+		svc := NewRegistryService(&countingDB{}, cfg)
+
+		_, err := svc.CreateServer(context.Background(), &apiv0.ServerJSON{
+			Name:        "io.github.example/dot-segment",
+			Description: "server used to assert dot segments are refused before outbound requests",
+			Version:     "1.0.0",
+			Packages:    []model.Package{{RegistryType: model.RegistryTypeNPM, Identifier: "example", Version: "1.0.0"}},
+		})
+
+		require.Error(t, err)
+		assert.NotZero(t, transport.requests.Load())
+	})
 }
 
 // slowBeginDB simulates a starved connection pool: pool.Begin blocks before the
