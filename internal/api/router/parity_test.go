@@ -85,6 +85,34 @@ func parityCases() []parityCase {
 			},
 		},
 		{
+			name:          "package-dot-segment",
+			wantPath:      "packages[0].identifier",
+			wantReference: "package-field-is-dot-segment",
+			wantMessage:   validators.ErrPackageDotSegment.Error(),
+			mutate: func(s *apiv0.ServerJSON) {
+				s.Packages = []model.Package{{
+					RegistryType: model.RegistryTypeNPM,
+					Identifier:   "..",
+					Version:      "1.0.0",
+					Transport:    model.Transport{Type: model.TransportTypeStdio},
+				}}
+			},
+		},
+		{
+			name:          "nuget-version-dot-segment",
+			wantPath:      "packages[0].version",
+			wantReference: "package-field-is-dot-segment",
+			wantMessage:   validators.ErrPackageDotSegment.Error(),
+			mutate: func(s *apiv0.ServerJSON) {
+				s.Packages = []model.Package{{
+					RegistryType: model.RegistryTypeNuGet,
+					Identifier:   "Example.Package",
+					Version:      "..+build",
+					Transport:    model.Transport{Type: model.TransportTypeStdio},
+				}}
+			},
+		},
+		{
 			name:          "distinct-package-ownership-limit",
 			registryOnly:  true,
 			wantPath:      "packages[16]",

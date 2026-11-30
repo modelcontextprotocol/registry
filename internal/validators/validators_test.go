@@ -2175,6 +2175,74 @@ func createValidServerWithPackageArgument(arg model.Argument) apiv0.ServerJSON {
 	return server
 }
 
+func TestValidate_PackageDotSegments(t *testing.T) {
+	const mcpbURL = "https://github.com/example/mcp/releases/download/v1.0.0/server.mcpb"
+	tests := []struct {
+		name         string
+		registryType string
+		identifier   string
+		version      string
+		errorPath    string // empty means the package is valid
+	}{
+		{"identifier is dot", model.RegistryTypeNPM, ".", "1.0.0", "packages[0].identifier"},
+		{"identifier is dot-dot", model.RegistryTypeNPM, "..", "1.0.0", "packages[0].identifier"},
+		{"version is dot", model.RegistryTypeNPM, "test-package", ".", "packages[0].version"},
+		{"version is dot-dot", model.RegistryTypeNPM, "test-package", "..", "packages[0].version"},
+		{"nuget version is dot-dot with build metadata", model.RegistryTypeNuGet, "Test.Package", "..+build", "packages[0].version"},
+		{"nuget version is dot with build metadata", model.RegistryTypeNuGet, "Test.Package", ".+x", "packages[0].version"},
+		{"pypi version is dot-dot", model.RegistryTypePyPI, "test-package", "..", "packages[0].version"},
+		{"nuget version is dot-dot", model.RegistryTypeNuGet, "Test.Package", "..", "packages[0].version"},
+		{"cargo version is dot-dot", model.RegistryTypeCargo, "test-crate", "..", "packages[0].version"},
+		{"mcpb version label with build metadata", model.RegistryTypeMCPB, mcpbURL, ".+build", ""},
+		{"mcpb version is dot-dot", model.RegistryTypeMCPB, mcpbURL, "..", ""},
+		{"identifier is three dots", model.RegistryTypeNPM, "...", "1.0.0", ""},
+		{"identifier with leading dot", model.RegistryTypeNPM, ".pkg", "1.0.0", ""},
+		{"identifier with dots", model.RegistryTypeNPM, "a.b", "1.0.0", ""},
+		{"scoped identifier", model.RegistryTypeNPM, "@scope/pkg", "1.0.0", ""},
+		{"prerelease version", model.RegistryTypeNPM, "test-package", "1.2.3-rc.1", ""},
+	}
+
+	baseURLs := map[string]string{
+		model.RegistryTypeNPM:   model.RegistryURLNPM,
+		model.RegistryTypePyPI:  model.RegistryURLPyPI,
+		model.RegistryTypeNuGet: model.RegistryURLNuGet,
+		model.RegistryTypeCargo: model.RegistryURLCrates,
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := apiv0.ServerJSON{
+				Schema:      model.CurrentSchemaURL,
+				Name:        "com.example/test-server",
+				Description: "A test server",
+				Version:     "1.0.0",
+				Packages: []model.Package{
+					{
+						Identifier:      tt.identifier,
+						RegistryType:    tt.registryType,
+						RegistryBaseURL: baseURLs[tt.registryType],
+						Version:         tt.version,
+						Transport: model.Transport{
+							Type: "stdio",
+						},
+					},
+				},
+			}
+
+			// /validate runs ValidationAll, which includes the write preflight.
+			result := validators.ValidateServerJSON(&server, validators.ValidationAll)
+			if tt.errorPath == "" {
+				assert.NoError(t, result.FirstError())
+				return
+			}
+			require.Len(t, result.Issues, 1)
+			assert.Equal(t, tt.errorPath, result.Issues[0].Path)
+			assert.Equal(t, "package-field-is-dot-segment", result.Issues[0].Reference)
+			assert.Contains(t, result.Issues[0].Message, validators.ErrPackageDotSegment.Error())
+		})
+	}
+}
+
 func TestValidateTitle(t *testing.T) {
 	tests := []struct {
 		name          string

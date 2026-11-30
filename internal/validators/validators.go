@@ -708,10 +708,10 @@ const (
 	collectAllIssues
 )
 
-// validateWritePreflight checks the local limits enforced on writes before any
+// validateWritePreflight checks the local rules enforced on writes before any
 // external registry, malware, DNS, or database work begins. Both ValidateServerJSON
-// (/validate) and ValidateWriteRequest (publish and edit) call this single function
-// so local submission and preflight budget rules are defined in one place.
+// (/validate) and ValidateWriteRequest (publish, edit, and import) call this single
+// function so local submission and preflight budget rules are defined in one place.
 func validateWritePreflight(req *apiv0.ServerJSON, opts ValidationOptions, mode preflightMode) (writePreflight, *ValidationResult) {
 	result := &ValidationResult{Valid: true, Issues: []ValidationIssue{}}
 
@@ -719,6 +719,16 @@ func validateWritePreflight(req *apiv0.ServerJSON, opts ValidationOptions, mode 
 		result.AddIssue(NewValidationIssueFromError(ValidationIssueTypeSemantic, err.path, err, "submission-size"))
 		if mode == stopAtFirstIssue {
 			return writePreflight{}, result
+		}
+	}
+
+	for i, pkg := range req.Packages {
+		for _, field := range packageDotSegmentFields(pkg) {
+			path := fmt.Sprintf("packages[%d].%s", i, field)
+			result.AddIssue(NewValidationIssueFromError(ValidationIssueTypeSemantic, path, ErrPackageDotSegment, "package-field-is-dot-segment"))
+			if mode == stopAtFirstIssue {
+				return writePreflight{}, result
+			}
 		}
 	}
 
@@ -749,7 +759,7 @@ func validateWritePreflight(req *apiv0.ServerJSON, opts ValidationOptions, mode 
 	return preflight, result
 }
 
-// ValidateWriteRequest runs all write-time checks shared by publish and edit.
+// ValidateWriteRequest runs all write-time checks shared by publish, edit, and import.
 // Local submission checks always run; outbound registry, malware, and DNS checks
 // run when cfg.EnableRegistryValidation is true and skipRegistryValidation is false
 // (deleted versions skip outbound checks so takedowns and edits on withdrawn records succeed).

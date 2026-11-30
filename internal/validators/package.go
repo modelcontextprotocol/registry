@@ -3,6 +3,7 @@ package validators
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/modelcontextprotocol/registry/internal/validators/registries"
 	"github.com/modelcontextprotocol/registry/pkg/model"
@@ -41,6 +42,39 @@ func ownershipCheckIndices(packages []model.Package) ([]int, int, error) {
 		indices = append(indices, i)
 	}
 	return indices, -1, nil
+}
+
+// packageDotSegmentFields names the fields of pkg that are exactly "." or "..".
+// The npm, PyPI, NuGet and cargo validators put the identifier and version into
+// request paths with url.PathEscape, which leaves "." alone, so either value
+// would stay a dot segment in the URL. The identifier is checked for every
+// registry type, as no type accepts a bare "." or ".." there (MCPB needs an
+// HTTPS URL, OCI an image reference). The version is checked only for those
+// four types: MCPB builds its request from the identifier alone, OCI refuses a
+// version, and the OSV lookup sends the version in a JSON body. NuGet drops
+// build metadata ("+...") from the version before building its URLs, so for
+// NuGet what is left of the version is checked.
+func packageDotSegmentFields(pkg model.Package) []string {
+	var fields []string
+	if isDotSegment(pkg.Identifier) {
+		fields = append(fields, "identifier")
+	}
+	version := pkg.Version
+	switch pkg.RegistryType {
+	case model.RegistryTypeNuGet:
+		version, _, _ = strings.Cut(version, "+")
+	case model.RegistryTypeNPM, model.RegistryTypePyPI, model.RegistryTypeCargo:
+	default:
+		return fields
+	}
+	if isDotSegment(version) {
+		fields = append(fields, "version")
+	}
+	return fields
+}
+
+func isDotSegment(s string) bool {
+	return s == "." || s == ".."
 }
 
 // ValidatePackage validates that the package referenced in the server configuration is:
