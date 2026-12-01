@@ -4,8 +4,8 @@ This is a brief guide for admins and moderators managing content on the registry
 
 ## Prerequisites
 
-- @modelcontextprotocol.io account listed in `mcp-registry:adminAccounts` in the stack files under `deploy/`
-  - If you are a maintainer and would like an account, ask in the Discord
+- Member of the `registry-admins` Google group, managed with the `registry-admins` role in the [access repository](https://github.com/modelcontextprotocol/access)
+  - If you are a maintainer and need access, ask in the Discord
 - `gcloud` CLI installed and configured
 - `curl` and `jq` installed
 - `kubectl` installed with `gke-gcloud-auth-plugin` (for database access)
@@ -18,6 +18,8 @@ A takedown made with global registry edit permission places a hold on the affect
 # Run this, then run the export command it outputs
 ./tools/admin/auth.sh
 ```
+
+The script signs you in with a token for the environment's `registry-admin` service account, which the `registry-admins` group can request. New members may need to wait for the group change to reach Google Cloud. The active `gcloud` account must be the one in the group; switch with `gcloud config set account`. Set `REGISTRY_URL` to use staging. For another registry with an admin service account, also set `ADMIN_SERVICE_ACCOUNT`, and `ADMIN_AUDIENCE` if it differs from `REGISTRY_URL`.
 
 ## Edit a Specific Server Version
 

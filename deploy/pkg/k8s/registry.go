@@ -183,7 +183,7 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 		})
 	}
 
-	oidcClaims, err := adminClaims(conf, environment)
+	oidcAudience, oidcClaims, err := adminLogin(conf, environment)
 	if err != nil {
 		return nil, err
 	}
@@ -284,7 +284,7 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 								},
 								&corev1.EnvVarArgs{
 									Name:  pulumi.String("MCP_REGISTRY_OIDC_CLIENT_ID"),
-									Value: pulumi.String("32555940559.apps.googleusercontent.com"),
+									Value: pulumi.String(oidcAudience),
 								},
 								&corev1.EnvVarArgs{
 									Name:  pulumi.String("MCP_REGISTRY_OIDC_EXTRA_CLAIMS"),
@@ -299,13 +299,8 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 									Value: pulumi.String("*"),
 								},
 								&corev1.EnvVarArgs{
-									Name: pulumi.String("MCP_REGISTRY_GITHUB_OIDC_AUDIENCE"),
-									Value: pulumi.String(func() string {
-										if environment == "prod" {
-											return "https://registry.modelcontextprotocol.io"
-										}
-										return "https://" + environment + ".registry.modelcontextprotocol.io"
-									}()),
+									Name:  pulumi.String("MCP_REGISTRY_GITHUB_OIDC_AUDIENCE"),
+									Value: pulumi.String(registryURL(environment)),
 								},
 							}, poolEnv...),
 							// StartupProbe protects the DB-retry budget in cmd/registry/main.go:
