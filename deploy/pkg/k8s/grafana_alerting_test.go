@@ -334,7 +334,7 @@ func TestGrafanaAlertingRejectsAnUnusableWebhook(t *testing.T) {
 }
 
 // This repository is public.
-func TestStackFilesKeepTheWebhookEncrypted(t *testing.T) {
+func TestStackFilesKeepWebhookAndAdminSecretEncrypted(t *testing.T) {
 	stacks, err := filepath.Glob("../../Pulumi.*.yaml")
 	if err != nil || len(stacks) == 0 {
 		t.Fatalf("no stack files found: %v", err)
@@ -350,13 +350,23 @@ func TestStackFilesKeepTheWebhookEncrypted(t *testing.T) {
 		if err := yaml.Unmarshal(data, &file); err != nil {
 			t.Fatalf("%s: %v", stack, err)
 		}
-		value, ok := file.Config[alertWebhookKey]
-		if !ok {
-			continue
+		// Anyone can decrypt the local stack's secrets.
+		_, hasSecret := file.Config[githubAdminSecretConfig]
+		if hasSecret && filepath.Base(stack) == "Pulumi.local.yaml" {
+			t.Errorf("%s: don't commit %s", stack, githubAdminSecretConfig)
 		}
-		encrypted, _ := value.(map[any]any)
-		if _, ok := encrypted["secure"]; !ok || len(encrypted) != 1 {
-			t.Errorf("%s: %s is not encrypted; set it with `pulumi config set --secret` and replace the webhook in Discord", stack, alertWebhookKey)
+		if id, _ := file.Config["mcp-registry:githubAdminClientId"].(string); id != "" && !hasSecret {
+			t.Errorf("%s: has githubAdminClientId but no %s", stack, githubAdminSecretConfig)
+		}
+		for key, where := range map[string]string{alertWebhookKey: "webhook in Discord", githubAdminSecretConfig: "secret on GitHub"} {
+			value, ok := file.Config[key]
+			if !ok {
+				continue
+			}
+			encrypted, _ := value.(map[any]any)
+			if _, ok := encrypted["secure"]; !ok || len(encrypted) != 1 {
+				t.Errorf("%s: %s is not encrypted; set it with `pulumi config set --secret` and replace the %s", stack, key, where)
+			}
 		}
 	}
 }
