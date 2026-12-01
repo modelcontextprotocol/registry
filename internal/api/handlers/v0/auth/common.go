@@ -287,7 +287,7 @@ func (h *CoreAuthHandler) ExchangeToken(
 			return nil, fmt.Errorf("no MCP public key found in HTTP response")
 		case auth.MethodDNS:
 			return nil, fmt.Errorf("no MCP public key found in DNS TXT records")
-		case auth.MethodGitHubAT, auth.MethodGitHubOIDC, auth.MethodOIDC, auth.MethodNone:
+		case auth.MethodGitHubAT, auth.MethodGitHubAdmin, auth.MethodGitHubOIDC, auth.MethodOIDC, auth.MethodNone:
 		default:
 			return nil, fmt.Errorf("no MCP public key found using %s authentication", authMethod)
 		}

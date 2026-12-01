@@ -492,6 +492,8 @@ Configuration keys are namespaced. Set them with `pulumi config set <key> [--sec
 | `mcp-registry:provider` | Kubernetes provider (local/gcp) | No (default: local) |
 | `mcp-registry:nodeMachineType` | GCP node machine type; changing it rolls nodes | No (default: e2-standard-2) |
 | `mcp-registry:postgresSharedBuffers` | Registry PostgreSQL shared buffers, e.g. `512MB`; changes restart the singleton | No (PostgreSQL default) |
+| `mcp-registry:githubAdminClientId` | Client ID of the GitHub app for [admin sign-in](../docs/administration/admin-operations.md#authentication). Setting it turns on GitHub admin sign-in and turns off Google's. In production it needs an `imageTag` after 1.8.21. Use a different app for each environment, and never the one for publishing. The app needs the callback URLs `http://127.0.0.1:47821/callback`, `http://127.0.0.1:47822/callback` and `http://127.0.0.1:47823/callback`, read access to organization members, and to be installed on the organization. Leave device flow off | No |
+| `mcp-registry:githubAdminClientSecret` | Client secret of that app | With `githubAdminClientId` (secret) |
 | `mcp-registry:githubClientId` | GitHub OAuth Client ID | Yes |
 | `mcp-registry:githubClientSecret` | GitHub OAuth Client Secret | Yes (secret) |
 | `mcp-registry:jwtPrivateKey` | Ed25519 seed used to sign registry JWTs | Yes (secret) |

@@ -31,15 +31,21 @@ func (c *Config) ValidateMalwareCheckMode() error {
 // Config holds the application configuration
 // See .env.example for more documentation
 type Config struct {
-	ServerAddress            string `env:"SERVER_ADDRESS" envDefault:":8080"`
-	DatabaseURL              string `env:"DATABASE_URL" envDefault:"postgres://localhost:5432/mcp-registry?sslmode=disable"`
-	DatabaseMaxConnections   int32  `env:"DATABASE_MAX_CONNECTIONS" envDefault:"60"`
-	DatabaseMinConnections   int32  `env:"DATABASE_MIN_CONNECTIONS" envDefault:"10"`
-	PreparedListingJSON      bool   `env:"PREPARED_LISTING_JSON" envDefault:"false"`
-	SeedFrom                 string `env:"SEED_FROM" envDefault:""`
-	Version                  string `env:"VERSION" envDefault:"dev"`
-	GithubClientID           string `env:"GITHUB_CLIENT_ID" envDefault:""`
-	GithubClientSecret       string `env:"GITHUB_CLIENT_SECRET" envDefault:""`
+	ServerAddress          string `env:"SERVER_ADDRESS" envDefault:":8080"`
+	DatabaseURL            string `env:"DATABASE_URL" envDefault:"postgres://localhost:5432/mcp-registry?sslmode=disable"`
+	DatabaseMaxConnections int32  `env:"DATABASE_MAX_CONNECTIONS" envDefault:"60"`
+	DatabaseMinConnections int32  `env:"DATABASE_MIN_CONNECTIONS" envDefault:"10"`
+	PreparedListingJSON    bool   `env:"PREPARED_LISTING_JSON" envDefault:"false"`
+	SeedFrom               string `env:"SEED_FROM" envDefault:""`
+	Version                string `env:"VERSION" envDefault:"dev"`
+	GithubClientID         string `env:"GITHUB_CLIENT_ID" envDefault:""`
+	GithubClientSecret     string `env:"GITHUB_CLIENT_SECRET" envDefault:""`
+	// GitHubAdminTeam is the GitHub team, as org/team, whose members can sign
+	// in as registry admins. Unset turns GitHub admin sign-in off.
+	// It needs a GitHub app of its own, not the one for publishing.
+	GitHubAdminTeam          string `env:"GITHUB_ADMIN_TEAM" envDefault:""`
+	GitHubAdminClientID      string `env:"GITHUB_ADMIN_CLIENT_ID" envDefault:""`
+	GitHubAdminClientSecret  string `env:"GITHUB_ADMIN_CLIENT_SECRET" envDefault:""`
 	JWTPrivateKey            string `env:"JWT_PRIVATE_KEY" envDefault:""`
 	EnableAnonymousAuth      bool   `env:"ENABLE_ANONYMOUS_AUTH" envDefault:"false"`
 	EnableRegistryValidation bool   `env:"ENABLE_REGISTRY_VALIDATION" envDefault:"true"`

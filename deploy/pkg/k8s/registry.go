@@ -89,6 +89,15 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 		registryCPURequest = request
 	}
 
+	secrets := pulumi.StringMap{
+		"GITHUB_CLIENT_SECRET": conf.RequireSecret("githubClientSecret"),
+		"JWT_PRIVATE_KEY":      conf.RequireSecret("jwtPrivateKey"),
+	}
+	googleAdminLogin, adminEnv, err := adminLogin(conf, environment, secrets, pulumi.String("mcp-registry-secrets"))
+	if err != nil {
+		return nil, err
+	}
+
 	// Create Secret with sensitive configuration
 	secret, err := corev1.NewSecret(ctx, "mcp-registry-secrets", &corev1.SecretArgs{
 		Metadata: &metav1.ObjectMetaArgs{
@@ -99,11 +108,8 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 				"environment": pulumi.String(environment),
 			},
 		},
-		StringData: pulumi.StringMap{
-			"GITHUB_CLIENT_SECRET": conf.RequireSecret("githubClientSecret"),
-			"JWT_PRIVATE_KEY":      conf.RequireSecret("jwtPrivateKey"),
-		},
-		Type: pulumi.String("Opaque"),
+		StringData: secrets,
+		Type:       pulumi.String("Opaque"),
 	}, pulumi.Provider(cluster.Provider))
 	if err != nil {
 		return nil, err
@@ -268,10 +274,10 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 										},
 									},
 								},
-								// Google Cloud Identity OIDC for admin access
+								// Google Cloud Identity OIDC for admin access, unless adminEnv turns on GitHub
 								&corev1.EnvVarArgs{
 									Name:  pulumi.String("MCP_REGISTRY_OIDC_ENABLED"),
-									Value: pulumi.String("true"),
+									Value: pulumi.String(strconv.FormatBool(googleAdminLogin)),
 								},
 								&corev1.EnvVarArgs{
 									Name:  pulumi.String("MCP_REGISTRY_OIDC_ISSUER"),
@@ -302,7 +308,7 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 										return "https://" + environment + ".registry.modelcontextprotocol.io"
 									}()),
 								},
-							}, poolEnv...),
+							}, append(adminEnv, poolEnv...)...),
 							// StartupProbe protects the DB-retry budget in cmd/registry/main.go:
 							// 30 × 5s = 150s allowed before liveness/readiness take over, which
 							// covers the worst-case retry budget (8 attempts × 10s + ~40s sleep).

@@ -13,6 +13,9 @@ func RegisterAuthEndpoints(api huma.API, pathPrefix string, cfg *config.Config) 
 	// Register GitHub access token authentication endpoint
 	RegisterGitHubATEndpoint(api, pathPrefix, cfg)
 
+	// Register GitHub admin authentication endpoint if a team is configured
+	RegisterGitHubAdminEndpoint(api, pathPrefix, cfg)
+
 	// Register GitHub OIDC authentication endpoint
 	RegisterGitHubOIDCEndpoint(api, pathPrefix, cfg)
 
