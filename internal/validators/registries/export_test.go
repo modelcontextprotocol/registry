@@ -17,4 +17,5 @@ var ValidateCargoREADME = validateCargoREADME
 var (
 	ValidatePyPIPackage = validatePyPIPackage
 	ValidateNPMPackage  = validateNPMPackage
+	ValidateMCPBURL     = validateMCPBUrl
 )

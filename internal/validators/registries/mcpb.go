@@ -49,8 +49,9 @@ func ValidateMCPB(ctx context.Context, pkg model.Package, _ string) error {
 		return fmt.Errorf("invalid MCPB package URL, must use HTTPS: %s", pkg.Identifier)
 	}
 
-	// Check that the URL contains 'mcp' somewhere (case-insensitive)
-	if !strings.Contains(strings.ToLower(pkg.Identifier), "mcp") {
+	// Check that the URL path contains 'mcp' somewhere (case-insensitive),
+	// ignoring query parameters, fragments, or userinfo.
+	if !strings.Contains(strings.ToLower(url.Path), "mcp") {
 		return fmt.Errorf("MCPB package URL must contain 'mcp': %s", pkg.Identifier)
 	}
 
@@ -97,6 +98,14 @@ func validateMCPBUrl(fullURL string) error {
 	parsedURL, err := url.Parse(fullURL)
 	if err != nil {
 		return fmt.Errorf("invalid MCPB package URL: %w", err)
+	}
+
+	if parsedURL.User != nil {
+		return fmt.Errorf("invalid MCPB package URL: must not contain userinfo")
+	}
+
+	if hasDotSegment(parsedURL.Path) {
+		return fmt.Errorf("invalid MCPB package URL: path must not contain dot segments")
 	}
 
 	host := strings.ToLower(parsedURL.Host)
@@ -172,5 +181,14 @@ func isValidGitLabReleaseURL(path string) bool {
 		return true
 	}
 
+	return false
+}
+
+func hasDotSegment(p string) bool {
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "." || seg == ".." {
+			return true
+		}
+	}
 	return false
 }
