@@ -89,11 +89,7 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 		registryCPURequest = request
 	}
 
-	secrets := pulumi.StringMap{
-		"GITHUB_CLIENT_SECRET": conf.RequireSecret("githubClientSecret"),
-		"JWT_PRIVATE_KEY":      conf.RequireSecret("jwtPrivateKey"),
-	}
-	googleAdminLogin, adminEnv, err := adminLogin(conf, environment, secrets, pulumi.String("mcp-registry-secrets"))
+	googleAdminLogin, adminEnv, err := adminLogin(ctx, cluster.Provider, environment)
 	if err != nil {
 		return nil, err
 	}
@@ -108,8 +104,11 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 				"environment": pulumi.String(environment),
 			},
 		},
-		StringData: secrets,
-		Type:       pulumi.String("Opaque"),
+		StringData: pulumi.StringMap{
+			"GITHUB_CLIENT_SECRET": conf.RequireSecret("githubClientSecret"),
+			"JWT_PRIVATE_KEY":      conf.RequireSecret("jwtPrivateKey"),
+		},
+		Type: pulumi.String("Opaque"),
 	}, pulumi.Provider(cluster.Provider))
 	if err != nil {
 		return nil, err
