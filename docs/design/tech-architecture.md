@@ -186,7 +186,7 @@ sequenceDiagram
 
 ### 4. Admin OIDC Authentication Flow
 
-For registry administration, users with @modelcontextprotocol.io Google Cloud Identity accounts can authenticate using OIDC:
+For registry administration, the @modelcontextprotocol.io Google accounts in `mcp-registry:adminAccounts` can authenticate using OIDC:
 
 ```mermaid
 sequenceDiagram
@@ -197,10 +197,10 @@ sequenceDiagram
     
     Admin->>CLI: Request admin token
     CLI->>GCP: gcloud auth print-identity-token --audiences=mcp-registry
-    GCP-->>CLI: ID Token (with hd: "modelcontextprotocol.io")
+    GCP-->>CLI: ID Token (with email and hd claims)
     CLI->>API: POST /v0.1/auth/oidc {"oidc_token": "eyJ..."}
     API->>GCP: Verify token signature (JWKS)
-    API->>API: Validate claims (issuer, audience, hd)
+    API->>API: Validate claims (issuer, audience, email, hd)
     API->>API: Grant admin permissions (edit: *, publish: *)
     API-->>CLI: Registry JWT Token
     CLI->>API: POST /admin/* (with Registry JWT)

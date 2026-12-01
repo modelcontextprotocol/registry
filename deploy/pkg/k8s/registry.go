@@ -183,6 +183,11 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 		})
 	}
 
+	oidcClaims, err := adminClaims(conf, environment)
+	if err != nil {
+		return nil, err
+	}
+
 	// Create Deployment
 	_, err = v1.NewDeployment(ctx, "mcp-registry", &v1.DeploymentArgs{
 		Metadata: &metav1.ObjectMetaArgs{
@@ -283,7 +288,7 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 								},
 								&corev1.EnvVarArgs{
 									Name:  pulumi.String("MCP_REGISTRY_OIDC_EXTRA_CLAIMS"),
-									Value: pulumi.String(`[{"hd":"modelcontextprotocol.io"}]`),
+									Value: pulumi.String(oidcClaims),
 								},
 								&corev1.EnvVarArgs{
 									Name:  pulumi.String("MCP_REGISTRY_OIDC_EDIT_PERMISSIONS"),

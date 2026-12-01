@@ -492,6 +492,7 @@ Configuration keys are namespaced. Set them with `pulumi config set <key> [--sec
 | `mcp-registry:provider` | Kubernetes provider (local/gcp) | No (default: local) |
 | `mcp-registry:nodeMachineType` | GCP node machine type; changing it rolls nodes | No (default: e2-standard-2) |
 | `mcp-registry:postgresSharedBuffers` | Registry PostgreSQL shared buffers, e.g. `512MB`; changes restart the singleton | No (PostgreSQL default) |
+| `mcp-registry:adminAccounts` | Comma-separated lowercase @modelcontextprotocol.io accounts that can use [admin operations](../docs/administration/admin-operations.md) | Yes (hosted stacks only) |
 | `mcp-registry:githubClientId` | GitHub OAuth Client ID | Yes |
 | `mcp-registry:githubClientSecret` | GitHub OAuth Client Secret | Yes (secret) |
 | `mcp-registry:jwtPrivateKey` | Ed25519 seed used to sign registry JWTs | Yes (secret) |

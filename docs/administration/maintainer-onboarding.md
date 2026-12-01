@@ -9,6 +9,7 @@ When onboarding a new maintainer, complete the following steps:
 ### 1. Access Repository (GitHub, Google Workspace)
 
 - [ ] Open a PR on the [modelcontextprotocol/access](https://github.com/modelcontextprotocol/access) repository
+- [ ] For registry admins, add their account to `mcp-registry:adminAccounts` in both hosted stack files in `deploy/`
 
 ### 2. MAINTAINERS.md
 

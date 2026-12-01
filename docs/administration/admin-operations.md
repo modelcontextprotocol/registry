@@ -4,7 +4,7 @@ This is a brief guide for admins and moderators managing content on the registry
 
 ## Prerequisites
 
-- Admin account with @modelcontextprotocol.io email
+- @modelcontextprotocol.io account listed in `mcp-registry:adminAccounts` in the stack files under `deploy/`
   - If you are a maintainer and would like an account, ask in the Discord
 - `gcloud` CLI installed and configured
 - `curl` and `jq` installed

@@ -103,6 +103,9 @@ func (m *productionScalingMonitor) NewResource(a pulumi.MockResourceArgs) (strin
 				env[v["name"].StringValue()] = v["value"].StringValue()
 			}
 		}
+		if env["MCP_REGISTRY_OIDC_EXTRA_CLAIMS"] != `[{"email":["admin@modelcontextprotocol.io"],"email_verified":true,"hd":"modelcontextprotocol.io"}]` {
+			m.t.Error("admin accounts missing from the sign-in rules")
+		}
 		if env["MCP_REGISTRY_DATABASE_MAX_CONNECTIONS"] != expectedPool || env["MCP_REGISTRY_DATABASE_MIN_CONNECTIONS"] != "5" || env["MCP_REGISTRY_PREPARED_LISTING_JSON"] != "true" {
 			m.t.Error("missing bounded pools or changed prepared reads")
 		}
@@ -165,6 +168,7 @@ func TestProductionScalingRendersPreparationAndActivation(t *testing.T) {
 				return err
 			}, pulumi.WithMocks("scaling-test", "prod", m), func(info *pulumi.RunInfo) {
 				info.Config = productionScalingConfig(phase)
+				info.Config["mcp-registry:adminAccounts"] = "admin@modelcontextprotocol.io"
 				if profile.packed {
 					info.Config["mcp-registry:productionPackedPlacement"] = "true"
 					info.Config["mcp-registry:gatewayProductionPhase"] = "standalone"
