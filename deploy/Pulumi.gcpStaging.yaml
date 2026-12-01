@@ -19,7 +19,6 @@ config:
   mcp-registry:postgresSharedBuffers: 512MB
   mcp-registry:postgresCPULimit: "3"
   gcp:project: mcp-registry-staging
-  mcp-registry:adminServiceAccount: registry-admin@mcp-registry-staging.iam.gserviceaccount.com
   mcp-registry:githubClientId: Iv23liB2r5oUw6PxiMOC
   mcp-registry:githubClientSecret:
     secure: v1:WRAquCFbMSoG7+iD:LCiTHniEP6eCHeE440q+lI/KqyYvK+0gZ4s4NseM1pN9JgWFt31wRttiQ7nWeHQpf0QEkZFALZY=

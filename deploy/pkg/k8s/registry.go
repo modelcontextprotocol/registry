@@ -89,6 +89,15 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 		registryCPURequest = request
 	}
 
+	secrets := pulumi.StringMap{
+		"GITHUB_CLIENT_SECRET": conf.RequireSecret("githubClientSecret"),
+		"JWT_PRIVATE_KEY":      conf.RequireSecret("jwtPrivateKey"),
+	}
+	adminEnv, err := adminLogin(conf, environment, secrets, pulumi.String("mcp-registry-secrets"))
+	if err != nil {
+		return nil, err
+	}
+
 	// Create Secret with sensitive configuration
 	secret, err := corev1.NewSecret(ctx, "mcp-registry-secrets", &corev1.SecretArgs{
 		Metadata: &metav1.ObjectMetaArgs{
@@ -99,11 +108,8 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 				"environment": pulumi.String(environment),
 			},
 		},
-		StringData: pulumi.StringMap{
-			"GITHUB_CLIENT_SECRET": conf.RequireSecret("githubClientSecret"),
-			"JWT_PRIVATE_KEY":      conf.RequireSecret("jwtPrivateKey"),
-		},
-		Type: pulumi.String("Opaque"),
+		StringData: secrets,
+		Type:       pulumi.String("Opaque"),
 	}, pulumi.Provider(cluster.Provider))
 	if err != nil {
 		return nil, err
@@ -181,11 +187,6 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 			Name:  pulumi.String("MCP_REGISTRY_MALWARE_CHECK_MODE"),
 			Value: pulumi.String(checkMode),
 		})
-	}
-
-	oidcAudience, oidcClaims, err := adminLogin(conf, environment)
-	if err != nil {
-		return nil, err
 	}
 
 	// Create Deployment
@@ -273,22 +274,18 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 										},
 									},
 								},
-								// Google Cloud Identity OIDC for admin access
-								&corev1.EnvVarArgs{
-									Name:  pulumi.String("MCP_REGISTRY_OIDC_ENABLED"),
-									Value: pulumi.String("true"),
-								},
+								// Google Cloud Identity OIDC for admin access, if adminEnv turns it on
 								&corev1.EnvVarArgs{
 									Name:  pulumi.String("MCP_REGISTRY_OIDC_ISSUER"),
 									Value: pulumi.String("https://accounts.google.com"),
 								},
 								&corev1.EnvVarArgs{
 									Name:  pulumi.String("MCP_REGISTRY_OIDC_CLIENT_ID"),
-									Value: pulumi.String(oidcAudience),
+									Value: pulumi.String("32555940559.apps.googleusercontent.com"),
 								},
 								&corev1.EnvVarArgs{
 									Name:  pulumi.String("MCP_REGISTRY_OIDC_EXTRA_CLAIMS"),
-									Value: pulumi.String(oidcClaims),
+									Value: pulumi.String(`[{"hd":"modelcontextprotocol.io"}]`),
 								},
 								&corev1.EnvVarArgs{
 									Name:  pulumi.String("MCP_REGISTRY_OIDC_EDIT_PERMISSIONS"),
@@ -299,10 +296,15 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 									Value: pulumi.String("*"),
 								},
 								&corev1.EnvVarArgs{
-									Name:  pulumi.String("MCP_REGISTRY_GITHUB_OIDC_AUDIENCE"),
-									Value: pulumi.String(registryURL(environment)),
+									Name: pulumi.String("MCP_REGISTRY_GITHUB_OIDC_AUDIENCE"),
+									Value: pulumi.String(func() string {
+										if environment == "prod" {
+											return "https://registry.modelcontextprotocol.io"
+										}
+										return "https://" + environment + ".registry.modelcontextprotocol.io"
+									}()),
 								},
-							}, poolEnv...),
+							}, append(adminEnv, poolEnv...)...),
 							// StartupProbe protects the DB-retry budget in cmd/registry/main.go:
 							// 30 × 5s = 150s allowed before liveness/readiness take over, which
 							// covers the worst-case retry budget (8 attempts × 10s + ~40s sleep).

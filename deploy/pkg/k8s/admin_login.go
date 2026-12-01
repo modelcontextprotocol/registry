@@ -1,35 +1,52 @@
 package k8s
 
 import (
-	"encoding/json"
-	"fmt"
-	"regexp"
+	"errors"
+	"strconv"
 
+	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi/config"
+	"golang.org/x/mod/semver"
 )
 
-var serviceAccountEmail = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\.iam\.gserviceaccount\.com$`)
+const (
+	// Managed in github.com/modelcontextprotocol/access
+	githubAdminTeam = "modelcontextprotocol/registry-admins"
+	// The last release without GitHub admin sign-in
+	lastGoogleOnlyRelease = "v1.8.21"
+	githubAdminSecretKey  = "GITHUB_ADMIN_CLIENT_SECRET" //nolint:gosec // G101: the name of a key, not a credential
+)
 
-// registryURL is the public address of an environment. Tokens exchanged with
-// that environment must be issued for it.
-func registryURL(environment string) string {
-	if environment == "prod" {
-		return "https://registry.modelcontextprotocol.io"
+// adminLogin turns on exactly one kind of admin sign-in: GitHub if
+// githubAdminClientId is set, Google otherwise. It adds the GitHub app's secret
+// to secrets, and returns the settings for the registry container.
+func adminLogin(conf *config.Config, environment string, secrets pulumi.StringMap, secretName pulumi.StringPtrInput) (corev1.EnvVarArray, error) {
+	clientID := conf.Get("githubAdminClientId")
+	env := corev1.EnvVarArray{&corev1.EnvVarArgs{
+		Name:  pulumi.String("MCP_REGISTRY_OIDC_ENABLED"),
+		Value: pulumi.String(strconv.FormatBool(clientID == "")),
+	}}
+	if clientID == "" {
+		return env, nil
 	}
-	return "https://" + environment + ".registry.modelcontextprotocol.io"
-}
-
-// adminLogin returns the audience and claim rules for admin sign-in. Admins
-// request a token for mcp-registry:adminServiceAccount, and IAM, including
-// inherited grants, decides who can. Hosted stacks must set it.
-func adminLogin(conf *config.Config, environment string) (audience, claims string, err error) {
-	account := conf.Get("adminServiceAccount")
-	if account == "" && environment == "local" {
-		return "32555940559.apps.googleusercontent.com", `[{"hd":"modelcontextprotocol.io"}]`, nil
+	if clientID == conf.Get("githubClientId") {
+		return nil, errors.New("githubAdminClientId must not be the GitHub app for publishing")
 	}
-	if !serviceAccountEmail.MatchString(account) {
-		return "", "", fmt.Errorf("mcp-registry:adminServiceAccount must be a service account email, got %q", account)
+	// Older releases ignore these settings, which would leave no admin sign-in.
+	if version := "v" + conf.Get("imageTag"); environment == "prod" &&
+		(!semver.IsValid(version) || semver.Compare(version, lastGoogleOnlyRelease) <= 0) {
+		return nil, errors.New("githubAdminClientId requires an imageTag after " + lastGoogleOnlyRelease)
 	}
-	rules, err := json.Marshal([]map[string]any{{"email": account, "email_verified": true}})
-	return registryURL(environment), string(rules), err
+	secrets[githubAdminSecretKey] = conf.RequireSecret("githubAdminClientSecret")
+	return append(env,
+		&corev1.EnvVarArgs{Name: pulumi.String("MCP_REGISTRY_GITHUB_ADMIN_TEAM"), Value: pulumi.String(githubAdminTeam)},
+		&corev1.EnvVarArgs{Name: pulumi.String("MCP_REGISTRY_GITHUB_ADMIN_CLIENT_ID"), Value: pulumi.String(clientID)},
+		&corev1.EnvVarArgs{
+			Name: pulumi.String("MCP_REGISTRY_GITHUB_ADMIN_CLIENT_SECRET"),
+			ValueFrom: &corev1.EnvVarSourceArgs{SecretKeyRef: &corev1.SecretKeySelectorArgs{
+				Name: secretName, Key: pulumi.String(githubAdminSecretKey),
+			}},
+		},
+	), nil
 }

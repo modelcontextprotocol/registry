@@ -184,42 +184,24 @@ sequenceDiagram
     CLI-->>User: Success!
 ```
 
-### 4. Admin OIDC Authentication Flow
+### 4. Admin Authentication Flow
 
-For registry administration, members of the `registry-admins` Google group authenticate using OIDC, with a token for the service account in `mcp-registry:adminServiceAccount`:
+Where GitHub admin sign-in is configured, the registry only accepts a token from its GitHub app for admins, and only if the user is an active member of the configured team or its child teams. Publishing uses a different GitHub app, so a publishing token never grants admin permissions. Hosted registries without an admin app use Google sign-in through `/auth/oidc` instead.
 
 ```mermaid
 sequenceDiagram
     participant Admin as Admin User
-    participant CLI as Admin CLI
-    participant GCP as Google Cloud Identity
+    participant CLI as auth.sh
+    participant GH as GitHub
     participant API as Registry API
-    
+
     Admin->>CLI: Request admin token
-    CLI->>GCP: Request service account ID token for the registry URL
-    GCP-->>CLI: ID Token (with the service account email)
-    CLI->>API: POST /v0.1/auth/oidc {"oidc_token": "eyJ..."}
-    API->>GCP: Verify token signature (JWKS)
-    API->>API: Validate claims (issuer, audience, email)
-    API->>API: Grant admin permissions (edit: *, publish: *)
-    API-->>CLI: Registry JWT Token
-    CLI->>API: POST /admin/* (with Registry JWT)
-    API->>API: Validate JWT + permissions
-    API-->>CLI: Admin operation success
-```
-
-**Usage:**
-```bash
-# Get a token for the admin service account
-ID_TOKEN=$(gcloud auth print-identity-token \
-  --impersonate-service-account="$ADMIN_SERVICE_ACCOUNT" \
-  --audiences="$REGISTRY_URL" --include-email)
-
-# Exchange for Registry JWT token  
-REGISTRY_TOKEN=$(curl -X POST /v0.1/auth/oidc \
-  -H "Content-Type: application/json" \
-  -d '{"oidc_token": "'$ID_TOKEN'"}' | jq -r .registry_token)
-
-# Use for admin operations
-curl -H "Authorization: Bearer $REGISTRY_TOKEN" /v0.1/...
+    CLI->>GH: Start device flow for the GitHub admin app
+    Admin->>GH: Enter the code and authorize
+    GH-->>CLI: User access token
+    CLI->>API: POST /v0/auth/github-admin
+    API->>GH: Check that the user is in the admin team
+    API->>GH: Check that the token is from the admin app
+    API-->>CLI: Registry JWT (5 minutes)
+    CLI-->>Admin: Export command for the token
 ```

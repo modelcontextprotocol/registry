@@ -3,32 +3,53 @@ package k8s //nolint:testpackage // Check stack configuration without deploying.
 import (
 	"testing"
 
+	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi/config"
 )
 
 func TestAdminLogin(t *testing.T) {
-	const account = "registry-admin@mcp-registry-prod.iam.gserviceaccount.com"
-	const rules = `[{"email":"` + account + `","email_verified":true}]`
-	for _, tc := range []struct{ name, environment, account, audience, claims string }{
-		{"prod", "prod", account, "https://registry.modelcontextprotocol.io", rules},
-		{"staging", "staging", account, "https://staging.registry.modelcontextprotocol.io", rules},
-		{"local default", "local", "", "32555940559.apps.googleusercontent.com", `[{"hd":"modelcontextprotocol.io"}]`},
-		{"required in prod", "prod", "", "", ""},
-		{"required in staging", "staging", "", "", ""},
-		{"user account", "prod", "someone@modelcontextprotocol.io", "", ""},
-		{"no account name", "prod", "@mcp-registry-prod.iam.gserviceaccount.com", "", ""},
-		{"other suffix", "prod", account + ".example.com", "", ""},
+	for _, tc := range []struct {
+		name, environment, clientID, imageTag string
+		google, wantErr                       bool
+	}{
+		{"off in prod", "prod", "", "1.8.21", true, false},
+		{"off in staging", "staging", "", "", true, false},
+		{"on in staging", "staging", "admin-app", "", false, false},
+		{"on in prod", "prod", "admin-app", "1.8.22", false, false},
+		{"prod release is too old", "prod", "admin-app", "1.8.21", false, true},
+		{"prod release is not a version", "prod", "admin-app", "main", false, true},
+		{"app for publishing", "staging", "publish-app", "", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
-				audience, claims, err := adminLogin(config.New(ctx, "mcp-registry"), tc.environment)
-				if (err != nil) != (tc.audience == "") || audience != tc.audience || claims != tc.claims {
-					t.Errorf("adminLogin() = %q, %q, %v", audience, claims, err)
+				secrets := pulumi.StringMap{}
+				env, err := adminLogin(config.New(ctx, "mcp-registry"), tc.environment, secrets, pulumi.String("secrets").ToStringPtrOutput())
+				if (err != nil) != tc.wantErr {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if tc.wantErr {
+					return nil
+				}
+				values := map[string]any{}
+				for _, v := range env {
+					if e := v.(*corev1.EnvVarArgs); e.Value != nil {
+						values[string(e.Name.(pulumi.String))] = e.Value
+					}
+				}
+				wantOIDC, wantTeam, wantSecrets := any(pulumi.String("true")), any(nil), 0
+				if !tc.google {
+					wantOIDC, wantTeam, wantSecrets = pulumi.String("false"), pulumi.String(githubAdminTeam), 1
+				}
+				if values["MCP_REGISTRY_OIDC_ENABLED"] != wantOIDC || values["MCP_REGISTRY_GITHUB_ADMIN_TEAM"] != wantTeam || len(secrets) != wantSecrets {
+					t.Errorf("unexpected settings: %v, %d secrets", values, len(secrets))
 				}
 				return nil
 			}, pulumi.WithMocks("admin-login-test", "staging", ownershipMonitor{t}), func(info *pulumi.RunInfo) {
-				info.Config = map[string]string{"mcp-registry:adminServiceAccount": tc.account}
+				info.Config = map[string]string{
+					"mcp-registry:githubClientId": "publish-app", "mcp-registry:githubAdminClientId": tc.clientID,
+					"mcp-registry:githubAdminClientSecret": "test", "mcp-registry:imageTag": tc.imageTag,
+				}
 			})
 			if err != nil {
 				t.Fatal(err)

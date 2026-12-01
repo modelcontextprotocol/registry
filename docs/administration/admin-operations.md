@@ -4,7 +4,7 @@ This is a brief guide for admins and moderators managing content on the registry
 
 ## Prerequisites
 
-- Member of the `registry-admins` Google group, managed with the `registry-admins` role in the [access repository](https://github.com/modelcontextprotocol/access)
+- `registry-admins` role in the [access repository](https://github.com/modelcontextprotocol/access#add-or-remove-a-registry-admin), and an @modelcontextprotocol.io account for registries that still use Google sign-in
   - If you are a maintainer and need access, ask in the Discord
 - `gcloud` CLI installed and configured
 - `curl` and `jq` installed
@@ -19,7 +19,9 @@ A takedown made with global registry edit permission places a hold on the affect
 ./tools/admin/auth.sh
 ```
 
-The script signs you in with a token for the environment's `registry-admin` service account, which the `registry-admins` group can request. New members may need to wait for the group change to reach Google Cloud. The active `gcloud` account must be the one in the group; switch with `gcloud config set account`. Set `REGISTRY_URL` to use staging. For another registry with an admin service account, also set `ADMIN_SERVICE_ACCOUNT`, and `ADMIN_AUDIENCE` if it differs from `REGISTRY_URL`.
+Where the stack file in `deploy/` has a `githubAdminClientId`, the script signs you in with GitHub, and the registry checks that you are in the `registry-admins` team. Otherwise it uses `gcloud`. Run it from an up-to-date checkout.
+
+Set `REGISTRY_URL` to use another registry, such as staging. For one that isn't hosted by us, set `GITHUB_ADMIN_CLIENT_ID` too if it uses GitHub admin sign-in. Use that only for a registry you trust, because it receives your token.
 
 ## Edit a Specific Server Version
 

@@ -88,8 +88,9 @@ The `GET /v0.1/servers/{serverName}/versions` endpoint returns all versions of a
 - POST `/v0.1/auth/dns` - Exchange signed DNS challenge for auth token
 - POST `/v0.1/auth/http` - Exchange signed HTTP challenge for auth token
 - POST `/v0.1/auth/github-at` - Exchange GitHub access token for auth token
+- POST `/v0.1/auth/github-admin` - Exchange GitHub access token for admin auth token (for admins, where configured)
 - POST `/v0.1/auth/github-oidc` - Exchange GitHub OIDC token for auth token
-- POST `/v0.1/auth/oidc` - Exchange Google OIDC token for auth token (for admins)
+- POST `/v0.1/auth/oidc` - Exchange Google OIDC token for auth token (for admins, where configured)
 
 #### Status endpoints
 
