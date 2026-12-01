@@ -6,7 +6,7 @@ type Method string
 const (
 	// GitHub OAuth authentication (access token)
 	MethodGitHubAT Method = "github-at"
-	// GitHub authentication for registry admins (access token and team membership)
+	// GitHub authentication for registry admins (authorization code with PKCE, and team membership)
 	MethodGitHubAdmin Method = "github-admin"
 	// GitHub Actions OIDC authentication
 	MethodGitHubOIDC Method = "github-oidc"

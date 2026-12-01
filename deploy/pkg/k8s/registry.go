@@ -93,7 +93,7 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 		"GITHUB_CLIENT_SECRET": conf.RequireSecret("githubClientSecret"),
 		"JWT_PRIVATE_KEY":      conf.RequireSecret("jwtPrivateKey"),
 	}
-	adminEnv, err := adminLogin(conf, environment, secrets, pulumi.String("mcp-registry-secrets"))
+	googleAdminLogin, adminEnv, err := adminLogin(conf, environment, secrets, pulumi.String("mcp-registry-secrets"))
 	if err != nil {
 		return nil, err
 	}
@@ -274,7 +274,11 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 										},
 									},
 								},
-								// Google Cloud Identity OIDC for admin access, if adminEnv turns it on
+								// Google Cloud Identity OIDC for admin access, unless adminEnv turns on GitHub
+								&corev1.EnvVarArgs{
+									Name:  pulumi.String("MCP_REGISTRY_OIDC_ENABLED"),
+									Value: pulumi.String(strconv.FormatBool(googleAdminLogin)),
+								},
 								&corev1.EnvVarArgs{
 									Name:  pulumi.String("MCP_REGISTRY_OIDC_ISSUER"),
 									Value: pulumi.String("https://accounts.google.com"),

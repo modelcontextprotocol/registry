@@ -23,24 +23,43 @@ import (
 const (
 	githubAdminTimeout     = 10 * time.Second
 	maxGitHubAdminResponse = 1 << 20
+
+	githubAdminRevokeAttempts = 3
+	githubAdminRevokeDelay    = 200 * time.Millisecond
 )
 
 var (
 	// GitHub allows underscores in team slugs and in managed users' logins.
 	githubPathName = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 
+	// The sign-in script listens on one of these ports on the admin's own
+	// computer. GitHub Apps need each callback URL to be registered exactly, so
+	// these match tools/admin/github-login.py and the app's settings.
+	githubAdminRedirect = regexp.MustCompile(`^http://127\.0\.0\.1:4782[1-3]/callback$`)
+
 	errGitHubUnavailable = errors.New("GitHub is unavailable")
 )
 
+// GitHubAdminTokenExchangeInput is the result of GitHub's web application flow
+// with PKCE.
+type GitHubAdminTokenExchangeInput struct {
+	Body struct {
+		Code         string `json:"code" doc:"Authorization code from GitHub" required:"true" minLength:"1" maxLength:"256"`
+		CodeVerifier string `json:"code_verifier" doc:"PKCE code verifier" required:"true" minLength:"43" maxLength:"128"`
+		RedirectURI  string `json:"redirect_uri" doc:"Loopback redirect URI that received the code" required:"true" maxLength:"64"`
+	}
+}
+
 // GitHubAdminHandler signs in registry admins: members of a GitHub team. It
-// uses its own GitHub app, not the one for publishing. Anyone can point the
-// publisher CLI at another registry, which then receives the user's token, so a
-// publishing token must never be enough to become an admin.
+// takes an authorization code for its own GitHub app and exchanges it itself.
+// It never accepts a GitHub token, so tokens from publishing, the device flow
+// or any other app can't be used to become an admin.
 type GitHubAdminHandler struct {
 	config     *config.Config
 	jwtManager *auth.JWTManager
 	client     *http.Client
-	baseURL    string
+	apiURL     string
+	webURL     string
 	org, team  string
 }
 
@@ -59,16 +78,21 @@ func NewGitHubAdminHandler(cfg *config.Config) (*GitHubAdminHandler, error) {
 	return &GitHubAdminHandler{
 		config:     cfg,
 		jwtManager: auth.NewJWTManager(cfg),
-		client:     &http.Client{Timeout: githubAdminTimeout},
-		baseURL:    "https://api.github.com",
-		org:        org,
-		team:       team,
+		client: &http.Client{
+			Timeout: githubAdminTimeout,
+			// A redirect could send the app's secret or the user's token elsewhere.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+		apiURL: "https://api.github.com",
+		webURL: "https://github.com",
+		org:    org,
+		team:   team,
 	}, nil
 }
 
-// SetBaseURL sets the base URL for the GitHub API (used for testing)
+// SetBaseURL sets the base URL for GitHub and its API (used for testing)
 func (h *GitHubAdminHandler) SetBaseURL(baseURL string) {
-	h.baseURL = baseURL
+	h.apiURL, h.webURL = baseURL, baseURL
 }
 
 // RegisterGitHubAdminEndpoint registers admin sign-in if a team is configured.
@@ -85,11 +109,11 @@ func RegisterGitHubAdminEndpoint(api huma.API, pathPrefix string, cfg *config.Co
 		OperationID: "exchange-github-admin-token" + strings.ReplaceAll(pathPrefix, "/", "-"),
 		Method:      http.MethodPost,
 		Path:        pathPrefix + "/auth/github-admin",
-		Summary:     "Exchange GitHub access token for admin Registry JWT",
-		Description: "Exchange an access token from this registry's GitHub admin app for a short-lived admin Registry JWT. Only for registry admins.",
+		Summary:     "Exchange GitHub authorization code for admin Registry JWT",
+		Description: "Exchange an authorization code and PKCE verifier from this registry's GitHub admin app for a short-lived admin Registry JWT. Only for registry admins.",
 		Tags:        []string{tagAuth},
-	}, func(ctx context.Context, input *GitHubTokenExchangeInput) (*v0.Response[auth.TokenResponse], error) {
-		response, err := handler.ExchangeToken(ctx, input.Body.GitHubToken)
+	}, func(ctx context.Context, input *GitHubAdminTokenExchangeInput) (*v0.Response[auth.TokenResponse], error) {
+		response, err := handler.ExchangeCode(ctx, input.Body.Code, input.Body.CodeVerifier, input.Body.RedirectURI)
 		if err != nil {
 			// As in tokenExchangeError, the details are only logged.
 			log.Printf("github-admin token exchange failed: %v", err)
@@ -102,19 +126,33 @@ func RegisterGitHubAdminEndpoint(api huma.API, pathPrefix string, cfg *config.Co
 	})
 }
 
-// ExchangeToken exchanges a GitHub token for an admin Registry JWT. It fails
-// unless GitHub confirms the user, their team membership and the token's app.
-func (h *GitHubAdminHandler) ExchangeToken(ctx context.Context, githubToken string) (*auth.TokenResponse, error) {
-	// The first two calls use the caller's token. The app check comes last, so
-	// that only team members can use up the app's own rate limit.
+// ExchangeCode exchanges an authorization code for an admin Registry JWT. It
+// fails unless GitHub accepts the code and confirms the user's team membership.
+func (h *GitHubAdminHandler) ExchangeCode(ctx context.Context, code, verifier, redirectURI string) (*auth.TokenResponse, error) {
+	if !githubAdminRedirect.MatchString(redirectURI) {
+		return nil, errors.New("the redirect URI is not a loopback callback")
+	}
+	if len(verifier) < 43 {
+		return nil, errors.New("a PKCE code verifier is required")
+	}
+	// Once GitHub has accepted the code, finish even if the caller goes away, so
+	// that any token received is revoked.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*githubAdminTimeout)
+	defer cancel()
+	githubToken, err := h.exchangeCode(ctx, code, verifier, redirectURI)
+	if githubToken != "" {
+		// The token is only needed for the checks below.
+		defer h.revoke(ctx, githubToken)
+	}
+	if err != nil {
+		return nil, err
+	}
+
 	login, err := h.currentUser(ctx, githubToken)
 	if err != nil {
 		return nil, err
 	}
 	if err := h.checkTeamMember(ctx, githubToken, login); err != nil {
-		return nil, err
-	}
-	if err := h.checkTokenApp(ctx, githubToken, login); err != nil {
 		return nil, err
 	}
 
@@ -133,8 +171,83 @@ func (h *GitHubAdminHandler) ExchangeToken(ctx context.Context, githubToken stri
 	return response, nil
 }
 
+// exchangeCode gets the user's token. GitHub only accepts a code that it issued
+// to the admin app. If the sign-in started with a PKCE challenge, as it does in
+// github-login.py, GitHub also needs the matching verifier. The result can hold
+// a token to revoke even if there is an error.
+func (h *GitHubAdminHandler) exchangeCode(ctx context.Context, code, verifier, redirectURI string) (string, error) {
+	form := url.Values{
+		"client_id":     {h.config.GitHubAdminClientID},
+		"client_secret": {h.config.GitHubAdminClientSecret},
+		"code":          {code},
+		"code_verifier": {verifier},
+		"redirect_uri":  {redirectURI},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.webURL+"/login/oauth/access_token", strings.NewReader(form.Encode()))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	// Without this, GitHub's reply isn't JSON.
+	req.Header.Set("Accept", "application/json")
+	// GitHub reports most errors with status 200 and an error field.
+	var token struct {
+		AccessToken string `json:"access_token"`
+		Error       string `json:"error"`
+	}
+	if err := h.do(req, &token); err != nil {
+		return "", fmt.Errorf("failed to exchange the authorization code: %w", err)
+	}
+	if token.Error != "" || token.AccessToken == "" {
+		return token.AccessToken, fmt.Errorf("GitHub refused the authorization code: %q", token.Error)
+	}
+	return token.AccessToken, nil
+}
+
+// revoke deletes the user's authorization of the app, with all its tokens, so
+// that GitHub asks for consent again at the next sign-in.
+func (h *GitHubAdminHandler) revoke(ctx context.Context, githubToken string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), githubAdminTimeout)
+	defer cancel()
+	var err error
+	for attempt := range githubAdminRevokeAttempts {
+		if attempt > 0 {
+			time.Sleep(githubAdminRevokeDelay)
+		}
+		if err = h.deleteGrant(ctx, githubToken); err == nil {
+			return
+		}
+	}
+	log.Printf("admin sign-in: failed to revoke the GitHub authorization: %v", err)
+}
+
+func (h *GitHubAdminHandler) deleteGrant(ctx context.Context, githubToken string) error {
+	body, err := json.Marshal(map[string]string{"access_token": githubToken})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete,
+		h.apiURL+"/applications/"+url.PathEscape(h.config.GitHubAdminClientID)+"/grant", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.SetBasicAuth(h.config.GitHubAdminClientID, h.config.GitHubAdminClientSecret)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	resp, err := h.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("status %d", resp.StatusCode)
+	}
+	return nil
+}
+
 func (h *GitHubAdminHandler) currentUser(ctx context.Context, githubToken string) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.baseURL+"/user", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.apiURL+"/user", nil)
 	if err != nil {
 		return "", err
 	}
@@ -149,41 +262,11 @@ func (h *GitHubAdminHandler) currentUser(ctx context.Context, githubToken string
 	return user.Login, nil
 }
 
-// checkTokenApp only accepts tokens that the admin app issued to this user, so
-// a token that the user gave to any other app can't be used here.
-func (h *GitHubAdminHandler) checkTokenApp(ctx context.Context, githubToken, login string) error {
-	body, err := json.Marshal(map[string]string{"access_token": githubToken})
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		h.baseURL+"/applications/"+url.PathEscape(h.config.GitHubAdminClientID)+"/token", bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.SetBasicAuth(h.config.GitHubAdminClientID, h.config.GitHubAdminClientSecret)
-	req.Header.Set("Content-Type", "application/json")
-
-	var token struct {
-		App struct {
-			ClientID string `json:"client_id"`
-		} `json:"app"`
-		User GitHubUserOrOrg `json:"user"`
-	}
-	if err := h.do(req, &token); err != nil {
-		return fmt.Errorf("failed to confirm the app of GitHub user %q's token: %w", login, err)
-	}
-	if token.App.ClientID != h.config.GitHubAdminClientID || token.User.Login != login {
-		return fmt.Errorf("GitHub user %q's token is not from the admin app", login)
-	}
-	return nil
-}
-
 // checkTeamMember asks GitHub, as the user, whether they are an active member.
 // GitHub also counts members of child teams.
 func (h *GitHubAdminHandler) checkTeamMember(ctx context.Context, githubToken, login string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		fmt.Sprintf("%s/orgs/%s/teams/%s/memberships/%s", h.baseURL, h.org, h.team, login), nil)
+		fmt.Sprintf("%s/orgs/%s/teams/%s/memberships/%s", h.apiURL, h.org, h.team, login), nil)
 	if err != nil {
 		return err
 	}
@@ -202,8 +285,10 @@ func (h *GitHubAdminHandler) checkTeamMember(ctx context.Context, githubToken, l
 }
 
 func (h *GitHubAdminHandler) do(req *http.Request, result any) error {
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	if req.Header.Get("Accept") == "" {
+		req.Header.Set("Accept", "application/vnd.github+json")
+		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	}
 	resp, err := h.client.Do(req)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errGitHubUnavailable, err)

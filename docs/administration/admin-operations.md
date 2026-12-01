@@ -7,7 +7,7 @@ This is a brief guide for admins and moderators managing content on the registry
 - `registry-admins` role in the [access repository](https://github.com/modelcontextprotocol/access#add-or-remove-a-registry-admin), and an @modelcontextprotocol.io account for registries that still use Google sign-in
   - If you are a maintainer and need access, ask in the Discord
 - `gcloud` CLI installed and configured
-- `curl` and `jq` installed
+- `curl`, `jq` and Python 3 installed
 - `kubectl` installed with `gke-gcloud-auth-plugin` (for database access)
 
 A takedown made with global registry edit permission places a hold on the affected versions. A moderator can also place a hold on a previously withdrawn version by setting its status to `deleted` again. Restoring the version clears the hold. A publisher's bulk status change fails in full if any targeted version is held. New versions are evaluated separately.
@@ -19,9 +19,9 @@ A takedown made with global registry edit permission places a hold on the affect
 ./tools/admin/auth.sh
 ```
 
-Where the stack file in `deploy/` has a `githubAdminClientId`, the script signs you in with GitHub, and the registry checks that you are in the `registry-admins` team. Otherwise it uses `gcloud`. Run it from an up-to-date checkout.
+Where the stack file in `deploy/` has a `githubAdminClientId`, the script signs you in with GitHub in your browser, and the registry checks that you are in the `registry-admins` team. Otherwise it uses `gcloud`. Run it from an up-to-date checkout.
 
-Set `REGISTRY_URL` to use another registry, such as staging. For one that isn't hosted by us, set `GITHUB_ADMIN_CLIENT_ID` too if it uses GitHub admin sign-in. Use that only for a registry you trust, because it receives your token.
+Set `REGISTRY_URL` to use another registry, such as staging. For one that isn't hosted by us, set `GITHUB_ADMIN_CLIENT_ID` to its own GitHub app, and only do this for a registry you trust, because it receives your sign-in code. Without that setting, the script uses `gcloud`, and only for a registry on this computer. Run the script on the computer where your browser is, and finish one sign-in before you start another.
 
 ## Edit a Specific Server Version
 

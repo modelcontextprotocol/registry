@@ -28,44 +28,71 @@ func githubAdminConfig() *config.Config {
 	}
 }
 
-func TestGitHubAdminExchangeToken(t *testing.T) {
+func TestGitHubAdminExchangeCode(t *testing.T) {
+	const redirect = "http://127.0.0.1:47821/callback"
+	const token = `{"access_token":"user-token","token_type":"bearer"}`
 	const user = `{"login":"alice_corp"}`
 	const active = `{"state":"active","role":"member"}`
-	const app = `{"app":{"client_id":"admin-app"},"user":{"login":"alice_corp"}}`
+	verifier := strings.Repeat("v", 43)
 	type reply struct {
 		status int
 		body   string
 	}
+	ok := func(body string) reply { return reply{http.StatusOK, body} }
 	for _, tt := range []struct {
-		name            string
-		user, team, app reply
-		valid           bool
-		calls           string
+		name               string
+		verifier, redirect string
+		code, user, team   reply
+		revoke             int
+		valid              bool
+		calls              string
 	}{
-		{"active member", reply{200, user}, reply{200, active}, reply{200, app}, true, "user team app"},
-		{"invalid token", reply{401, `{}`}, reply{200, active}, reply{200, app}, false, "user"},
-		{"no user", reply{200, `{}`}, reply{200, active}, reply{200, app}, false, "user"},
-		{"unsafe login", reply{200, `{"login":"../x"}`}, reply{200, active}, reply{200, app}, false, "user"},
-		{"pending member", reply{200, user}, reply{200, `{"state":"pending"}`}, reply{200, app}, false, "user team"},
-		{"not a member", reply{200, user}, reply{404, `{}`}, reply{200, app}, false, "user team"},
-		{"app can't read the team", reply{200, user}, reply{403, active}, reply{200, app}, false, "user team"},
-		{"team check unavailable", reply{200, user}, reply{503, active}, reply{200, app}, false, "user team"},
-		{"empty team response", reply{200, user}, reply{200, `{}`}, reply{200, app}, false, "user team"},
-		{"invalid team response", reply{200, user}, reply{200, `<html>`}, reply{200, app}, false, "user team"},
-		{"token from the publishing app", reply{200, user}, reply{200, active}, reply{404, `{}`}, false, "user team app"},
-		{"another app in the response", reply{200, user}, reply{200, active}, reply{200, `{"app":{"client_id":"publish-app"},"user":{"login":"alice_corp"}}`}, false, "user team app"},
-		{"another user in the response", reply{200, user}, reply{200, active}, reply{200, `{"app":{"client_id":"admin-app"},"user":{"login":"bob"}}`}, false, "user team app"},
-		{"empty app response", reply{200, user}, reply{200, active}, reply{200, `{}`}, false, "user team app"},
-		{"app check unavailable", reply{200, user}, reply{200, active}, reply{503, app}, false, "user team app"},
+		{"active member", verifier, redirect, ok(token), ok(user), ok(active), 204, true, "code user team revoke"},
+		{"revoke fails", verifier, redirect, ok(token), ok(user), ok(active), 500, true, "code user team revoke revoke revoke"},
+		{"no verifier", "", redirect, ok(token), ok(user), ok(active), 204, false, ""},
+		{"remote redirect", verifier, "https://example.com/callback", ok(token), ok(user), ok(active), 204, false, ""},
+		{"lookalike redirect", verifier, "http://127.0.0.1:1@example.com/callback", ok(token), ok(user), ok(active), 204, false, ""},
+		{"localhost redirect", verifier, "http://localhost:47821/callback", ok(token), ok(user), ok(active), 204, false, ""},
+		{"unregistered port", verifier, "http://127.0.0.1:47824/callback", ok(token), ok(user), ok(active), 204, false, ""},
+		{"redirect from GitHub", verifier, redirect, reply{307, token}, ok(user), ok(active), 204, false, "code"},
+		{"redirected user request", verifier, redirect, ok(token), reply{307, user}, ok(active), 204, false, "code user revoke"},
+		{"code or verifier refused", verifier, redirect, ok(`{"error":"bad_verification_code"}`), ok(user), ok(active), 204, false, "code"},
+		{"error and token", verifier, redirect, ok(`{"error":"x","access_token":"user-token"}`), ok(user), ok(active), 204, false, "code revoke"},
+		{"empty code response", verifier, redirect, ok(`{}`), ok(user), ok(active), 204, false, "code"},
+		{"code exchange unavailable", verifier, redirect, reply{503, token}, ok(user), ok(active), 204, false, "code"},
+		{"no user", verifier, redirect, ok(token), ok(`{}`), ok(active), 204, false, "code user revoke"},
+		{"unsafe login", verifier, redirect, ok(token), ok(`{"login":"../x"}`), ok(active), 204, false, "code user revoke"},
+		{"pending member", verifier, redirect, ok(token), ok(user), ok(`{"state":"pending"}`), 204, false, "code user team revoke"},
+		{"not a member", verifier, redirect, ok(token), ok(user), reply{404, `{}`}, 204, false, "code user team revoke"},
+		{"app can't read the team", verifier, redirect, ok(token), ok(user), reply{403, active}, 204, false, "code user team revoke"},
+		{"team check unavailable", verifier, redirect, ok(token), ok(user), reply{503, active}, 204, false, "code user team revoke"},
+		{"empty team response", verifier, redirect, ok(token), ok(user), ok(`{}`), 204, false, "code user team revoke"},
+		{"invalid team response", verifier, redirect, ok(token), ok(user), ok(`<html>`), 204, false, "code user team revoke"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var calls []string
 			respond := func(w http.ResponseWriter, name string, r reply) {
 				calls = append(calls, name)
+				if r.status == http.StatusTemporaryRedirect {
+					w.Header().Set("Location", "/redirected")
+				}
 				w.WriteHeader(r.status)
 				_, _ = w.Write([]byte(r.body))
 			}
 			mux := http.NewServeMux()
+			mux.HandleFunc("/redirected", func(w http.ResponseWriter, _ *http.Request) {
+				respond(w, "redirected", ok(token))
+			})
+			mux.HandleFunc("POST /login/oauth/access_token", func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "application/json", r.Header.Get("Accept"))
+				assert.NoError(t, r.ParseForm())
+				assert.Equal(t, "admin-app", r.PostForm.Get("client_id"))
+				assert.Equal(t, "admin-secret", r.PostForm.Get("client_secret"))
+				assert.Equal(t, "the-code", r.PostForm.Get("code"))
+				assert.Equal(t, verifier, r.PostForm.Get("code_verifier"))
+				assert.Equal(t, redirect, r.PostForm.Get("redirect_uri"))
+				respond(w, "code", tt.code)
+			})
 			mux.HandleFunc("GET /user", func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, "Bearer user-token", r.Header.Get("Authorization"))
 				respond(w, "user", tt.user)
@@ -74,14 +101,14 @@ func TestGitHubAdminExchangeToken(t *testing.T) {
 				assert.Equal(t, "Bearer user-token", r.Header.Get("Authorization"))
 				respond(w, "team", tt.team)
 			})
-			mux.HandleFunc("POST /applications/admin-app/token", func(w http.ResponseWriter, r *http.Request) {
+			mux.HandleFunc("DELETE /applications/admin-app/grant", func(w http.ResponseWriter, r *http.Request) {
 				id, secret, _ := r.BasicAuth()
-				assert.Equal(t, "admin-app", id)
-				assert.Equal(t, "admin-secret", secret)
+				assert.Equal(t, "admin-app:admin-secret", id+":"+secret)
+				assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
 				var body map[string]string
 				assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 				assert.Equal(t, "user-token", body["access_token"])
-				respond(w, "app", tt.app)
+				respond(w, "revoke", reply{tt.revoke, ""})
 			})
 			github := httptest.NewServer(mux)
 			defer github.Close()
@@ -91,7 +118,7 @@ func TestGitHubAdminExchangeToken(t *testing.T) {
 			require.NoError(t, err)
 			handler.SetBaseURL(github.URL)
 
-			response, err := handler.ExchangeToken(context.Background(), "user-token")
+			response, err := handler.ExchangeCode(context.Background(), "the-code", tt.verifier, tt.redirect)
 			assert.Equal(t, tt.calls, strings.Join(calls, " "))
 			if !tt.valid {
 				require.Error(t, err)

@@ -186,22 +186,22 @@ sequenceDiagram
 
 ### 4. Admin Authentication Flow
 
-Where GitHub admin sign-in is configured, the registry only accepts a token from its GitHub app for admins, and only if the user is an active member of the configured team or its child teams. Publishing uses a different GitHub app, so a publishing token never grants admin permissions. Hosted registries without an admin app use Google sign-in through `/auth/oidc` instead.
+Where GitHub admin sign-in is configured, admins use the authorization code flow with PKCE in their browser. The code returns to `127.0.0.1` on their computer, and the registry exchanges it using its GitHub app for admins. There is no device flow, and the endpoint doesn't accept GitHub tokens, so a publishing token never grants admin permissions. The user must be an active member of the configured team or its child teams. Hosted registries without an admin app use Google sign-in through `/auth/oidc` instead.
 
 ```mermaid
 sequenceDiagram
-    participant Admin as Admin User
+    participant Admin as Admin's browser
     participant CLI as auth.sh
     participant GH as GitHub
     participant API as Registry API
 
-    Admin->>CLI: Request admin token
-    CLI->>GH: Start device flow for the GitHub admin app
-    Admin->>GH: Enter the code and authorize
-    GH-->>CLI: User access token
-    CLI->>API: POST /v0/auth/github-admin
+    CLI->>Admin: Open GitHub with state and PKCE challenge
+    Admin->>GH: Sign in and authorize
+    GH-->>CLI: Code, through 127.0.0.1
+    CLI->>CLI: Check state
+    CLI->>API: POST /v0/auth/github-admin (code and PKCE verifier)
+    API->>GH: Exchange the code, with the app's secret
     API->>GH: Check that the user is in the admin team
-    API->>GH: Check that the token is from the admin app
+    API->>GH: Revoke the user's authorization and token
     API-->>CLI: Registry JWT (5 minutes)
-    CLI-->>Admin: Export command for the token
 ```

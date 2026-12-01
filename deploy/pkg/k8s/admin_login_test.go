@@ -24,7 +24,7 @@ func TestAdminLogin(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
 				secrets := pulumi.StringMap{}
-				env, err := adminLogin(config.New(ctx, "mcp-registry"), tc.environment, secrets, pulumi.String("secrets").ToStringPtrOutput())
+				google, env, err := adminLogin(config.New(ctx, "mcp-registry"), tc.environment, secrets, pulumi.String("secrets").ToStringPtrOutput())
 				if (err != nil) != tc.wantErr {
 					t.Fatalf("unexpected error: %v", err)
 				}
@@ -37,12 +37,12 @@ func TestAdminLogin(t *testing.T) {
 						values[string(e.Name.(pulumi.String))] = e.Value
 					}
 				}
-				wantOIDC, wantTeam, wantSecrets := any(pulumi.String("true")), any(nil), 0
+				wantTeam, wantEnv, wantSecrets := any(nil), 0, 0
 				if !tc.google {
-					wantOIDC, wantTeam, wantSecrets = pulumi.String("false"), pulumi.String(githubAdminTeam), 1
+					wantTeam, wantEnv, wantSecrets = pulumi.String(githubAdminTeam), 3, 1
 				}
-				if values["MCP_REGISTRY_OIDC_ENABLED"] != wantOIDC || values["MCP_REGISTRY_GITHUB_ADMIN_TEAM"] != wantTeam || len(secrets) != wantSecrets {
-					t.Errorf("unexpected settings: %v, %d secrets", values, len(secrets))
+				if google != tc.google || values["MCP_REGISTRY_GITHUB_ADMIN_TEAM"] != wantTeam || len(env) != wantEnv || len(secrets) != wantSecrets {
+					t.Errorf("unexpected settings: google %v, %v, %d secrets", google, values, len(secrets))
 				}
 				return nil
 			}, pulumi.WithMocks("admin-login-test", "staging", ownershipMonitor{t}), func(info *pulumi.RunInfo) {
