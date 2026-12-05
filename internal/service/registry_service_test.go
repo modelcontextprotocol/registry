@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -909,6 +910,255 @@ func TestRecalculateLatest_RestoringHigherVersionPromotesIt(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "2.0.0", latest.Server.Version)
 	assert.True(t, latest.Meta.Official.IsLatest)
+}
+
+type latestRegressionDB struct {
+	database.Database
+	servers               map[string]map[string]*apiv0.ServerResponse
+	currentLatestOverride *apiv0.ServerResponse
+}
+
+func newLatestRegressionDB() *latestRegressionDB {
+	return &latestRegressionDB{servers: make(map[string]map[string]*apiv0.ServerResponse)}
+}
+
+func (d *latestRegressionDB) InTransaction(ctx context.Context, fn func(context.Context, pgx.Tx) error) error {
+	return fn(ctx, nil)
+}
+
+func (d *latestRegressionDB) AcquirePublishLock(context.Context, pgx.Tx, string) error { return nil }
+
+func (d *latestRegressionDB) CountServerVersions(_ context.Context, _ pgx.Tx, name string) (int, error) {
+	return len(d.servers[name]), nil
+}
+
+func (d *latestRegressionDB) CheckVersionExists(_ context.Context, _ pgx.Tx, name, version string) (bool, error) {
+	_, exists := d.servers[name][version]
+	return exists, nil
+}
+
+func (d *latestRegressionDB) GetCurrentLatestVersion(_ context.Context, _ pgx.Tx, name string) (*apiv0.ServerResponse, error) {
+	if d.currentLatestOverride != nil {
+		return d.currentLatestOverride, nil
+	}
+	for _, server := range d.servers[name] {
+		if server.Meta.Official != nil && server.Meta.Official.IsLatest {
+			return server, nil
+		}
+	}
+	return nil, database.ErrNotFound
+}
+
+func (d *latestRegressionDB) UnmarkAsLatest(_ context.Context, _ pgx.Tx, name string) error {
+	for _, server := range d.servers[name] {
+		if server.Meta.Official != nil {
+			server.Meta.Official.IsLatest = false
+		}
+	}
+	return nil
+}
+
+func (d *latestRegressionDB) CreateServer(_ context.Context, _ pgx.Tx, serverJSON *apiv0.ServerJSON, meta *apiv0.RegistryExtensions) (*apiv0.ServerResponse, error) {
+	if d.servers[serverJSON.Name] == nil {
+		d.servers[serverJSON.Name] = make(map[string]*apiv0.ServerResponse)
+	}
+	metaCopy := *meta
+	server := &apiv0.ServerResponse{Server: *serverJSON, Meta: apiv0.ResponseMeta{Official: &metaCopy}}
+	d.servers[serverJSON.Name][serverJSON.Version] = server
+	return server, nil
+}
+
+func (d *latestRegressionDB) GetServerByName(_ context.Context, _ pgx.Tx, name string, includeDeleted bool) (*apiv0.ServerResponse, error) {
+	for _, server := range d.servers[name] {
+		if server.Meta.Official != nil && server.Meta.Official.IsLatest && (includeDeleted || server.Meta.Official.Status != model.StatusDeleted) {
+			return server, nil
+		}
+	}
+	return nil, database.ErrNotFound
+}
+
+func (d *latestRegressionDB) GetServerByNameAndVersion(_ context.Context, _ pgx.Tx, name, version string, includeDeleted bool) (*apiv0.ServerResponse, error) {
+	server := d.servers[name][version]
+	if server == nil || (!includeDeleted && server.Meta.Official.Status == model.StatusDeleted) {
+		return nil, database.ErrNotFound
+	}
+	return server, nil
+}
+
+func (d *latestRegressionDB) SetServerStatus(_ context.Context, _ pgx.Tx, name, version string, status model.Status, _ *string, _ bool) (*apiv0.ServerResponse, error) {
+	server := d.servers[name][version]
+	if server == nil {
+		return nil, database.ErrNotFound
+	}
+	server.Meta.Official.Status = status
+	return server, nil
+}
+
+func (d *latestRegressionDB) ListVersionMetadata(_ context.Context, _ pgx.Tx, name string) ([]database.VersionMetadata, error) {
+	versions := make([]database.VersionMetadata, 0, len(d.servers[name]))
+	for _, server := range d.servers[name] {
+		versions = append(versions, database.VersionMetadata{
+			Version: server.Server.Version, Status: server.Meta.Official.Status, PublishedAt: server.Meta.Official.PublishedAt,
+		})
+	}
+	return versions, nil
+}
+
+func (d *latestRegressionDB) SetLatestVersion(_ context.Context, _ pgx.Tx, name, version string) error {
+	for candidate, server := range d.servers[name] {
+		if server.Meta.Official != nil {
+			server.Meta.Official.IsLatest = candidate == version
+		}
+	}
+	return nil
+}
+
+func TestCreateServerPromotesNewVersionWhenCurrentLatestIsDeleted(t *testing.T) {
+	ctx := context.Background()
+	tests := []struct {
+		name          string
+		initialStatus model.Status
+		newVersion    string
+		wantNewLatest bool
+		wantLatest    string
+	}{
+		{name: "deleted latest promotes lower semver", initialStatus: model.StatusDeleted, newVersion: "1.0.0", wantNewLatest: true, wantLatest: "1.0.0"},
+		{name: "deleted latest promotes non-semver", initialStatus: model.StatusDeleted, newVersion: "snapshot", wantNewLatest: true, wantLatest: "snapshot"},
+		{name: "active latest remains latest", initialStatus: model.StatusActive, newVersion: "1.0.0", wantNewLatest: false, wantLatest: "2.0.0"},
+		{name: "deprecated latest remains latest", initialStatus: model.StatusDeprecated, newVersion: "1.0.0", wantNewLatest: false, wantLatest: "2.0.0"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := newLatestRegressionDB()
+			svc := NewRegistryService(db, &config.Config{EnableRegistryValidation: false})
+			serverName := "com.example/latest-regression"
+
+			_, err := svc.CreateServer(ctx, &apiv0.ServerJSON{
+				Schema: model.CurrentSchemaURL, Name: serverName, Description: "higher version", Version: "2.0.0",
+			})
+			require.NoError(t, err)
+
+			if tt.initialStatus != model.StatusActive {
+				_, err = svc.UpdateServerStatus(ctx, serverName, "2.0.0", &StatusChangeRequest{NewStatus: tt.initialStatus})
+				require.NoError(t, err)
+			}
+
+			_, err = svc.CreateServer(ctx, &apiv0.ServerJSON{
+				Schema: model.CurrentSchemaURL, Name: serverName, Description: "new version", Version: tt.newVersion,
+			})
+			require.NoError(t, err)
+
+			newVersion, err := svc.GetServerByNameAndVersion(ctx, serverName, tt.newVersion, false)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantNewLatest, newVersion.Meta.Official.IsLatest)
+
+			currentLatest, err := svc.GetServerByName(ctx, serverName, false)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantLatest, currentLatest.Server.Version)
+
+			previous, err := svc.GetServerByNameAndVersion(ctx, serverName, "2.0.0", true)
+			require.NoError(t, err)
+			assert.Equal(t, !tt.wantNewLatest, previous.Meta.Official.IsLatest)
+		})
+	}
+}
+
+func TestCreateServerPromotesNewVersionWhenMultipleVersionsAreDeleted(t *testing.T) {
+	ctx := context.Background()
+	db := newLatestRegressionDB()
+	svc := NewRegistryService(db, &config.Config{EnableRegistryValidation: false})
+	serverName := "com.example/multiple-deleted-latest"
+
+	for _, version := range []string{"1.0.0", "2.0.0"} {
+		_, err := svc.CreateServer(ctx, &apiv0.ServerJSON{
+			Schema: model.CurrentSchemaURL, Name: serverName, Description: version, Version: version,
+		})
+		require.NoError(t, err)
+	}
+	for _, version := range []string{"1.0.0", "2.0.0"} {
+		_, err := svc.UpdateServerStatus(ctx, serverName, version, &StatusChangeRequest{NewStatus: model.StatusDeleted})
+		require.NoError(t, err)
+	}
+
+	_, err := svc.CreateServer(ctx, &apiv0.ServerJSON{
+		Schema: model.CurrentSchemaURL, Name: serverName, Description: "lower version", Version: "0.5.0",
+	})
+	require.NoError(t, err)
+
+	latest, err := svc.GetServerByName(ctx, serverName, false)
+	require.NoError(t, err)
+	assert.Equal(t, "0.5.0", latest.Server.Version)
+	assert.True(t, latest.Meta.Official.IsLatest)
+	for _, version := range []string{"1.0.0", "2.0.0"} {
+		deleted, getErr := svc.GetServerByNameAndVersion(ctx, serverName, version, true)
+		require.NoError(t, getErr)
+		assert.Equal(t, model.StatusDeleted, deleted.Meta.Official.Status)
+		assert.False(t, deleted.Meta.Official.IsLatest)
+	}
+}
+
+func TestCreateServerPromotesLaterHigherVersionAfterDeletedLatest(t *testing.T) {
+	ctx := context.Background()
+	db := newLatestRegressionDB()
+	svc := NewRegistryService(db, &config.Config{EnableRegistryValidation: false})
+	serverName := "com.example/later-higher-version"
+	for _, version := range []string{"2.0.0"} {
+		_, err := svc.CreateServer(ctx, &apiv0.ServerJSON{
+			Schema: model.CurrentSchemaURL, Name: serverName, Description: version, Version: version,
+		})
+		require.NoError(t, err)
+	}
+	_, err := svc.UpdateServerStatus(ctx, serverName, "2.0.0", &StatusChangeRequest{NewStatus: model.StatusDeleted})
+	require.NoError(t, err)
+	_, err = svc.CreateServer(ctx, &apiv0.ServerJSON{
+		Schema: model.CurrentSchemaURL, Name: serverName, Description: "1.0.0", Version: "1.0.0",
+	})
+	require.NoError(t, err)
+	intermediate, err := svc.GetServerByName(ctx, serverName, false)
+	require.NoError(t, err)
+	assert.Equal(t, "1.0.0", intermediate.Server.Version)
+	assert.True(t, intermediate.Meta.Official.IsLatest)
+
+	_, err = svc.CreateServer(ctx, &apiv0.ServerJSON{
+		Schema: model.CurrentSchemaURL, Name: serverName, Description: "3.0.0", Version: "3.0.0",
+	})
+	require.NoError(t, err)
+
+	latest, err := svc.GetServerByName(ctx, serverName, false)
+	require.NoError(t, err)
+	assert.Equal(t, "3.0.0", latest.Server.Version)
+	assert.True(t, latest.Meta.Official.IsLatest)
+	older, err := svc.GetServerByNameAndVersion(ctx, serverName, "1.0.0", false)
+	require.NoError(t, err)
+	assert.False(t, older.Meta.Official.IsLatest)
+	deleted, err := svc.GetServerByNameAndVersion(ctx, serverName, "2.0.0", true)
+	require.NoError(t, err)
+	assert.False(t, deleted.Meta.Official.IsLatest)
+}
+
+func TestCreateServerWithLatestOfficialMetadataNilUsesNormalComparison(t *testing.T) {
+	ctx := context.Background()
+	db := newLatestRegressionDB()
+	svc := NewRegistryService(db, &config.Config{EnableRegistryValidation: false})
+	serverName := "com.example/latest-without-official-meta"
+	_, err := svc.CreateServer(ctx, &apiv0.ServerJSON{
+		Schema: model.CurrentSchemaURL, Name: serverName, Description: "higher version", Version: "2.0.0",
+	})
+	require.NoError(t, err)
+	db.servers[serverName]["2.0.0"].Meta.Official = nil
+	db.currentLatestOverride = db.servers[serverName]["2.0.0"]
+
+	_, err = svc.CreateServer(ctx, &apiv0.ServerJSON{
+		Schema: model.CurrentSchemaURL, Name: serverName, Description: "lower version", Version: "1.0.0",
+	})
+	require.NoError(t, err)
+
+	assert.False(t, db.servers[serverName]["1.0.0"].Meta.Official.IsLatest)
+	newer, err := svc.GetServerByNameAndVersion(ctx, serverName, "1.0.0", false)
+	require.NoError(t, err)
+	assert.True(t, newer.Meta.Official != nil)
+	assert.False(t, newer.Meta.Official.IsLatest)
 }
 
 // Helper functions
