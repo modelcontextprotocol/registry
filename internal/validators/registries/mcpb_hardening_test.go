@@ -2,6 +2,7 @@ package registries_test
 
 import (
 	"context"
+	"fmt"
 	"net/url"
 	"strings"
 	"testing"
@@ -22,6 +23,10 @@ func buildTestURL(host, path, rawQuery, fragment string, user *url.Userinfo) str
 	}).String()
 }
 
+func buildRawTestURL(host, rawPath string) string {
+	return "https://" + host + rawPath
+}
+
 func TestValidateMCPB_URLHardening(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -29,6 +34,9 @@ func TestValidateMCPB_URLHardening(t *testing.T) {
 	sha := strings.Repeat("a", 64)
 	dot := "."
 	dotDot := strings.Repeat(".", 2)
+	encDot := fmt.Sprintf("%%%02x", '.')
+	encDotDot := strings.Repeat(encDot, 2)
+	encDotDotUpper := strings.Repeat(fmt.Sprintf("%%%02X", '.'), 2)
 
 	rejected := []struct {
 		name         string
@@ -63,6 +71,26 @@ func TestValidateMCPB_URLHardening(t *testing.T) {
 		{
 			name:         "GitLab dot-dot in release tag",
 			identifier:   buildTestURL("gitlab.com", "/group/repo/-/releases/"+dotDot+"/downloads/mcp-server.mcpb", "", "", nil),
+			errorMessage: "dot segment",
+		},
+		{
+			name:         "GitHub percent-encoded dot-dot in tag segment",
+			identifier:   buildRawTestURL("github.com", "/owner/repo/releases/download/"+encDotDot+"/mcp-server.mcpb"),
+			errorMessage: "dot segment",
+		},
+		{
+			name:         "GitHub percent-encoded single-dot segment",
+			identifier:   buildRawTestURL("github.com", "/owner/mcp-repo/releases/download/"+encDot+"/server.mcpb"),
+			errorMessage: "dot segment",
+		},
+		{
+			name:         "GitHub uppercase percent-encoded dot-dot segment",
+			identifier:   buildRawTestURL("github.com", "/owner/repo/releases/download/"+encDotDotUpper+"/mcp-server.mcpb"),
+			errorMessage: "dot segment",
+		},
+		{
+			name:         "GitLab percent-encoded dot-dot in group path",
+			identifier:   buildRawTestURL("gitlab.com", "/group/"+encDotDot+"/repo/-/releases/v1.0.0/downloads/mcp-server.mcpb"),
 			errorMessage: "dot segment",
 		},
 		{
