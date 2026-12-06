@@ -215,7 +215,7 @@ func runMalwareSweep() int {
 		fmt.Fprintf(os.Stdout, "REGISTRY_MALWARE_SWEEP_FAILED registry=%q error=%q\n", cfg.MalwareSweepRegistryURL, err.Error())
 		return 1
 	}
-	fmt.Fprintf(os.Stdout, "REGISTRY_MALWARE_SWEEP_SUCCESS registry=%q versions=%d packages=%d hits=%d unchecked=%d missing=%d existence_unknown=%d\n",
-		cfg.MalwareSweepRegistryURL, result.Versions, result.Packages, result.Hits, result.Unchecked, result.Missing, result.ExistenceUnknown)
+	fmt.Fprintf(os.Stdout, "REGISTRY_MALWARE_SWEEP_SUCCESS registry=%q versions=%d packages=%d hits=%d unchecked=%d missing=%d pinned_releases_without_files=%d existence_unknown=%d\n",
+		cfg.MalwareSweepRegistryURL, result.Versions, result.Packages, result.Hits, result.Unchecked, result.Missing, result.NoFiles, result.ExistenceUnknown)
 	return 0
 }

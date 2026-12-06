@@ -1136,7 +1136,11 @@ as the registry beside it. It has no Secret, database role or service account:
 it reads the listing from the `mcp-registry` Service, which bypasses the public
 rate limits, and sends package names and versions to `api.osv.dev`. It then
 checks each distinct package (about 24,000) at npm, PyPI, NuGet, or crates.io.
-It starts with a HEAD request, except at npm, where it reads the first kilobyte
+For active listings with pinned PyPI packages it reads each project’s install index once.
+A suspected missing release is checked against fresh project metadata after a one-second delay.
+An empty index and missing release metadata confirm that the pins have no files. The sweep
+reports the recommended action for each affected listing version.
+For the other package checks it starts with a HEAD request, except at npm, where it reads the first kilobyte
 of the abbreviated package record. If a package appears missing, the sweep waits
 one second and asks again with a GET request. For PyPI it checks the project's
 install index, which can still exist after its last distribution was removed.
@@ -1174,6 +1178,7 @@ It writes to its log:
 |------------------|---------|
 | `REGISTRY_MALWARE_SWEEP_HIT` | A server version points at a package version that OSV lists as malware. One line per server version and package. |
 | `REGISTRY_MALWARE_SWEEP_MISSING` | A server version points at a package that is gone from its own registry. One line per server version and package. |
+| `REGISTRY_MALWARE_SWEEP_NO_FILES` | An active PyPI pin has no distribution files. The action identifies a listing version for deletion review or a package for correction. |
 | `REGISTRY_MALWARE_SWEEP_UNCHECKED` | A server version names a covered package but no release of it to check: no version, or an npm dist-tag. One line per server version and package, with the reason. |
 | `{"event":"REGISTRY_MALWARE_SWEEP_REPORT"` | The one line that holds all of the above, as JSON: the counts, a summary, and the entries as far as they fit in one log line. It is written by a failed sweep too, with `"complete":false`. The alerts read this line. |
 | `REGISTRY_MALWARE_SWEEP_SUCCESS` | The whole registry was checked. Carries the counts, among them `existence_unknown`: packages whose registry gave no usable answer, which are not reported as missing. |
