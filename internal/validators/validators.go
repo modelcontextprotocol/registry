@@ -62,9 +62,9 @@ var (
 // and edit requirements. Imported snapshots may contain older, metadata-only entries.
 func ValidateSubmission(serverJSON *apiv0.ServerJSON, opts ValidationOptions) *ValidationResult {
 	result := ValidateServerJSON(serverJSON, opts)
-	if len(serverJSON.Packages) == 0 && len(serverJSON.Remotes) == 0 {
+	if len(serverJSON.Packages) == 0 && len(serverJSON.Remotes) == 0 && serverJSON.WebsiteURL == "" {
 		result.AddIssue(NewValidationIssue(ValidationIssueTypeSemantic, "$",
-			"provide at least one package or remote endpoint", ValidationIssueSeverityError, "missing-install-option"))
+			"provide a package, a remote endpoint, or a websiteUrl with setup information", ValidationIssueSeverityError, "missing-install-option"))
 	}
 	return result
 }
@@ -240,6 +240,12 @@ func validateWebsiteURL(ctx *ValidationContext, websiteURL string) *ValidationRe
 			"website-url-invalid-scheme",
 		)
 		result.AddIssue(issue)
+	}
+
+	// An opaque HTTPS URI may parse without providing a website to visit.
+	if parsedURL.Scheme == SchemeHTTPS && parsedURL.Hostname() == "" {
+		result.AddIssue(NewValidationIssue(ValidationIssueTypeSemantic, ctx.String(),
+			"websiteUrl must include a host", ValidationIssueSeverityError, "website-url-missing-host"))
 	}
 
 	// Reject characters that aren't valid in a URI per RFC 3986 and that have

@@ -13,9 +13,9 @@ While the [generic server.json format](./generic-server-json.md) defines the bas
 - **Restricted registry base urls** - Packages are from trusted public registries
 - **`_meta` namespace restrictions** - Restricted to `publisher` key only
 
-## Package or remote endpoint
+## Installation or connection information
 
-Each published version and each full edit must include at least one entry in `packages` or `remotes`. Either array may be omitted when the other has an entry. A repository or website link alone does not satisfy this requirement.
+Each published version and each full edit must provide at least one package in `packages`, one endpoint in `remotes`, or an HTTPS `websiteUrl`. For an embedded server or one that requires manual setup, both arrays may be omitted. Use `websiteUrl` to point users to instructions for enabling or connecting to the server. See the [custom installation example](./generic-server-json.md#server-with-custom-installation-path).
 
 ## Size limits for publishing and editing
 

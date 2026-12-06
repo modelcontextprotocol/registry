@@ -56,7 +56,7 @@ func TestPublishEndpoint(t *testing.T) {
 		{
 			name: "successful publish with GitHub auth",
 			requestBody: apiv0.ServerJSON{
-				Remotes:     []model.Transport{{Type: model.TransportTypeStreamableHTTP, URL: "https://example.org/mcp"}},
+				WebsiteURL:  "https://example.org/setup",
 				Schema:      model.CurrentSchemaURL,
 				Name:        "io.github.example/test-server",
 				Description: "A test server",
@@ -105,13 +105,13 @@ func TestPublishEndpoint(t *testing.T) {
 			expectedStatus: http.StatusOK,
 		},
 		{
-			name: "reject website-only publication",
+			name: "reject publication with only repository metadata",
 			requestBody: apiv0.ServerJSON{
 				Schema:      model.CurrentSchemaURL,
 				Name:        "example/test-server",
 				Version:     "1.0.0",
-				Description: "Manual setup",
-				WebsiteURL:  "https://example.org/setup",
+				Description: "Project repository",
+				Repository:  &model.Repository{URL: "https://github.com/example/server", Source: "github"},
 			},
 			tokenClaims:          &auth.JWTClaims{AuthMethod: auth.MethodNone, Permissions: []auth.Permission{{Action: auth.PermissionActionPublish, ResourcePattern: "example/*"}}},
 			setupRegistryService: func(_ service.RegistryService) {},

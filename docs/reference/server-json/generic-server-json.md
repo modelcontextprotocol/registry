@@ -725,7 +725,7 @@ Some CLI tools bundle an MCP server, without a standalone MCP package or a publi
 
 ### Server with Custom Installation Path
 
-For MCP servers that follow a custom installation path or are embedded in applications without standalone packages, use the `websiteUrl` field to direct users to setup documentation. The generic format supports the following example. Publishing or editing it in the official registry also requires a package or remote endpoint. See the [official registry requirements](./official-registry-requirements.md#package-or-remote-endpoint).
+For MCP servers that follow a custom installation path or are embedded in applications without standalone packages, use the `websiteUrl` field to direct users to setup documentation:
 
 ```json
 {

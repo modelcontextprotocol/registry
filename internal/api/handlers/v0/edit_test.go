@@ -111,7 +111,7 @@ func TestEditServerEndpoint(t *testing.T) {
 			requestBody: apiv0.ServerJSON{
 				Schema:      model.CurrentSchemaURL,
 				Name:        "io.github.testuser/editable-server",
-				Remotes:     []model.Transport{{Type: model.TransportTypeStreamableHTTP, URL: "https://example.org/mcp"}},
+				WebsiteURL:  "https://example.org/setup",
 				Description: "Updated server description",
 				Version:     "1.0.0",
 				Repository: &model.Repository{
@@ -130,7 +130,7 @@ func TestEditServerEndpoint(t *testing.T) {
 			},
 		},
 		{
-			name:       "reject edit that removes the last endpoint",
+			name:       "reject edit that removes the last setup option",
 			serverName: "io.github.testuser/editable-server", version: "1.0.0",
 			authClaims: &auth.JWTClaims{AuthMethod: auth.MethodGitHubAT, AuthMethodSubject: "testuser",
 				Permissions: []auth.Permission{{Action: auth.PermissionActionEdit, ResourcePattern: "io.github.testuser/*"}}},
@@ -138,8 +138,7 @@ func TestEditServerEndpoint(t *testing.T) {
 				Schema:      model.CurrentSchemaURL,
 				Name:        "io.github.testuser/editable-server",
 				Version:     "1.0.0",
-				Description: "Manual setup",
-				WebsiteURL:  "https://example.org/setup",
+				Description: "Missing setup information",
 			},
 			expectedStatus: http.StatusUnprocessableEntity,
 		},
