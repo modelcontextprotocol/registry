@@ -213,7 +213,8 @@ sweep lists both as `REGISTRY_MALWARE_SWEEP_UNCHECKED`.
 - **Daily**: a sweep re-checks every listed (not deleted) server version, because OSV usually
   learns about a malicious release after it was published here. It also asks each package's own
   registry whether the package is still there: a package that has been removed leaves an entry
-  that cannot be installed, and a name someone else can register. The sweep only reports. It
+  that cannot be installed. For each active listing with a pinned PyPI package, it also checks
+  whether the release has any distribution files. The sweep only reports. It
   never changes an entry; taking one down is a maintainer's decision.
 
 ### The daily report
@@ -224,7 +225,8 @@ Every sweep ends with one line holding everything a maintainer has to look at, i
 |--------|---------|
 | `malware` | The entry points at a package version that OSV lists as malware. |
 | `unchecked` | The entry names no release that can be checked: no version, or an npm dist-tag. |
-| `missing-package` | The entry's package is gone from npm, PyPI, NuGet or crates.io. An npm package whose every version was unpublished counts as gone. A package that still exists without the version the entry names is not reported. |
+| `missing-package` | The entry's package is gone from npm, PyPI, NuGet or crates.io. An npm package whose every version was unpublished counts as gone. |
+| `pinned_release_has_no_files` | An active listing pins a PyPI release with no distribution files. The finding identifies the listing version, the package and the recommended action. |
 
 On the hosted instance the sweep runs as the CronJob `registry-malware-sweep` (see
 [Malware sweep](../../deploy/README.md#malware-sweep)). A day whose report is not empty sends one
@@ -240,7 +242,7 @@ The report itself is a JSON record, readable without the cluster:
 ```bash
 gcloud logging read 'jsonPayload.event="REGISTRY_MALWARE_SWEEP_REPORT"' \
   --project mcp-registry-prod --freshness=1d --limit 1 --format json \
-  | jq '.[0].jsonPayload | {to_review, malware, unchecked, missing, existence_incomplete, truncated, summary}'
+  | jq '.[0].jsonPayload | {to_review, malware, unchecked, missing, pinned_releases_without_files, existence_incomplete, truncated, summary}'
 ```
 
 Its `entries` hold the findings, malware first, as far as they fit in one log line; `truncated`
@@ -251,7 +253,7 @@ JOB=$(kubectl -n default get jobs -l app=registry-malware-sweep \
   --sort-by=.metadata.creationTimestamp -o name | tail -1 | cut -d/ -f2)
 # A run that failed was tried again in a second pod, so read every pod of the Job.
 kubectl -n default logs -l job-name="$JOB" --tail=-1 \
-  | grep -E '^REGISTRY_MALWARE_SWEEP_(HIT|UNCHECKED|MISSING) '
+  | grep -E '^REGISTRY_MALWARE_SWEEP_(HIT|UNCHECKED|MISSING|NO_FILES) '
 ```
 
 ```
@@ -283,7 +285,14 @@ For an entry that points at malware:
    Take down the single version, not the whole server, unless every version matches: the registry
    then promotes the highest remaining version to latest.
 
-For an entry whose package is gone, confirm it at the package's registry before acting; the
+For a PyPI finding with an `action`, review the specific listing version. With
+`review_listing_version_for_deletion`, the broken pin was its only listed option.
+Confirm that the pin is still broken before taking that version down. With
+`correct_package`, the listing declares another package or remote endpoint.
+Verify the alternative and correct the affected package. The action is a review
+recommendation. Missing files alone establish nothing about name ownership.
+
+For other entries whose package is gone, confirm it at the package's registry before acting; the
 moderation policy allows removing a server that cannot work. Usually every version of the server
 points at the same package, and the whole server is what to take down.
 
