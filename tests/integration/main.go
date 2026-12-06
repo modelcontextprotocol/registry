@@ -82,17 +82,17 @@ func cleanupPublisherAuth() {
 }
 
 func publish(examples []example) error {
-	published := 0
+	verified := 0
 	for _, example := range examples {
 		if err := publishExample(example); err != nil {
 			log.Printf("  ⛔ %v", err)
 			continue
 		}
-		published++
+		verified++
 	}
 
-	msg := fmt.Sprintf("published %d/%d examples", published, len(examples))
-	if published != len(examples) {
+	msg := fmt.Sprintf("verified %d/%d examples", verified, len(examples))
+	if verified != len(examples) {
 		return errors.New(msg)
 	}
 	log.Println(msg)
@@ -107,7 +107,20 @@ func publishExample(example example) error {
 		return err
 	}
 
-	if err := publishToRegistry(expected, example.line); err != nil {
+	err = publishToRegistry(expected, example.line)
+	// The generic custom-install example is schema-valid and intentionally
+	// has no machine-readable install option for the official registry.
+	if expected.Name == "io.modelcontextprotocol.anonymous/embedded-mcp" {
+		if err == nil {
+			return errors.New("expected the website-only example to be rejected")
+		}
+		if !strings.Contains(err.Error(), "provide at least one package or remote endpoint") {
+			return err
+		}
+		log.Print("  Registry rejected the website-only example as expected")
+		return nil
+	}
+	if err != nil {
 		return err
 	}
 
@@ -141,7 +154,6 @@ func publishToRegistry(expected *apiv0.ServerJSON, line int) error {
 
 	serverName, err := runPublisher(p)
 	if err != nil {
-		log.Printf("  ⛔ Failed to get server name: %v", err)
 		return err
 	}
 	log.Printf("  📋 Got server name: %s", serverName)

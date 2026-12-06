@@ -54,6 +54,7 @@ func TestValidateEndpoint(t *testing.T) {
 		{
 			name: "valid server json",
 			serverJSON: apiv0.ServerJSON{
+				Remotes:     []model.Transport{{Type: model.TransportTypeStreamableHTTP, URL: "https://example.org/mcp"}},
 				Schema:      model.CurrentSchemaURL,
 				Name:        "com.example/test-server",
 				Description: "A test server",
@@ -65,6 +66,18 @@ func TestValidateEndpoint(t *testing.T) {
 			validateIssues: func(t *testing.T, issues []issueStruct) {
 				t.Helper()
 				assert.Empty(t, issues, "Valid server JSON should have no issues")
+			},
+		},
+		{
+			name: "website alone is insufficient",
+			serverJSON: apiv0.ServerJSON{Schema: model.CurrentSchemaURL, Name: "com.example/test-server",
+				Description: "Manual setup", Version: "1.0.0", WebsiteURL: "https://example.org/setup"},
+			expectedStatus: http.StatusOK,
+			validateIssues: func(t *testing.T, issues []issueStruct) {
+				t.Helper()
+				require.Len(t, issues, 1)
+				assert.Equal(t, "missing-install-option", issues[0].Reference)
+				assert.Equal(t, "$", issues[0].Path)
 			},
 		},
 		{
@@ -378,6 +391,7 @@ func TestValidateEndpointSubmissionSize(t *testing.T) {
 		})
 		t.Run(prefix+"/metadata", func(t *testing.T) {
 			server := base
+			server.Remotes = []model.Transport{{Type: model.TransportTypeStreamableHTTP, URL: "https://example.org/mcp"}}
 			value := strings.Repeat("x", 4096-len(`{"k":""}`))
 			server.Meta = &apiv0.ServerMeta{PublisherProvided: map[string]any{"k": value}}
 			validate(t, server, "")

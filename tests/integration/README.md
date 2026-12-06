@@ -6,7 +6,7 @@ This directory contains an end-to-end test for publishing to the registry.
 
 1. **Publisher Tool**: Tests the `publisher` CLI that publishes metadata to the registry
 2. **Registry API**: Validates that `/v0/publish`, `GET /v0/servers`, and `GET /v0/servers/{serverName}/versions/latest` work correctly
-3. **Example Validation**: Ensures all example JSON in `docs/reference/server-json/generic-server-json.md` is valid and can be published
+3. **Example Validation**: Ensures all example JSON in `docs/reference/server-json/generic-server-json.md` produces the expected publication result, including rejection of the website-only custom installation example
 4. **Data Consistency**: Verifies published data matches what's retrieved from the registry
 
 ## Test Flow
