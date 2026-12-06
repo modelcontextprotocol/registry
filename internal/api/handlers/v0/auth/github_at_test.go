@@ -72,7 +72,7 @@ func grantedPatterns(t *testing.T, cfg *config.Config, server *httptest.Server) 
 	handler.SetBaseURL(server.URL)
 
 	ctx := context.Background()
-	response, err := handler.ExchangeToken(ctx, "valid-github-token")
+	response, err := handler.ExchangeToken(ctx, "ghp_valid")
 	require.NoError(t, err)
 	require.NotNil(t, response)
 
@@ -93,7 +93,7 @@ func assertExchangeFailsClosed(t *testing.T, cfg *config.Config, server *httptes
 	handler := v0auth.NewGitHubHandler(cfg)
 	handler.SetBaseURL(server.URL)
 
-	response, err := handler.ExchangeToken(context.Background(), "valid-github-token")
+	response, err := handler.ExchangeToken(context.Background(), "ghp_valid")
 	require.Error(t, err)
 	assert.Nil(t, response)
 }
@@ -113,7 +113,7 @@ func TestGitHubHandler_ExchangeToken(t *testing.T) {
 		mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// Verify authorization header
 			authHeader := r.Header.Get("Authorization")
-			assert.Equal(t, "Bearer valid-github-token", authHeader)
+			assert.Equal(t, "Bearer ghp_valid", authHeader)
 
 			switch r.URL.Path {
 			case githubUserEndpoint:
@@ -139,7 +139,7 @@ func TestGitHubHandler_ExchangeToken(t *testing.T) {
 
 		// Test token exchange
 		ctx := context.Background()
-		response, err := handler.ExchangeToken(ctx, "valid-github-token")
+		response, err := handler.ExchangeToken(ctx, "ghp_valid")
 
 		require.NoError(t, err)
 		assert.NotNil(t, response)
@@ -187,7 +187,7 @@ func TestGitHubHandler_ExchangeToken(t *testing.T) {
 
 		// Test token exchange
 		ctx := context.Background()
-		response, err := handler.ExchangeToken(ctx, "valid-github-token")
+		response, err := handler.ExchangeToken(ctx, "ghp_valid")
 
 		require.NoError(t, err)
 		assert.NotNil(t, response)
@@ -249,7 +249,7 @@ func TestGitHubHandler_ExchangeToken(t *testing.T) {
 
 		// Test token exchange
 		ctx := context.Background()
-		response, err := handler.ExchangeToken(ctx, "valid-token")
+		response, err := handler.ExchangeToken(ctx, "ghp_valid")
 
 		require.Error(t, err)
 		assert.Nil(t, response)
@@ -280,7 +280,7 @@ func TestGitHubHandler_ExchangeToken(t *testing.T) {
 
 		// Test token exchange
 		ctx := context.Background()
-		response, err := handler.ExchangeToken(ctx, "valid-token")
+		response, err := handler.ExchangeToken(ctx, "ghp_valid")
 
 		require.Error(t, err)
 		assert.Nil(t, response)
@@ -311,7 +311,7 @@ func TestGitHubHandler_ExchangeToken(t *testing.T) {
 
 		// Test token exchange
 		ctx := context.Background()
-		response, err := handler.ExchangeToken(ctx, "valid-token")
+		response, err := handler.ExchangeToken(ctx, "ghp_valid")
 
 		require.NoError(t, err)
 		assert.NotNil(t, response)
@@ -352,7 +352,7 @@ func TestGitHubHandler_ExchangeToken(t *testing.T) {
 
 		// Test token exchange
 		ctx := context.Background()
-		response, err := handler.ExchangeToken(ctx, "valid-token")
+		response, err := handler.ExchangeToken(ctx, "ghp_valid")
 
 		require.NoError(t, err)
 		assert.NotNil(t, response)
@@ -389,7 +389,7 @@ func TestGitHubHandler_ExchangeToken(t *testing.T) {
 
 		// Test token exchange
 		ctx := context.Background()
-		response, err := handler.ExchangeToken(ctx, "valid-token")
+		response, err := handler.ExchangeToken(ctx, "ghp_valid")
 
 		require.Error(t, err)
 		assert.Nil(t, response)
@@ -432,7 +432,7 @@ func TestGitHubHandler_ExchangeToken_OrgRoles(t *testing.T) {
 		handler.SetBaseURL(mockServer.URL)
 
 		ctx := context.Background()
-		response, err := handler.ExchangeToken(ctx, "valid-github-token")
+		response, err := handler.ExchangeToken(ctx, "ghp_valid")
 		require.NoError(t, err)
 		require.NotNil(t, response)
 
@@ -470,7 +470,7 @@ func TestGitHubHandler_ExchangeToken_OrgRoles(t *testing.T) {
 		handler.SetBaseURL(mockServer.URL)
 
 		ctx := context.Background()
-		response, err := handler.ExchangeToken(ctx, "valid-github-token")
+		response, err := handler.ExchangeToken(ctx, "ghp_valid")
 		require.NoError(t, err)
 		require.NotNil(t, response)
 
@@ -519,7 +519,7 @@ func TestGitHubHandler_ExchangeToken_OrgRoles(t *testing.T) {
 		handler.SetBaseURL(mockServer.URL)
 
 		ctx := context.Background()
-		response, err := handler.ExchangeToken(ctx, "valid-github-token")
+		response, err := handler.ExchangeToken(ctx, "ghp_valid")
 		require.NoError(t, err)
 		require.NotNil(t, response)
 
@@ -555,7 +555,7 @@ func TestGitHubHandler_ExchangeToken_OrgRoles(t *testing.T) {
 		handler.SetBaseURL(mockServer.URL)
 
 		ctx := context.Background()
-		response, err := handler.ExchangeToken(ctx, "valid-github-token")
+		response, err := handler.ExchangeToken(ctx, "ghp_valid")
 		require.Error(t, err)
 		assert.Nil(t, response)
 	})
@@ -583,7 +583,7 @@ func TestGitHubHandler_ExchangeToken_OrgRoles(t *testing.T) {
 		handler.SetBaseURL(mockServer.URL)
 
 		ctx := context.Background()
-		response, err := handler.ExchangeToken(ctx, "valid-github-token")
+		response, err := handler.ExchangeToken(ctx, "ghp_valid")
 		require.Error(t, err)
 		assert.Nil(t, response)
 	})
@@ -935,7 +935,7 @@ func TestValidGitHubNames(t *testing.T) {
 
 			// Test token exchange
 			ctx := context.Background()
-			response, err := handler.ExchangeToken(ctx, "valid-token")
+			response, err := handler.ExchangeToken(ctx, "ghp_valid")
 			require.NoError(t, err)
 
 			// Validate the JWT token and check permissions
@@ -998,7 +998,7 @@ func TestConcurrentTokenExchange(t *testing.T) {
 	for i := 0; i < concurrency; i++ {
 		go func() {
 			ctx := context.Background()
-			_, err := handler.ExchangeToken(ctx, fmt.Sprintf("token-%d", i))
+			_, err := handler.ExchangeToken(ctx, fmt.Sprintf("ghp_token%d", i))
 			errors <- err
 		}()
 	}
