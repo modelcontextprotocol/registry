@@ -111,6 +111,7 @@ func TestEditServerEndpoint(t *testing.T) {
 			requestBody: apiv0.ServerJSON{
 				Schema:      model.CurrentSchemaURL,
 				Name:        "io.github.testuser/editable-server",
+				WebsiteURL:  "https://example.org/setup",
 				Description: "Updated server description",
 				Version:     "1.0.0",
 				Repository: &model.Repository{
@@ -127,6 +128,19 @@ func TestEditServerEndpoint(t *testing.T) {
 				assert.Equal(t, "1.0.0", resp.Server.Version)
 				assert.NotNil(t, resp.Meta.Official)
 			},
+		},
+		{
+			name:       "reject edit that removes the last setup option",
+			serverName: "io.github.testuser/editable-server", version: "1.0.0",
+			authClaims: &auth.JWTClaims{AuthMethod: auth.MethodGitHubAT, AuthMethodSubject: "testuser",
+				Permissions: []auth.Permission{{Action: auth.PermissionActionEdit, ResourcePattern: "io.github.testuser/*"}}},
+			requestBody: apiv0.ServerJSON{
+				Schema:      model.CurrentSchemaURL,
+				Name:        "io.github.testuser/editable-server",
+				Version:     "1.0.0",
+				Description: "Missing setup information",
+			},
+			expectedStatus: http.StatusUnprocessableEntity,
 		},
 		{
 			name:           "missing authorization header",
@@ -279,6 +293,7 @@ func TestEditServerEndpoint(t *testing.T) {
 			requestBody: apiv0.ServerJSON{
 				Schema:      model.CurrentSchemaURL,
 				Name:        "io.github.testuser/build-metadata-server",
+				Remotes:     []model.Transport{{Type: model.TransportTypeStreamableHTTP, URL: "https://example.org/mcp"}},
 				Description: "Updated server with build metadata",
 				Version:     "1.0.0+20130313144700",
 				Repository: &model.Repository{
@@ -406,6 +421,7 @@ func TestEditServerEndpointEdgeCases(t *testing.T) {
 		requestBody := apiv0.ServerJSON{
 			Schema:      model.CurrentSchemaURL,
 			Name:        specialServerName,
+			Remotes:     []model.Transport{{Type: model.TransportTypeStreamableHTTP, URL: "https://example.org/mcp"}},
 			Description: "Updated server with special chars",
 			Version:     "1.0.0",
 		}
@@ -447,6 +463,7 @@ func TestEditServerEndpointEdgeCases(t *testing.T) {
 		requestBody := apiv0.ServerJSON{
 			Schema:      model.CurrentSchemaURL,
 			Name:        "com.example/multi-version-server",
+			Remotes:     []model.Transport{{Type: model.TransportTypeStreamableHTTP, URL: "https://example.org/mcp"}},
 			Description: "Updated v1.0.0 specifically",
 			Version:     "1.0.0",
 		}
@@ -511,6 +528,7 @@ func TestEditServerEndpointEdgeCases(t *testing.T) {
 		requestBody := apiv0.ServerJSON{
 			Schema:      model.CurrentSchemaURL,
 			Name:        "com.example/deprecated-for-edit-test",
+			Remotes:     []model.Transport{{Type: model.TransportTypeStreamableHTTP, URL: "https://example.org/mcp"}},
 			Description: "Updated description but status should remain deprecated",
 			Version:     "1.0.0",
 		}

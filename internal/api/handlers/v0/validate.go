@@ -32,7 +32,7 @@ func RegisterValidateEndpoint(api huma.API, pathPrefix string, cfgs ...*config.C
 		Tags:        []string{"validate"},
 	}, func(_ context.Context, input *ValidateServerInput) (*Response[validators.ValidationResult], error) {
 		// Check schema, semantics and local submission limits.
-		result := validators.ValidateServerJSON(&input.Body, validators.ValidationAll.WithConfig(cfg))
+		result := validators.ValidateSubmission(&input.Body, validators.ValidationAll.WithConfig(cfg))
 
 		// Return validation result (always 200 OK, validity indicated in result.Valid)
 		return &Response[validators.ValidationResult]{

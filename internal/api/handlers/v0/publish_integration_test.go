@@ -59,6 +59,7 @@ func TestPublishIntegration(t *testing.T) {
 		publishReq := apiv0.ServerJSON{
 			Schema:      model.CurrentSchemaURL,
 			Name:        "io.github.testuser/test-mcp-server",
+			Remotes:     []model.Transport{{Type: model.TransportTypeStreamableHTTP, URL: "https://example.org/mcp"}},
 			Description: "A test MCP server for integration testing",
 			Repository: &model.Repository{
 				URL:    "https://github.com/testuser/test-mcp-server",
@@ -104,6 +105,7 @@ func TestPublishIntegration(t *testing.T) {
 		publishReq := apiv0.ServerJSON{
 			Schema:      model.CurrentSchemaURL,
 			Name:        "com.example/test-mcp-server-no-auth",
+			Remotes:     []model.Transport{{Type: model.TransportTypeStreamableHTTP, URL: "https://example.org/mcp"}},
 			Description: "A test MCP server without authentication",
 			Repository: &model.Repository{
 				URL:    "https://github.com/example/test-server",

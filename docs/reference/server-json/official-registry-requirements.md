@@ -13,6 +13,10 @@ While the [generic server.json format](./generic-server-json.md) defines the bas
 - **Restricted registry base urls** - Packages are from trusted public registries
 - **`_meta` namespace restrictions** - Restricted to `publisher` key only
 
+## Installation or connection information
+
+Each published version and each full edit must provide at least one package in `packages`, one endpoint in `remotes`, or an HTTPS `websiteUrl`. For an embedded server or one that requires manual setup, both arrays may be omitted. Use `websiteUrl` to point users to instructions for enabling or connecting to the server. See the [custom installation example](./generic-server-json.md#server-with-custom-installation-path).
+
 ## Size limits for publishing and editing
 
 A submitted server version may use up to 131,072 bytes (128 KiB). The registry measures the compact JSON encoding of the decoded `ServerJSON`, including publisher-provided metadata and JSON escaping. Request whitespace and registry-managed response metadata are outside this measurement.

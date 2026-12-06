@@ -136,6 +136,7 @@ func parityCases() []parityCase {
 			wantReference: "remote-host-lookup-limit",
 			wantMessage:   "more than 32 unique remote hostnames",
 			mutate: func(s *apiv0.ServerJSON) {
+				s.Remotes = nil
 				for i := range 33 {
 					s.Remotes = append(s.Remotes, model.Transport{
 						Type: model.TransportTypeStreamableHTTP,
@@ -219,6 +220,7 @@ func testSubmissionLimit(t *testing.T, mux *http.ServeMux, token, prefix string,
 		Schema:      model.CurrentSchemaURL,
 		Name:        "com.example/" + strings.TrimPrefix(prefix, "/") + "-" + tc.name,
 		Description: "Baseline version",
+		Remotes:     []model.Transport{{Type: model.TransportTypeStreamableHTTP, URL: "https://192.0.2.1/" + tc.name}},
 		Version:     "1.0.0",
 	}
 	seed := sendJSON(t, mux, http.MethodPost, prefix+"/publish", token, baseline)

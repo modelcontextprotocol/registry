@@ -58,6 +58,17 @@ var (
 	dottedVersionLikeRe = regexp.MustCompile(`^\s*(?:v?\d+|x|X|\*)(?:\.(?:\d+|x|X|\*)){1,2}(?:-[0-9A-Za-z.-]+)?\s*$`)
 )
 
+// ValidateSubmission checks the generic server.json and the registry's publish
+// and edit requirements. Imported snapshots may contain older, metadata-only entries.
+func ValidateSubmission(serverJSON *apiv0.ServerJSON, opts ValidationOptions) *ValidationResult {
+	result := ValidateServerJSON(serverJSON, opts)
+	if len(serverJSON.Packages) == 0 && len(serverJSON.Remotes) == 0 && serverJSON.WebsiteURL == "" {
+		result.AddIssue(NewValidationIssue(ValidationIssueTypeSemantic, "$",
+			"provide a package, a remote endpoint, or a websiteUrl with setup information", ValidationIssueSeverityError, "missing-install-option"))
+	}
+	return result
+}
+
 // ValidateServerJSON performs exhaustive validation and returns all issues found
 // opts specifies which types of validation to perform. ValidateSchema implies ValidateSchemaVersion.
 // Empty schema is always checked and always produces an error when schema validation is performed.
@@ -229,6 +240,12 @@ func validateWebsiteURL(ctx *ValidationContext, websiteURL string) *ValidationRe
 			"website-url-invalid-scheme",
 		)
 		result.AddIssue(issue)
+	}
+
+	// An opaque HTTPS URI may parse without providing a website to visit.
+	if parsedURL.Scheme == SchemeHTTPS && parsedURL.Hostname() == "" {
+		result.AddIssue(NewValidationIssue(ValidationIssueTypeSemantic, ctx.String(),
+			"websiteUrl must include a host", ValidationIssueSeverityError, "website-url-missing-host"))
 	}
 
 	// Reject characters that aren't valid in a URI per RFC 3986 and that have
