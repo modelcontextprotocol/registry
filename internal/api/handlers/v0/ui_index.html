@@ -375,7 +375,8 @@
 
                 let url = `${baseUrl}/v0.1/servers?limit=96`;
                 if (cursor) url += `&cursor=${encodeURIComponent(cursor)}`;
-                if (search) url += `&search=${encodeURIComponent(search)}`;
+                const nameQuery = search.trim().replace(/\s+/gu, '-');
+                if (nameQuery) url += `&search=${encodeURIComponent(nameQuery)}`;
                 if (latestOnly) url += `&version=latest`;
 
                 const response = await fetch(url);
