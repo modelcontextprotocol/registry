@@ -128,7 +128,7 @@ func serve(ctx context.Context, dbURL, addr, profile string, delay time.Duration
 	}
 	defer db.Close()
 	cfg := &config.Config{ServerAddress: addr, JWTPrivateKey: benchmarkKey, EnableRegistryValidation: false}
-	registry := api.NewServer(cfg, service.NewRegistryService(db, cfg), metrics, &v0.VersionBody{}) //nolint:contextcheck // Production router constructor has no context argument.
+	registry := api.NewServer(cfg, service.NewRegistryService(db, cfg), metrics, &v0.VersionBody{}, db) //nolint:contextcheck // Production router constructor has no context argument.
 	var reads atomic.Int64
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/_readbench/stats" {

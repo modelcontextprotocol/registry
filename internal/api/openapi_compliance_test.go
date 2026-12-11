@@ -17,6 +17,7 @@ import (
 	v0 "github.com/modelcontextprotocol/registry/internal/api/handlers/v0"
 	"github.com/modelcontextprotocol/registry/internal/api/router"
 	"github.com/modelcontextprotocol/registry/internal/config"
+	"github.com/modelcontextprotocol/registry/internal/database"
 )
 
 // OpenAPISpec represents the minimal structure we need to compare paths
@@ -51,7 +52,7 @@ func TestOpenAPIEndpointCompliance(t *testing.T) {
 	}
 
 	// Register V0 and V0.1 routes exactly like production does
-	router.RegisterRoutes(api, cfg, nil, nil, versionInfo) // nil service and metrics for schema testing
+	router.RegisterRoutes(api, cfg, nil, nil, versionInfo, unusedNamespaceBlockStore{}) // nil service and metrics for schema testing
 
 	// Get the OpenAPI schema
 	req := httptest.NewRequest(http.MethodGet, "/openapi.yaml", nil)
@@ -119,3 +120,6 @@ func extractAndSortPaths(paths map[string]interface{}) []string {
 	sort.Strings(keys)
 	return keys
 }
+
+// Route registration only. These tests never access publisher policy.
+type unusedNamespaceBlockStore struct{ database.NamespaceBlockStore }

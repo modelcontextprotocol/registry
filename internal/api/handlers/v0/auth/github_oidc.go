@@ -349,10 +349,10 @@ type GitHubOIDCHandler struct {
 }
 
 // NewGitHubOIDCHandler creates a new GitHub OIDC handler
-func NewGitHubOIDCHandler(cfg *config.Config) *GitHubOIDCHandler {
+func NewGitHubOIDCHandler(cfg *config.Config, manager *auth.JWTManager) *GitHubOIDCHandler {
 	return &GitHubOIDCHandler{
 		config:     cfg,
-		jwtManager: auth.NewJWTManager(cfg),
+		jwtManager: manager,
 		validator:  NewGitHubOIDCValidator(),
 	}
 }
@@ -363,8 +363,8 @@ func (h *GitHubOIDCHandler) SetValidator(validator OIDCValidator) {
 }
 
 // RegisterGitHubOIDCEndpoint registers the GitHub OIDC authentication endpoint
-func RegisterGitHubOIDCEndpoint(api huma.API, pathPrefix string, cfg *config.Config) {
-	handler := NewGitHubOIDCHandler(cfg)
+func RegisterGitHubOIDCEndpoint(api huma.API, pathPrefix string, cfg *config.Config, manager *auth.JWTManager) {
+	handler := NewGitHubOIDCHandler(cfg, manager)
 
 	// GitHub OIDC token exchange endpoint
 	huma.Register(api, huma.Operation{
@@ -377,7 +377,7 @@ func RegisterGitHubOIDCEndpoint(api huma.API, pathPrefix string, cfg *config.Con
 	}, func(ctx context.Context, input *GitHubOIDCTokenExchangeInput) (*v0.Response[auth.TokenResponse], error) {
 		response, err := handler.ExchangeToken(ctx, input.Body.OIDCToken)
 		if err != nil {
-			return nil, huma.Error401Unauthorized("Token exchange failed", err)
+			return nil, v0.TokenPolicyError(err, huma.Error401Unauthorized("Token exchange failed", err))
 		}
 
 		return &v0.Response[auth.TokenResponse]{

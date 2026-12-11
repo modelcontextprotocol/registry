@@ -27,9 +27,7 @@ type EditServerInput struct {
 }
 
 // RegisterEditEndpoints registers the edit endpoint with a custom path prefix
-func RegisterEditEndpoints(api huma.API, pathPrefix string, registry service.RegistryService, cfg *config.Config) {
-	jwtManager := auth.NewJWTManager(cfg)
-
+func RegisterEditEndpoints(api huma.API, pathPrefix string, registry service.RegistryService, cfg *config.Config, jwtManager *auth.JWTManager) {
 	// Edit server endpoint
 	huma.Register(api, huma.Operation{
 		OperationID: "edit-server" + strings.ReplaceAll(pathPrefix, "/", "-"),
@@ -53,7 +51,7 @@ func RegisterEditEndpoints(api huma.API, pathPrefix string, registry service.Reg
 		// Validate Registry JWT token
 		claims, err := jwtManager.ValidateToken(ctx, token)
 		if err != nil {
-			return nil, huma.Error401Unauthorized("Invalid or expired Registry JWT token", err)
+			return nil, registryTokenError(err)
 		}
 
 		// URL-decode the server name

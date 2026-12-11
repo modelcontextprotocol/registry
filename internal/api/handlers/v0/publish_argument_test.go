@@ -44,7 +44,7 @@ func TestPublishEndpoint_ArgumentPresence(t *testing.T) {
 				registry := service.NewRegistryService(database.NewTestDB(t), cfg)
 				mux := http.NewServeMux()
 				api := humago.New(mux, huma.DefaultConfig("Test API", "1.0.0"))
-				v0.RegisterPublishEndpoint(api, prefix, registry, cfg)
+				v0.RegisterPublishEndpoint(api, prefix, registry, cfg, auth.NewJWTManager(cfg))
 
 				for i, tc := range []struct {
 					name   string

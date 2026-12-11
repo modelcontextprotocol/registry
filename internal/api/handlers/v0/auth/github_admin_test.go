@@ -114,7 +114,7 @@ func TestGitHubAdminExchangeCode(t *testing.T) {
 			defer github.Close()
 
 			cfg := githubAdminConfig()
-			handler, err := v0auth.NewGitHubAdminHandler(cfg)
+			handler, err := v0auth.NewGitHubAdminHandler(cfg, auth.NewJWTManager(cfg))
 			require.NoError(t, err)
 			handler.SetBaseURL(github.URL)
 
@@ -142,7 +142,7 @@ func TestGitHubAdminConfig(t *testing.T) {
 	for _, team := range []string{"", "registry-admins", "/registry-admins", "example-org/", "example-org/a/b", "example-org/../x"} {
 		cfg := githubAdminConfig()
 		cfg.GitHubAdminTeam = team
-		_, err := v0auth.NewGitHubAdminHandler(cfg)
+		_, err := v0auth.NewGitHubAdminHandler(cfg, auth.NewJWTManager(cfg))
 		require.Error(t, err, team)
 	}
 	for name, change := range map[string]func(*config.Config){
@@ -152,7 +152,7 @@ func TestGitHubAdminConfig(t *testing.T) {
 	} {
 		cfg := githubAdminConfig()
 		change(cfg)
-		_, err := v0auth.NewGitHubAdminHandler(cfg)
+		_, err := v0auth.NewGitHubAdminHandler(cfg, auth.NewJWTManager(cfg))
 		require.Error(t, err, name)
 	}
 }
@@ -162,7 +162,7 @@ func TestGitHubAdminEndpointNeedsTeam(t *testing.T) {
 		cfg := githubAdminConfig()
 		cfg.GitHubAdminTeam = team
 		api := humago.New(http.NewServeMux(), huma.DefaultConfig("Test", "1.0.0"))
-		v0auth.RegisterGitHubAdminEndpoint(api, "/v0", cfg)
+		v0auth.RegisterGitHubAdminEndpoint(api, "/v0", cfg, auth.NewJWTManager(cfg))
 		assert.Equal(t, registered, api.OpenAPI().Paths["/v0/auth/github-admin"] != nil)
 	}
 }

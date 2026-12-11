@@ -120,7 +120,7 @@ type OIDCHandler struct {
 }
 
 // NewOIDCHandler creates a new OIDC handler
-func NewOIDCHandler(cfg *config.Config) *OIDCHandler {
+func NewOIDCHandler(cfg *config.Config, manager *auth.JWTManager) *OIDCHandler {
 	if !cfg.OIDCEnabled {
 		panic("OIDC is not enabled - should not create OIDC handler")
 	}
@@ -135,7 +135,7 @@ func NewOIDCHandler(cfg *config.Config) *OIDCHandler {
 
 	return &OIDCHandler{
 		config:     cfg,
-		jwtManager: auth.NewJWTManager(cfg),
+		jwtManager: manager,
 		validator:  validator,
 	}
 }
@@ -146,12 +146,12 @@ func (h *OIDCHandler) SetValidator(validator GenericOIDCValidator) {
 }
 
 // RegisterOIDCEndpoints registers all OIDC authentication endpoints
-func RegisterOIDCEndpoints(api huma.API, pathPrefix string, cfg *config.Config) {
+func RegisterOIDCEndpoints(api huma.API, pathPrefix string, cfg *config.Config, manager *auth.JWTManager) {
 	if !cfg.OIDCEnabled {
 		return // Skip registration if OIDC is not enabled
 	}
 
-	handler := NewOIDCHandler(cfg)
+	handler := NewOIDCHandler(cfg, manager)
 
 	// Direct token exchange endpoint
 	huma.Register(api, huma.Operation{
@@ -164,7 +164,7 @@ func RegisterOIDCEndpoints(api huma.API, pathPrefix string, cfg *config.Config) 
 	}, func(ctx context.Context, input *OIDCTokenExchangeInput) (*v0.Response[auth.TokenResponse], error) {
 		response, err := handler.ExchangeToken(ctx, input.Body.OIDCToken)
 		if err != nil {
-			return nil, huma.Error401Unauthorized("Token exchange failed", err)
+			return nil, v0.TokenPolicyError(err, huma.Error401Unauthorized("Token exchange failed", err))
 		}
 
 		return &v0.Response[auth.TokenResponse]{

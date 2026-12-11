@@ -281,7 +281,7 @@ func TestPublishAndEditEndpoints_AllowPrivateRemoteURLs(t *testing.T) {
 		mux := http.NewServeMux()
 		api := humago.New(mux, huma.DefaultConfig("Test API", "1.0.0"))
 		svc := service.NewRegistryService(database.NewTestDB(t), cfg)
-		v0.RegisterPublishEndpoint(api, "/v0", svc, cfg)
+		v0.RegisterPublishEndpoint(api, "/v0", svc, cfg, auth.NewJWTManager(cfg))
 
 		token, err := generateTestJWTToken(cfg, auth.JWTClaims{
 			AuthMethod: auth.MethodNone,
@@ -307,8 +307,8 @@ func TestPublishAndEditEndpoints_AllowPrivateRemoteURLs(t *testing.T) {
 		mux := http.NewServeMux()
 		api := humago.New(mux, huma.DefaultConfig("Test API", "1.0.0"))
 		svc := service.NewRegistryService(database.NewTestDB(t), cfg)
-		v0.RegisterPublishEndpoint(api, "/v0", svc, cfg)
-		v0.RegisterEditEndpoints(api, "/v0", svc, cfg)
+		v0.RegisterPublishEndpoint(api, "/v0", svc, cfg, auth.NewJWTManager(cfg))
+		v0.RegisterEditEndpoints(api, "/v0", svc, cfg, auth.NewJWTManager(cfg))
 
 		token, err := generateTestJWTToken(cfg, auth.JWTClaims{
 			AuthMethod: auth.MethodNone,

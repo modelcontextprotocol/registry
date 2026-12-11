@@ -41,9 +41,9 @@ type DNSAuthHandler struct {
 }
 
 // NewDNSAuthHandler creates a new DNS authentication handler
-func NewDNSAuthHandler(cfg *config.Config) *DNSAuthHandler {
+func NewDNSAuthHandler(cfg *config.Config, manager *auth.JWTManager) *DNSAuthHandler {
 	return &DNSAuthHandler{
-		CoreAuthHandler: *NewCoreAuthHandler(cfg),
+		CoreAuthHandler: *NewCoreAuthHandler(cfg, manager),
 		resolver:        &DefaultDNSResolver{},
 	}
 }
@@ -54,8 +54,8 @@ func (h *DNSAuthHandler) SetResolver(resolver DNSResolver) {
 }
 
 // RegisterDNSEndpoint registers the DNS authentication endpoint
-func RegisterDNSEndpoint(api huma.API, pathPrefix string, cfg *config.Config) {
-	handler := NewDNSAuthHandler(cfg)
+func RegisterDNSEndpoint(api huma.API, pathPrefix string, cfg *config.Config, manager *auth.JWTManager) {
+	handler := NewDNSAuthHandler(cfg, manager)
 
 	// DNS authentication endpoint
 	huma.Register(api, huma.Operation{
@@ -68,7 +68,7 @@ func RegisterDNSEndpoint(api huma.API, pathPrefix string, cfg *config.Config) {
 	}, func(ctx context.Context, input *DNSTokenExchangeInput) (*v0.Response[auth.TokenResponse], error) {
 		response, err := handler.ExchangeToken(ctx, input.Body.Domain, input.Body.Timestamp, input.Body.SignedTimestamp)
 		if err != nil {
-			return nil, huma.Error401Unauthorized("DNS authentication failed", err)
+			return nil, v0.TokenPolicyError(err, huma.Error401Unauthorized("DNS authentication failed", err))
 		}
 
 		return &v0.Response[auth.TokenResponse]{

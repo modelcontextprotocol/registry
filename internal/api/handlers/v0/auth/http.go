@@ -358,9 +358,9 @@ type HTTPAuthHandler struct {
 }
 
 // NewHTTPAuthHandler creates a new HTTP authentication handler
-func NewHTTPAuthHandler(cfg *config.Config) *HTTPAuthHandler {
+func NewHTTPAuthHandler(cfg *config.Config, manager *auth.JWTManager) *HTTPAuthHandler {
 	return &HTTPAuthHandler{
-		CoreAuthHandler: *NewCoreAuthHandler(cfg),
+		CoreAuthHandler: *NewCoreAuthHandler(cfg, manager),
 		fetcher:         NewDefaultHTTPKeyFetcher(),
 	}
 }
@@ -371,8 +371,8 @@ func (h *HTTPAuthHandler) SetFetcher(fetcher HTTPKeyFetcher) {
 }
 
 // RegisterHTTPEndpoint registers the HTTP authentication endpoint
-func RegisterHTTPEndpoint(api huma.API, pathPrefix string, cfg *config.Config) {
-	handler := NewHTTPAuthHandler(cfg)
+func RegisterHTTPEndpoint(api huma.API, pathPrefix string, cfg *config.Config, manager *auth.JWTManager) {
+	handler := NewHTTPAuthHandler(cfg, manager)
 
 	// HTTP authentication endpoint
 	huma.Register(api, huma.Operation{
@@ -385,7 +385,7 @@ func RegisterHTTPEndpoint(api huma.API, pathPrefix string, cfg *config.Config) {
 	}, func(ctx context.Context, input *HTTPTokenExchangeInput) (*v0.Response[auth.TokenResponse], error) {
 		response, err := handler.ExchangeToken(ctx, input.Body.Domain, input.Body.Timestamp, input.Body.SignedTimestamp)
 		if err != nil {
-			return nil, huma.Error401Unauthorized("HTTP authentication failed", err)
+			return nil, v0.TokenPolicyError(err, huma.Error401Unauthorized("HTTP authentication failed", err))
 		}
 
 		return &v0.Response[auth.TokenResponse]{

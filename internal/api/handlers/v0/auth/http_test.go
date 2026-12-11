@@ -92,7 +92,7 @@ func TestHTTPAuthHandler_ExchangeToken(t *testing.T) {
 	cfg := &config.Config{
 		JWTPrivateKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}
-	handler := auth.NewHTTPAuthHandler(cfg)
+	handler := auth.NewHTTPAuthHandler(cfg, intauth.NewJWTManager(cfg))
 
 	// Generate a test key pair
 	publicKey, privateKey, err := ed25519.GenerateKey(nil)
@@ -308,7 +308,7 @@ func TestHTTPAuthHandler_ExchangeToken_RecoversFromTransientFetchFailure(t *test
 	cfg := &config.Config{
 		JWTPrivateKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}
-	handler := auth.NewHTTPAuthHandler(cfg)
+	handler := auth.NewHTTPAuthHandler(cfg, intauth.NewJWTManager(cfg))
 
 	publicKey, privateKey, err := ed25519.GenerateKey(nil)
 	require.NoError(t, err)
@@ -472,7 +472,7 @@ func TestHTTPAuthHandler_Permissions(t *testing.T) {
 	cfg := &config.Config{
 		JWTPrivateKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}
-	handler := auth.NewHTTPAuthHandler(cfg)
+	handler := auth.NewHTTPAuthHandler(cfg, intauth.NewJWTManager(cfg))
 	jwtManager := intauth.NewJWTManager(cfg)
 
 	// Generate a test key pair
@@ -618,7 +618,7 @@ func TestHTTPAuthHandler_PermissionValidation(t *testing.T) {
 	cfg := &config.Config{
 		JWTPrivateKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}
-	handler := auth.NewHTTPAuthHandler(cfg)
+	handler := auth.NewHTTPAuthHandler(cfg, intauth.NewJWTManager(cfg))
 	jwtManager := intauth.NewJWTManager(cfg)
 
 	// Generate a test key pair
@@ -720,8 +720,8 @@ func TestHTTPvsDNS_PermissionDifferences(t *testing.T) {
 	cfg := &config.Config{
 		JWTPrivateKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}
-	httpHandler := auth.NewHTTPAuthHandler(cfg)
-	dnsHandler := auth.NewDNSAuthHandler(cfg)
+	httpHandler := auth.NewHTTPAuthHandler(cfg, intauth.NewJWTManager(cfg))
+	dnsHandler := auth.NewDNSAuthHandler(cfg, intauth.NewJWTManager(cfg))
 	jwtManager := intauth.NewJWTManager(cfg)
 
 	// Generate a test key pair
@@ -811,7 +811,7 @@ func TestHTTPAuthHandler_ExchangeToken_ECDSAP384(t *testing.T) {
 	cfg := &config.Config{
 		JWTPrivateKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}
-	handler := auth.NewHTTPAuthHandler(cfg)
+	handler := auth.NewHTTPAuthHandler(cfg, intauth.NewJWTManager(cfg))
 
 	// Generate ECDSA P-384 test key pair
 	compressedPubKey, privateKey := generateECDSAP384KeyPairHTTP(t)
@@ -995,7 +995,7 @@ func TestHTTPAuthHandler_ECDSAP384_Permissions(t *testing.T) {
 	cfg := &config.Config{
 		JWTPrivateKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}
-	handler := auth.NewHTTPAuthHandler(cfg)
+	handler := auth.NewHTTPAuthHandler(cfg, intauth.NewJWTManager(cfg))
 	jwtManager := intauth.NewJWTManager(cfg)
 
 	// Generate ECDSA P-384 test key pair
@@ -1118,7 +1118,7 @@ func TestHTTPAuthHandler_ECDSAP384_PermissionValidation(t *testing.T) {
 	cfg := &config.Config{
 		JWTPrivateKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}
-	handler := auth.NewHTTPAuthHandler(cfg)
+	handler := auth.NewHTTPAuthHandler(cfg, intauth.NewJWTManager(cfg))
 	jwtManager := intauth.NewJWTManager(cfg)
 
 	// Generate ECDSA P-384 test key pair
@@ -1200,7 +1200,7 @@ func TestHTTPAuthHandler_Ed25519_vs_ECDSAP384_Equivalence(t *testing.T) {
 	cfg := &config.Config{
 		JWTPrivateKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}
-	handler := auth.NewHTTPAuthHandler(cfg)
+	handler := auth.NewHTTPAuthHandler(cfg, intauth.NewJWTManager(cfg))
 	jwtManager := intauth.NewJWTManager(cfg)
 
 	// Generate Ed25519 key pair
@@ -1283,7 +1283,7 @@ func TestHTTPAuthHandler_Algorithm_Support(t *testing.T) {
 	cfg := &config.Config{
 		JWTPrivateKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}
-	handler := auth.NewHTTPAuthHandler(cfg)
+	handler := auth.NewHTTPAuthHandler(cfg, intauth.NewJWTManager(cfg))
 
 	// Generate both key pairs
 	ed25519PubKey, ed25519PrivKey, err := ed25519.GenerateKey(nil)

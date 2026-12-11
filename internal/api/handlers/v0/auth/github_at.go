@@ -51,10 +51,10 @@ type GitHubHandler struct {
 }
 
 // NewGitHubHandler creates a new GitHub handler
-func NewGitHubHandler(cfg *config.Config) *GitHubHandler {
+func NewGitHubHandler(cfg *config.Config, manager *auth.JWTManager) *GitHubHandler {
 	return &GitHubHandler{
 		config:     cfg,
-		jwtManager: auth.NewJWTManager(cfg),
+		jwtManager: manager,
 		client: &http.Client{
 			Timeout: githubRequestTimeout,
 			// A redirect could send the secret or the token elsewhere.
@@ -70,8 +70,8 @@ func (h *GitHubHandler) SetBaseURL(baseURL string) {
 }
 
 // RegisterGitHubATEndpoint registers the GitHub access token authentication endpoint with a custom path prefix
-func RegisterGitHubATEndpoint(api huma.API, pathPrefix string, cfg *config.Config) {
-	handler := NewGitHubHandler(cfg)
+func RegisterGitHubATEndpoint(api huma.API, pathPrefix string, cfg *config.Config, manager *auth.JWTManager) {
+	handler := NewGitHubHandler(cfg, manager)
 	if cfg.GithubClientID == "" || cfg.GithubClientSecret == "" {
 		log.Printf("github-at: no GitHub client ID or secret, so only personal access tokens are accepted")
 	}
@@ -113,7 +113,7 @@ func tokenExchangeError(err error) error {
 	case errors.Is(err, errTokenCheckFailed):
 		return huma.Error503ServiceUnavailable("The registry can't check this token with GitHub. Try again later, or use a personal access token")
 	}
-	return huma.Error401Unauthorized("Token exchange failed")
+	return v0.TokenPolicyError(err, huma.Error401Unauthorized("Token exchange failed"))
 }
 
 // ExchangeToken exchanges a GitHub OAuth token for a Registry JWT token
