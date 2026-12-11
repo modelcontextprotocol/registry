@@ -150,4 +150,30 @@ func registerSweepEndpoints(api huma.API, prefix string, mgr *auth.JWTManager, s
 		}
 		return &struct{}{}, nil
 	})
+	registerSweepDismissal(api, prefix, mgr, store)
+}
+
+func registerSweepDismissal(api huma.API, prefix string, mgr *auth.JWTManager, store database.ModerationStore) {
+	type input struct {
+		Authorization string `header:"Authorization" required:"true"`
+		ID            int64  `path:"id" minimum:"1"`
+		Body          struct {
+			Revision int64                      `json:"revision" minimum:"1"`
+			Apply    *database.DismissalPreview `json:"apply,omitempty" doc:"The exact returned preview to recheck and dismiss."`
+		}
+	}
+	huma.Register(api, adminOperation(prefix, http.MethodPost, "sweep-findings/{id}/dismissal", "sweep-dismissal", "Preview or apply a stale finding dismissal"), func(ctx context.Context, in *input) (*adminResponse[database.DismissalPreview], error) {
+		c, err := authorizeModerator(ctx, mgr, in.Authorization)
+		if err != nil {
+			return nil, err
+		}
+		plan, err := store.SweepDismissal(ctx, in.ID, in.Body.Revision, moderatorIdentity(c), in.Body.Apply)
+		if errors.Is(err, database.ErrFindingChanged) {
+			return nil, huma.Error409Conflict("Finding or dismissal eligibility changed. Preview the open finding again.")
+		}
+		if err != nil {
+			return nil, huma.Error503ServiceUnavailable("Could not check the sweep dismissal")
+		}
+		return privateResponse(*plan), nil
+	})
 }

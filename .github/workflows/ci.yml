@@ -63,6 +63,9 @@ jobs:
     - name: Run all tests
       run: make test-all
 
+    - name: Test moderation CLI
+      run: python3 -m unittest discover -s tools/admin
+
     - name: Test deployment configuration and staging adoption
       run: |
         go -C deploy test ./...

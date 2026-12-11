@@ -2,10 +2,12 @@
 """Review registry sweep findings and moderation history."""
 import argparse
 import ast
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import json
 import math
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -82,10 +84,11 @@ def api(url, token, path, body=None):
         return json.loads(payload) if payload else None
 
 
-def sync(url, token, days):
+def sync(url, token, days, *, reuse_checkpoint=False):
     project = PROJECTS.get(url)
     if project is None:
         raise ValueError("Log sync requires the hosted production or staging REGISTRY_URL")
+    progress = None
     if days is None:
         progress = api(url, token, "sweep-findings?limit=1").get("importedThrough")
         days = 7
@@ -96,6 +99,8 @@ def sync(url, token, days):
     reports = read_logs(project, 'jsonPayload.event="REGISTRY_MALWARE_SWEEP_REPORT"', days)
     if not reports:
         raise ValueError("No sweep reports found in the selected window")
+    if reuse_checkpoint and progress and timestamp(progress) == timestamp(reports[-1]["timestamp"]):
+        return reports[-1], report_findings(reports[-1], project, days)
     for record in reports:
         entries = report_findings(record, project, days)
         for start in range(0, max(1, len(entries)), 100):
@@ -105,9 +110,10 @@ def sync(url, token, days):
         report = record["jsonPayload"]
         if not report["complete"] or report.get("existence_incomplete"):
             print(f'Partial sweep coverage at {record["timestamp"]}', file=sys.stderr)
+    return reports[-1], entries
 
 
-def pages(url, token, command, all_findings=False, finding_id=None):
+def read_pages(url, token, command, all_findings=False, finding_id=None):
     history = command == "history"
     path = "moderation-history" if history else "sweep-findings"
     key = "entries" if history else "findings"
@@ -120,14 +126,138 @@ def pages(url, token, command, all_findings=False, finding_id=None):
         if all_findings:
             params += "&all=true"
         page = api(url, token, path + "?" + params)
-        if history and not last:
-            print(json.dumps({"versionsTakenDown": page["versionsTakenDown"]}))
+        yield page
         rows = page[key]
-        for row in rows:
-            print(json.dumps(row))
         if len(rows) < 100:
             return
         last = rows[-1]["id"]
+
+
+def pages(url, token, command, all_findings=False, finding_id=None):
+    for index, page in enumerate(read_pages(url, token, command, all_findings, finding_id)):
+        if command == "history" and index == 0:
+            print(json.dumps({"versionsTakenDown": page["versionsTakenDown"]}))
+        for row in page["entries" if command == "history" else "findings"]:
+            print(json.dumps(row))
+
+
+def finding_key(evidence):
+    return tuple(evidence[k] for k in ("server", "version", "reason", "registry_type", "package", "package_version"))
+
+
+def timestamp(value):
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def sweep_summary(url, token):
+    latest, entries = sync(url, token, None, reuse_checkpoint=True)
+    findings = {finding_key(row["evidence"]): row for page in read_pages(url, token, "queue", True)
+                for row in page["findings"]}
+    reviewed_ids = set()
+    last_review = None
+    for page in read_pages(url, token, "history"):
+        for review in page["entries"]:
+            if review["action"] == "review":
+                reviewed_ids.add(review["findingId"])
+                at = timestamp(review["at"])
+                if last_review is None or at > last_review:
+                    last_review = at
+    counts = dict(new=0, reopened=0, stillOpen=0, alreadyHandled=0)
+    open_counts = dict(new=0, reopened=0, stillOpen=0)
+    latest_keys = {finding_key(entry) for entry in entries}
+    if not latest_keys.issubset(findings):
+        raise ValueError("Latest sweep is missing findings from the shared queue; run queue to sync again")
+    for key, row in findings.items():
+        if row["reviewed"]:
+            state = "alreadyHandled"
+        elif row["id"] in reviewed_ids:
+            state = "reopened"
+        elif last_review is None or timestamp(row["firstSeen"]) > last_review:
+            state = "new"
+        else:
+            state = "stillOpen"
+        if key in latest_keys:
+            counts[state] += 1
+        if not row["reviewed"]:
+            open_counts[state] += 1
+    report = latest["jsonPayload"]
+    return {"registry": url, "latestSweepAt": latest["timestamp"],
+            "lastReviewAt": last_review.isoformat() if last_review else None,
+            "sweepSinceLastReview": timestamp(latest["timestamp"]) > last_review if last_review else None,
+            "coverageComplete": report["complete"] and not report["existence_incomplete"],
+            "existenceUnknown": report["existence_unknown"], "versionsScanned": report["versions"],
+            "packagesScanned": report["packages"], "reportedFindings": report["to_review"],
+            "latestFindings": counts, "openFindings": open_counts, "totalOpen": sum(open_counts.values())}
+
+
+def dismissal_request(url, token, row, apply=False):
+    body = {"revision": row["revision"]}
+    if apply:
+        body["apply"] = row
+    try:
+        result = api(url, token, f"sweep-findings/{row['id']}/dismissal", body)
+    except urllib.error.HTTPError as error:
+        if error.code == 409:
+            return {"id": row["id"], "status": "changed or already reviewed"}
+        if not apply and (error.code == 429 or error.code >= 500):
+            return {"id": row["id"], "status": f"lookup failed (HTTP {error.code})"}
+        raise
+    except OSError as error:
+        if apply:
+            raise
+        return {"id": row["id"], "status": "lookup failed", "error": str(error)}
+    if not result["reason"]:
+        return {"id": row["id"], "status": "still needs review"}
+    return {key: result[key] for key in ("id", "revision", "reason", "evidence")}
+
+
+def preview_dismissals(url, token, filename):
+    candidates = []
+    skipped = []
+    rows = (row for page in read_pages(url, token, "queue") for row in page["findings"])
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        for result in pool.map(lambda row: dismissal_request(url, token, row), rows):
+            if "status" in result:
+                skipped.append(result)
+            else:
+                candidates.append(result)
+    plan = {"format": 1, "registry": url, "findings": candidates, "skipped": skipped}
+    rendered = json.dumps(plan, indent=2)
+    with open(filename, "x", encoding="utf-8", opener=lambda path, flags: os.open(path, flags, 0o600)) as output:
+        print(rendered, file=output)
+    print(rendered)
+    print(f"Preview saved to {filename}: {len(candidates)} eligible, {len(skipped)} skipped.", file=sys.stderr)
+
+
+def apply_dismissals(url, token, filename):
+    plan = json.loads(filename.read_text(encoding="utf-8"))
+    if not isinstance(plan, dict) or plan.get("format") != 1 or plan.get("registry") != url:
+        raise ValueError("Expected a dismissal preview for the selected registry")
+    rows = plan.get("findings")
+    if not isinstance(rows, list):
+        raise ValueError("Invalid dismissal preview: missing findings")
+    ids = set()
+    for row in rows:
+        if (not isinstance(row, dict) or set(row) != {"id", "revision", "reason", "evidence"}
+                or type(row["id"]) is not int or row["id"] < 1 or row["id"] in ids
+                or type(row["revision"]) is not int or row["revision"] < 1
+                or not isinstance(row["reason"], str) or not row["reason"] or not isinstance(row["evidence"], dict)):
+            raise ValueError("Invalid or duplicate finding in dismissal preview")
+        ids.add(row["id"])
+
+    def apply_one(row):
+        try:
+            result = dismissal_request(url, token, row, apply=True)
+            return {"id": row["id"], "status": result.get("status", "dismissed")}
+        except (OSError, ValueError, KeyError) as error:
+            return {"id": row["id"], "status": "error", "error": str(error)}
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(apply_one, rows))
+    print(json.dumps(results, indent=2))
+    if any(row["status"] != "dismissed" for row in results):
+        raise ValueError("Some saved findings could not be dismissed. See the per-finding results.")
+
 
 
 def main():
@@ -137,6 +267,11 @@ def main():
     queue.add_argument("--days", type=int, help="Override the import lookback in days")
     queue.add_argument("--no-sync", action="store_true", help="Only read the shared queue")
     queue.add_argument("--all", action="store_true", help="Include reviewed findings")
+    commands.add_parser("summary", help="Summarize the latest hosted sweep and current review decisions")
+    dismiss = commands.add_parser("dismiss-stale", help="Preview or apply stale finding dismissals")
+    mode = dismiss.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--preview", type=Path, metavar="FILE", help="Print and save the exact eligible findings")
+    mode.add_argument("--apply", type=Path, metavar="FILE", help="Recheck and dismiss only the saved findings")
     history = commands.add_parser("history", help="Read recorded decisions and count distinct versions taken down")
     history.add_argument("--finding", type=int, help="Show decisions for a particular finding ID")
     decide = commands.add_parser("review", help="Record a decision on the exact revision reviewed")
@@ -164,6 +299,13 @@ def main():
         if not args.no_sync:
             sync(url, token, args.days)
         pages(url, token, args.command, args.all)
+    elif args.command == "summary":
+        print(json.dumps(sweep_summary(url, token), indent=2))
+    elif args.command == "dismiss-stale":
+        if args.preview is not None:
+            preview_dismissals(url, token, args.preview)
+        else:
+            apply_dismissals(url, token, args.apply)
     elif args.command == "history":
         pages(url, token, args.command, finding_id=args.finding)
     elif args.command == "review":

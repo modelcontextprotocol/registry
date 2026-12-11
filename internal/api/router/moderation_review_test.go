@@ -129,3 +129,61 @@ func TestModerationPackageRemovalAndHistory(t *testing.T) {
 	}
 	require.Equal(t, map[string]int{"edit": 1, "remove-package": 1, "takedown": 3, "restore": 1, "block": 1, "unblock": 1}, actions)
 }
+
+func TestSweepDismissalRechecksSavedPreview(t *testing.T) {
+	mux, token := newParityHarness(t, false)
+	const endpoint = "/v0.1/admin/sweep-findings"
+	const dismissal = endpoint + "/1/dismissal"
+	f := malware.Finding{Reason: malware.ReasonNoFiles, Server: "com.example/stale", Version: "1.0", Package: "Example_Pkg", PackageVersion: "1.0", RegistryType: "pypi"}
+	call := func(method, path string, body any, want int) []byte {
+		t.Helper()
+		r := sendJSON(t, mux, method, path, token, body)
+		require.Equal(t, want, r.Code, r.Body.String())
+		return r.Body.Bytes()
+	}
+	ingest := func(at time.Time) {
+		call("POST", endpoint, map[string]any{"observedAt": at, "findings": []malware.Finding{f}}, 204)
+	}
+	now := time.Now().UTC().Add(-time.Hour)
+	ingest(now)
+	preview := func(rev int) database.DismissalPreview {
+		var p database.DismissalPreview
+		require.NoError(t, json.Unmarshal(call("POST", dismissal, map[string]any{"revision": rev}, 200), &p))
+		require.Equal(t, f, p.Evidence)
+		return p
+	}
+	apply := func(p database.DismissalPreview, want int) {
+		call("POST", dismissal, map[string]any{"revision": p.Revision, "apply": p}, want)
+	}
+	gone := preview(1)
+	require.NotEmpty(t, gone.Reason)
+	s := apiv0.ServerJSON{Schema: model.CurrentSchemaURL, Name: f.Server, Version: f.Version, Description: "Example listing", Packages: []model.Package{{RegistryType: "pypi", Identifier: "example-pkg", Version: "1.0.0", Transport: model.Transport{Type: model.TransportTypeStdio}}}}
+	call("POST", "/v0/publish", s, 200)
+	apply(gone, 409)
+	require.Empty(t, preview(1).Reason)
+	path := "/v0/servers/" + url.PathEscape(f.Server) + "/versions/" + f.Version
+	s.Packages[0].Version = "2.0.0"
+	call("PUT", path, s, 200)
+	replaced := preview(1)
+	require.NotEmpty(t, replaced.Reason)
+	apply(gone, 409)
+	f.Note = "Changed evidence"
+	ingest(now.Add(time.Minute))
+	apply(replaced, 409)
+	updated := preview(2)
+	tampered := updated
+	tampered.Evidence.Version = "other"
+	apply(tampered, 409)
+	before := call("GET", path, nil, 200)
+	var prior struct{ Entries []database.ModerationEntry }
+	require.NoError(t, json.Unmarshal(call("GET", "/v0.1/admin/moderation-history?findingId=1", nil, 200), &prior))
+	require.Empty(t, prior.Entries)
+	apply(updated, 200)
+	apply(updated, 409)
+	require.JSONEq(t, string(before), string(call("GET", path, nil, 200)))
+	var history struct{ Entries []database.ModerationEntry }
+	require.NoError(t, json.Unmarshal(call("GET", "/v0.1/admin/moderation-history?findingId=1", nil, 200), &history))
+	require.Len(t, history.Entries, 1)
+	require.Equal(t, updated.Reason, history.Entries[0].Reason)
+	require.Contains(t, string(history.Entries[0].Detail), `"dismissed"`)
+}
