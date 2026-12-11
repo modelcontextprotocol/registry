@@ -157,8 +157,8 @@ func validateScopedServerName(owner, serverName string) error {
 
 	namespace, name, _ := strings.Cut(serverName, "/")
 	expectedNamespace := fmt.Sprintf("io.github.%s", owner)
-	if !strings.EqualFold(namespace, expectedNamespace) {
-		return fmt.Errorf("invalid %s entry %q: server must belong to namespace %q", oidcPublishPropertyClaim, serverName, expectedNamespace)
+	if namespace != expectedNamespace {
+		return fmt.Errorf("invalid %s entry %q: server must belong to exact namespace %q", oidcPublishPropertyClaim, serverName, expectedNamespace)
 	}
 	if !oidcServerNamePartRegex.MatchString(name) {
 		return fmt.Errorf("invalid %s entry %q: server name component %q is invalid", oidcPublishPropertyClaim, serverName, name)

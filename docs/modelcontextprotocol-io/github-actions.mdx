@@ -295,12 +295,12 @@ By default, pull requests **from forks** receive no secrets and cannot push bran
 
 By default, a GitHub Actions OIDC token grants publish permission for the entire `io.github.<org>/*` namespace from any repository and branch in the organization. Organization admins can restrict OIDC publishing to specific repositories, server names, and protected environments using [GitHub repository custom properties in OIDC claims](https://github.blog/changelog/2026-03-12-actions-oidc-tokens-now-support-repository-custom-properties/):
 
-1. **Define organization custom properties** (editable by org admins only):
-   - `mcp_registry_publish` (string or multi-select): set the organization default value to `none` so repositories without an explicit grant cannot publish via OIDC.
+1. **Define organization custom properties** and keep **Repository actors** disallowed from editing them (so only organization admins or custom property managers can set values):
+   - `mcp_registry_publish` (string or multi-select): mark the property as **required** for all repositories with a default value of `none`. Making it required with default `none` ensures repositories without an explicit grant carry the claim and cannot fall back to the org-wide grant. Note that GitHub string custom properties are capped at 75 characters, so use a **multi-select** property if a repository needs to publish more than a couple of servers.
    - `mcp_registry_environment` (optional string): the GitHub Environment name that the publishing job must run in (for example, `mcp-registry-publish`).
 2. **Include both properties in your organization's OIDC token claims** so GitHub emits `repo_property_mcp_registry_publish` and `repo_property_mcp_registry_environment`.
 3. **Configure each publishing repository**:
-   - Set `mcp_registry_publish` to the exact server name(s) the repository may publish (single name, comma-separated list, or multi-select values, each under `io.github.<org>/`). Wildcards are rejected.
+   - Set `mcp_registry_publish` to the exact server name(s) the repository may publish (single name, comma-separated list, or multi-select values), using the exact casing of `io.github.<org>/`. Wildcards are rejected.
    - Set `mcp_registry_environment` to a protected environment restricted to your default branch or release tags (and optionally requiring human reviewers), and declare `environment:` on the publish job.
 
 When `repo_property_mcp_registry_publish` is present in an OIDC token, the registry fails closed on `none`, empty, or invalid entries and grants publish permission only for the listed server names. Strongly prefer binding `mcp_registry_environment` to a protected environment so unreviewed branches in the publishing repository cannot publish.

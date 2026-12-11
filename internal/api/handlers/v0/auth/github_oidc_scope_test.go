@@ -127,14 +127,14 @@ func TestGitHubOIDCHandler_CustomPropertyScoping_Allow(t *testing.T) {
 			deniedResource:   "io.github.octo-org/server-c",
 		},
 		{
-			name: "case-insensitive GitHub owner namespace match",
+			name: "exact mixed-case GitHub owner namespace match",
 			extraClaims: jwt.MapClaims{
 				"repository_owner":                   "Octo-Org",
-				"repo_property_mcp_registry_publish": "io.github.octo-org/server-a",
+				"repo_property_mcp_registry_publish": "io.github.Octo-Org/server-a",
 			},
-			expectedPatterns: []string{"io.github.octo-org/server-a"},
-			allowedResource:  "io.github.octo-org/server-a",
-			deniedResource:   "io.github.octo-org/server-b",
+			expectedPatterns: []string{"io.github.Octo-Org/server-a"},
+			allowedResource:  "io.github.Octo-Org/server-a",
+			deniedResource:   "io.github.octo-org/server-a",
 		},
 		{
 			name: "matching environment binding with scoped server",
@@ -258,21 +258,29 @@ func TestGitHubOIDCHandler_CustomPropertyScoping_Reject(t *testing.T) {
 			extraClaims: jwt.MapClaims{
 				"repo_property_mcp_registry_publish": "io.github.other-org/server-a",
 			},
-			errContains: "must belong to namespace",
+			errContains: `exact namespace "io.github.octo-org"`,
+		},
+		{
+			name: "owner case mismatch is rejected with expected casing",
+			extraClaims: jwt.MapClaims{
+				"repository_owner":                   "Octo-Org",
+				"repo_property_mcp_registry_publish": "io.github.octo-org/server-a",
+			},
+			errContains: `exact namespace "io.github.Octo-Org"`,
 		},
 		{
 			name: "namespace prefix spoof is rejected",
 			extraClaims: jwt.MapClaims{
 				"repo_property_mcp_registry_publish": "io.github.octo-org.evil/server-a",
 			},
-			errContains: "must belong to namespace",
+			errContains: `exact namespace "io.github.octo-org"`,
 		},
 		{
 			name: "mixed valid and cross-org list fails closed",
 			extraClaims: jwt.MapClaims{
 				"repo_property_mcp_registry_publish": "io.github.octo-org/server-a, io.github.other-org/server-b",
 			},
-			errContains: "must belong to namespace",
+			errContains: `exact namespace "io.github.octo-org"`,
 		},
 		{
 			name: "trailing comma empty segment fails closed",
