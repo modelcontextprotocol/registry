@@ -25,6 +25,14 @@ func (db *PostgreSQL) SetNamespaceBlocked(ctx context.Context, namespace string,
 	if blocked {
 		query = "INSERT INTO blocked_namespaces (namespace) VALUES ($1) ON CONFLICT DO NOTHING"
 	}
-	_, err := db.pool.Exec(ctx, query, namespace)
-	return err
+	return db.InTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, query, namespace)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		if action, ok := ctx.Value(moderationKey{}).(ModerationAction); ok {
+			_, err = tx.Exec(ctx, "INSERT INTO moderation_history(actor,action,target,reason) VALUES ($1,$2,$3,$4)", action.Actor, action.Action, namespace, action.Reason)
+		}
+		return err
+	})
 }

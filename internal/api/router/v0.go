@@ -17,9 +17,11 @@ import (
 var APIVersionPrefixes = []string{"/v0", "/v0.1"}
 
 func registerVersionedRoutes(
-	api huma.API, pathPrefix string, cfg *config.Config, registry service.RegistryService, metrics *telemetry.Metrics, versionInfo *v0.VersionBody, blocks database.NamespaceBlockStore,
+	api huma.API, pathPrefix string, cfg *config.Config, registry service.RegistryService, metrics *telemetry.Metrics, versionInfo *v0.VersionBody, blocks database.ModerationStore,
 ) {
 	manager := auth.NewRegistryJWTManager(cfg, blocks)
+	v0.RegisterModerationEndpoints(api, pathPrefix, manager, blocks)
+	v0.RegisterPackageRemoval(api, pathPrefix, manager, registry, cfg)
 	v0.RegisterNamespaceBlockEndpoints(api, pathPrefix, manager, blocks)
 	v0.RegisterHealthEndpoint(api, pathPrefix, cfg, metrics)
 	v0.RegisterPingEndpoint(api, pathPrefix)
@@ -35,7 +37,7 @@ func registerVersionedRoutes(
 
 // RegisterRoutes registers all endpoints across every supported API version prefix.
 func RegisterRoutes(
-	api huma.API, cfg *config.Config, registry service.RegistryService, metrics *telemetry.Metrics, versionInfo *v0.VersionBody, blocks database.NamespaceBlockStore,
+	api huma.API, cfg *config.Config, registry service.RegistryService, metrics *telemetry.Metrics, versionInfo *v0.VersionBody, blocks database.ModerationStore,
 ) {
 	for _, prefix := range APIVersionPrefixes {
 		registerVersionedRoutes(api, prefix, cfg, registry, metrics, versionInfo, blocks)

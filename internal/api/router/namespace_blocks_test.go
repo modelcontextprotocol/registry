@@ -59,6 +59,11 @@ func TestLiveNamespaceBlocks(t *testing.T) {
 		request(a, "PUT", target, jwt, "", 403)
 		request(a, "DELETE", target, jwt, "", 403)
 		request(a, "GET", blocks, jwt, "", 403)
+		request(a, "GET", "/v0/admin/moderation-history", jwt, "", 403)
+		request(a, "GET", "/v0.1/admin/sweep-findings", jwt, "", 403)
+		request(a, "POST", "/v0.1/admin/sweep-findings", jwt, `{"observedAt":"2026-01-01T10:00:00Z","findings":[]}`, 403)
+		request(a, "POST", "/v0/admin/sweep-findings/1/review", jwt, `{"revision":1,"reason":"reviewed","outcome":"dismissed"}`, 403)
+		request(a, "POST", "/v0/admin/package-removal", jwt, `{"server":"test/server","version":"1","package":{"registryType":"npm","identifier":"test","version":"1"}}`, 403)
 	}
 	request(a, "PUT", target, "invalid-token", "", 401)
 	request(a, "PUT", blocks+"/io.*", admin, "", 422)

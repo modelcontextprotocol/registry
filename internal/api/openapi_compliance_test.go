@@ -122,4 +122,4 @@ func extractAndSortPaths(paths map[string]interface{}) []string {
 }
 
 // Route registration only. These tests never access publisher policy.
-type unusedNamespaceBlockStore struct{ database.NamespaceBlockStore }
+type unusedNamespaceBlockStore struct{ database.ModerationStore }

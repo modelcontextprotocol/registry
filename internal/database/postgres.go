@@ -978,6 +978,15 @@ func (db *PostgreSQL) InTransaction(ctx context.Context, fn func(ctx context.Con
 		}
 	}()
 
+	if action, ok := ctx.Value(moderationKey{}).(ModerationAction); ok {
+		data, err := json.Marshal(action)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "SELECT set_config('registry.moderation', $1, true)", string(data)); err != nil {
+			return err
+		}
+	}
 	if err := fn(ctx, tx); err != nil {
 		return err
 	}

@@ -28,6 +28,7 @@ type UpdateServerStatusBody struct {
 
 // UpdateServerStatusInput represents the input for updating server status
 type UpdateServerStatusInput struct {
+	Reason        string                 `header:"X-Moderation-Reason" maxLength:"500"`
 	Authorization string                 `header:"Authorization" doc:"Registry JWT token with publish or edit permissions" required:"true"`
 	ServerName    string                 `path:"serverName" doc:"URL-encoded server name" example:"com.example%2Fmy-server"`
 	Version       string                 `path:"version" doc:"URL-encoded version to update" example:"1.0.0"`
@@ -146,6 +147,7 @@ func RegisterStatusEndpoints(api huma.API, pathPrefix string, registry service.R
 		}
 
 		// Build status change request
+		ctx = statusModerationContext(ctx, claims, input.Reason, input.Body.StatusMessage)
 		statusChange := buildStatusChangeRequestFromBody(input.Body, moderator)
 
 		// Update the server status using the service
@@ -164,6 +166,13 @@ func RegisterStatusEndpoints(api huma.API, pathPrefix string, registry service.R
 			Body: *updatedServer,
 		}, nil
 	})
+}
+
+func statusModerationContext(ctx context.Context, claims *auth.JWTClaims, reason string, message *string) context.Context {
+	if reason == "" && message != nil {
+		reason = *message
+	}
+	return moderationContext(ctx, claims, "status", reason, nil)
 }
 
 func hasModerationAuthority(permissions []auth.Permission) bool {
@@ -190,6 +199,7 @@ func buildStatusChangeRequestFromBody(body UpdateServerStatusBody, moderator boo
 
 // UpdateAllVersionsStatusInput represents the input for updating all versions' status
 type UpdateAllVersionsStatusInput struct {
+	Reason        string                 `header:"X-Moderation-Reason" maxLength:"500"`
 	Authorization string                 `header:"Authorization" doc:"Registry JWT token with publish or edit permissions" required:"true"`
 	ServerName    string                 `path:"serverName" doc:"URL-encoded server name" example:"com.example%2Fmy-server"`
 	Body          UpdateServerStatusBody `body:""`
@@ -270,6 +280,7 @@ func RegisterAllVersionsStatusEndpoints(api huma.API, pathPrefix string, registr
 		}
 
 		// Build status change request
+		ctx = statusModerationContext(ctx, claims, input.Reason, input.Body.StatusMessage)
 		statusChange := buildStatusChangeRequestFromBody(input.Body, moderator)
 
 		// Update all versions' status using the service
