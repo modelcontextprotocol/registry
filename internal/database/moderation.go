@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"time"
 
@@ -21,6 +22,7 @@ type ModerationStore interface {
 	ObserveFindings(context.Context, time.Time, []malware.Finding, bool) error
 	ListFindings(context.Context, int64, int, bool) ([]SweepFinding, error)
 	ReviewFinding(context.Context, int64, int64, string, string, string) error
+	SweepDismissal(context.Context, int64, int64, string, *DismissalPreview) (*DismissalPreview, error)
 }
 
 type ModerationAction struct {
@@ -121,7 +123,11 @@ func (db *PostgreSQL) ListFindings(ctx context.Context, after int64, limit int, 
 var ErrFindingChanged = errors.New("finding changed or already reviewed")
 
 func (db *PostgreSQL) ReviewFinding(ctx context.Context, id, revision int64, actor, outcome, reason string) error {
-	tag, err := db.pool.Exec(ctx, `WITH reviewed AS (
+	return reviewFinding(ctx, db.pool, id, revision, actor, outcome, reason)
+}
+
+func reviewFinding(ctx context.Context, exec Executor, id, revision int64, actor, outcome, reason string) error {
+	tag, err := exec.Exec(ctx, `WITH reviewed AS (
         UPDATE sweep_findings SET reviewed=true WHERE id=$1 AND revision=$2 AND NOT reviewed RETURNING id,evidence,revision)
         INSERT INTO moderation_history(actor,action,target,version,reason,detail,finding_id)
         SELECT $3,'review',evidence->>'server',evidence->>'version',$4,
@@ -130,4 +136,52 @@ func (db *PostgreSQL) ReviewFinding(ctx context.Context, id, revision int64, act
 		return ErrFindingChanged
 	}
 	return err
+}
+
+// DismissalPreview identifies the exact evidence and the reason it can be closed.
+// An empty reason means the reference still needs individual review.
+type DismissalPreview struct {
+	ID       int64           `json:"id"`
+	Revision int64           `json:"revision"`
+	Evidence malware.Finding `json:"evidence"`
+	Reason   string          `json:"reason"`
+}
+
+// SweepDismissal previews one open revision, or rechecks and commits that preview.
+func (db *PostgreSQL) SweepDismissal(ctx context.Context, id, revision int64, actor string, apply *DismissalPreview) (*DismissalPreview, error) {
+	preview := DismissalPreview{ID: id, Revision: revision}
+	err := db.InTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `SELECT evidence FROM sweep_findings WHERE id=$1 AND revision=$2 AND NOT reviewed`, id, revision).Scan(&preview.Evidence)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrFindingChanged
+		}
+		if err != nil {
+			return err
+		}
+		f := preview.Evidence
+		if apply != nil {
+			// Serialize the eligibility check with publication, restoration and edits,
+			// including the case where the listing does not exist yet.
+			if err := db.AcquirePublishLock(ctx, tx, f.Server); err != nil {
+				return err
+			}
+		}
+		listing, err := db.GetServerByNameAndVersion(ctx, tx, f.Server, f.Version, false)
+		switch {
+		case errors.Is(err, ErrNotFound):
+			preview.Reason = "The exact listing version is no longer public."
+		case err != nil:
+			return err
+		case !f.ReferencesPackage(listing.Server.Packages):
+			preview.Reason = "The public listing no longer contains the flagged package reference."
+		}
+		if apply == nil {
+			return nil
+		}
+		if preview.Reason == "" || !reflect.DeepEqual(&preview, apply) {
+			return ErrFindingChanged
+		}
+		return reviewFinding(ctx, tx, id, revision, actor, "dismissed", preview.Reason)
+	})
+	return &preview, err
 }
