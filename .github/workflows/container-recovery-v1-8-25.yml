@@ -1,0 +1,51 @@
+name: Build v1.8.25 recovery containers
+
+on:
+  push:
+    branches: [codex/container-recovery-v1-8-25]
+    paths: [.github/workflows/container-recovery-v1-8-25.yml]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    if: github.repository == 'modelcontextprotocol/registry'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the published release source
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          ref: refs/tags/v1.8.25
+          persist-credentials: false
+
+      - name: Verify the release commit
+        run: test "$(git rev-parse HEAD)" = 2c920cc8b693176b7bb981f08c73e5733295588f
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: stable
+          cache: false
+
+      - uses: ko-build/setup-ko@v0.10
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish multi-platform release containers
+        env:
+          VERSION: 1.8.25
+          GIT_COMMIT: 2c920cc8b693176b7bb981f08c73e5733295588f
+        run: |
+          set -euo pipefail
+          export BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          for component in registry usage-collector; do
+            repository=ghcr.io/modelcontextprotocol/registry
+            if [[ "$component" == usage-collector ]]; then repository+=-usage-collector; fi
+            KO_DOCKER_REPO="$repository" ko build "./cmd/$component" --bare \
+              --platform=linux/amd64,linux/arm64 --tags=1.8.25
+          done
