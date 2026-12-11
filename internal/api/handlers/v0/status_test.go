@@ -400,7 +400,7 @@ func TestUpdateServerStatusEndpoint(t *testing.T) {
 			api := humago.New(mux, huma.DefaultConfig("Test API", "1.0.0"))
 
 			// Register status endpoints
-			v0.RegisterStatusEndpoints(api, "/v0", registryService, cfg)
+			v0.RegisterStatusEndpoints(api, "/v0", registryService, auth.NewJWTManager(cfg))
 
 			// Create request body
 			requestBody, err := json.Marshal(tc.requestBody)
@@ -475,7 +475,7 @@ func TestUpdateServerStatusEndpointSameStatusTransition(t *testing.T) {
 	// Create Huma API
 	mux := http.NewServeMux()
 	api := humago.New(mux, huma.DefaultConfig("Test API", "1.0.0"))
-	v0.RegisterStatusEndpoints(api, "/v0", registryService, cfg)
+	v0.RegisterStatusEndpoints(api, "/v0", registryService, auth.NewJWTManager(cfg))
 
 	// Try to transition from active to active (should fail)
 	requestBody := v0.UpdateServerStatusBody{
@@ -534,7 +534,7 @@ func TestUpdateServerStatusEndpointURLEncoding(t *testing.T) {
 	// Create Huma API
 	mux := http.NewServeMux()
 	api := humago.New(mux, huma.DefaultConfig("Test API", "1.0.0"))
-	v0.RegisterStatusEndpoints(api, "/v0", registryService, cfg)
+	v0.RegisterStatusEndpoints(api, "/v0", registryService, auth.NewJWTManager(cfg))
 
 	// Update status with URL-encoded version
 	requestBody := v0.UpdateServerStatusBody{
@@ -831,7 +831,7 @@ func TestUpdateAllVersionsStatusEndpoint(t *testing.T) {
 			api := humago.New(mux, huma.DefaultConfig("Test API", "1.0.0"))
 
 			// Register all-versions status endpoints
-			v0.RegisterAllVersionsStatusEndpoints(api, "/v0", registryService, cfg)
+			v0.RegisterAllVersionsStatusEndpoints(api, "/v0", registryService, auth.NewJWTManager(cfg))
 
 			// Create request body
 			requestBody, err := json.Marshal(tc.requestBody)
@@ -895,8 +895,8 @@ func TestModeratorHoldLifecycle(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	api := humago.New(mux, huma.DefaultConfig("Test API", "1.0.0"))
-	v0.RegisterStatusEndpoints(api, "/v0", registry, cfg)
-	v0.RegisterAllVersionsStatusEndpoints(api, "/v0", registry, cfg)
+	v0.RegisterStatusEndpoints(api, "/v0", registry, auth.NewJWTManager(cfg))
+	v0.RegisterAllVersionsStatusEndpoints(api, "/v0", registry, auth.NewJWTManager(cfg))
 	moderator := auth.Permission{Action: auth.PermissionActionEdit, ResourcePattern: "*"}
 	publisher := auth.Permission{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*"}
 	editor := auth.Permission{Action: auth.PermissionActionEdit, ResourcePattern: "io.github.testuser/*"}

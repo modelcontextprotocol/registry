@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/modelcontextprotocol/registry/internal/api/handlers/v0/auth"
+	registryauth "github.com/modelcontextprotocol/registry/internal/auth"
 	"github.com/modelcontextprotocol/registry/internal/config"
 )
 
@@ -69,7 +70,7 @@ func TestHTTPAuthHandler_ExchangeToken_MatchingKeyAmongMultiplePublishedRecords(
 	cfg := &config.Config{
 		JWTPrivateKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}
-	handler := auth.NewHTTPAuthHandler(cfg)
+	handler := auth.NewHTTPAuthHandler(cfg, registryauth.NewJWTManager(cfg))
 
 	// Derive the signing key from the publisher's 64-hex-character seed format.
 	signingKey, signingPub := multiKeySigningKey(t)

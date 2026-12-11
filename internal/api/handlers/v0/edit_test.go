@@ -320,7 +320,7 @@ func TestEditServerEndpoint(t *testing.T) {
 			api := humago.New(mux, huma.DefaultConfig("Test API", "1.0.0"))
 
 			// Register edit endpoints
-			v0.RegisterEditEndpoints(api, "/v0", registryService, cfg)
+			v0.RegisterEditEndpoints(api, "/v0", registryService, cfg, auth.NewJWTManager(cfg))
 
 			// Create request body
 			requestBody, err := json.Marshal(tc.requestBody)
@@ -405,7 +405,7 @@ func TestEditServerEndpointEdgeCases(t *testing.T) {
 	// Create API
 	mux := http.NewServeMux()
 	api := humago.New(mux, huma.DefaultConfig("Test API", "1.0.0"))
-	v0.RegisterEditEndpoints(api, "/v0", registryService, cfg)
+	v0.RegisterEditEndpoints(api, "/v0", registryService, cfg, auth.NewJWTManager(cfg))
 
 	t.Run("URL encoding edge cases", func(t *testing.T) {
 		// Create server with special characters

@@ -76,10 +76,10 @@ type CoreAuthHandler struct {
 }
 
 // NewCoreAuthHandler creates a new core authentication handler
-func NewCoreAuthHandler(cfg *config.Config) *CoreAuthHandler {
+func NewCoreAuthHandler(cfg *config.Config, manager *auth.JWTManager) *CoreAuthHandler {
 	return &CoreAuthHandler{
 		config:     cfg,
-		jwtManager: auth.NewJWTManager(cfg),
+		jwtManager: manager,
 	}
 }
 

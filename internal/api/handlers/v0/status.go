@@ -13,7 +13,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/modelcontextprotocol/registry/internal/auth"
-	"github.com/modelcontextprotocol/registry/internal/config"
+
 	"github.com/modelcontextprotocol/registry/internal/database"
 	"github.com/modelcontextprotocol/registry/internal/service"
 	apiv0 "github.com/modelcontextprotocol/registry/pkg/api/v0"
@@ -79,9 +79,7 @@ func validateStatusTransition(currentServer *apiv0.ServerResponse, newStatus mod
 }
 
 // RegisterStatusEndpoints registers the status update endpoint with a custom path prefix
-func RegisterStatusEndpoints(api huma.API, pathPrefix string, registry service.RegistryService, cfg *config.Config) {
-	jwtManager := auth.NewJWTManager(cfg)
-
+func RegisterStatusEndpoints(api huma.API, pathPrefix string, registry service.RegistryService, jwtManager *auth.JWTManager) {
 	// Update server status endpoint
 	huma.Register(api, huma.Operation{
 		OperationID: "update-server-status" + strings.ReplaceAll(pathPrefix, "/", "-"),
@@ -105,7 +103,7 @@ func RegisterStatusEndpoints(api huma.API, pathPrefix string, registry service.R
 		// Validate Registry JWT token
 		claims, err := jwtManager.ValidateToken(ctx, token)
 		if err != nil {
-			return nil, huma.Error401Unauthorized("Invalid or expired Registry JWT token", err)
+			return nil, registryTokenError(err)
 		}
 
 		// URL-decode the server name
@@ -204,9 +202,7 @@ type UpdateAllVersionsStatusResponse struct {
 }
 
 // RegisterAllVersionsStatusEndpoints registers the all-versions status update endpoint
-func RegisterAllVersionsStatusEndpoints(api huma.API, pathPrefix string, registry service.RegistryService, cfg *config.Config) {
-	jwtManager := auth.NewJWTManager(cfg)
-
+func RegisterAllVersionsStatusEndpoints(api huma.API, pathPrefix string, registry service.RegistryService, jwtManager *auth.JWTManager) {
 	// Update all versions status endpoint
 	huma.Register(api, huma.Operation{
 		OperationID: "update-server-all-versions-status" + strings.ReplaceAll(pathPrefix, "/", "-"),
@@ -230,7 +226,7 @@ func RegisterAllVersionsStatusEndpoints(api huma.API, pathPrefix string, registr
 		// Validate Registry JWT token
 		claims, err := jwtManager.ValidateToken(ctx, token)
 		if err != nil {
-			return nil, huma.Error401Unauthorized("Invalid or expired Registry JWT token", err)
+			return nil, registryTokenError(err)
 		}
 
 		// URL-decode the server name

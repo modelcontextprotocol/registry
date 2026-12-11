@@ -2,6 +2,8 @@ package auth
 
 import (
 	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/modelcontextprotocol/registry/internal/auth"
 	"github.com/modelcontextprotocol/registry/internal/config"
 )
 
@@ -9,25 +11,25 @@ import (
 const tagAuth = "auth"
 
 // RegisterAuthEndpoints registers all authentication endpoints with a custom path prefix
-func RegisterAuthEndpoints(api huma.API, pathPrefix string, cfg *config.Config) {
+func RegisterAuthEndpoints(api huma.API, pathPrefix string, cfg *config.Config, manager *auth.JWTManager) {
 	// Register GitHub access token authentication endpoint
-	RegisterGitHubATEndpoint(api, pathPrefix, cfg)
+	RegisterGitHubATEndpoint(api, pathPrefix, cfg, manager)
 
 	// Register GitHub admin authentication endpoint if a team is configured
-	RegisterGitHubAdminEndpoint(api, pathPrefix, cfg)
+	RegisterGitHubAdminEndpoint(api, pathPrefix, cfg, manager)
 
 	// Register GitHub OIDC authentication endpoint
-	RegisterGitHubOIDCEndpoint(api, pathPrefix, cfg)
+	RegisterGitHubOIDCEndpoint(api, pathPrefix, cfg, manager)
 
 	// Register configurable OIDC authentication endpoints
-	RegisterOIDCEndpoints(api, pathPrefix, cfg)
+	RegisterOIDCEndpoints(api, pathPrefix, cfg, manager)
 
 	// Register DNS-based authentication endpoint
-	RegisterDNSEndpoint(api, pathPrefix, cfg)
+	RegisterDNSEndpoint(api, pathPrefix, cfg, manager)
 
 	// Register HTTP-based authentication endpoint
-	RegisterHTTPEndpoint(api, pathPrefix, cfg)
+	RegisterHTTPEndpoint(api, pathPrefix, cfg, manager)
 
 	// Register anonymous authentication endpoint
-	RegisterNoneEndpoint(api, pathPrefix, cfg)
+	RegisterNoneEndpoint(api, pathPrefix, cfg, manager)
 }

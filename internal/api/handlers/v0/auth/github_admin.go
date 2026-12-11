@@ -64,7 +64,7 @@ type GitHubAdminHandler struct {
 }
 
 // NewGitHubAdminHandler creates a handler for the team in GitHubAdminTeam.
-func NewGitHubAdminHandler(cfg *config.Config) (*GitHubAdminHandler, error) {
+func NewGitHubAdminHandler(cfg *config.Config, manager *auth.JWTManager) (*GitHubAdminHandler, error) {
 	org, team, _ := strings.Cut(cfg.GitHubAdminTeam, "/")
 	if !githubPathName.MatchString(org) || !githubPathName.MatchString(team) {
 		return nil, fmt.Errorf("GitHub admin team must be in the form org/team, got %q", cfg.GitHubAdminTeam)
@@ -77,7 +77,7 @@ func NewGitHubAdminHandler(cfg *config.Config) (*GitHubAdminHandler, error) {
 	}
 	return &GitHubAdminHandler{
 		config:     cfg,
-		jwtManager: auth.NewJWTManager(cfg),
+		jwtManager: manager,
 		client: &http.Client{
 			Timeout: githubAdminTimeout,
 			// A redirect could send the app's secret or the user's token elsewhere.
@@ -96,11 +96,11 @@ func (h *GitHubAdminHandler) SetBaseURL(baseURL string) {
 }
 
 // RegisterGitHubAdminEndpoint registers admin sign-in if a team is configured.
-func RegisterGitHubAdminEndpoint(api huma.API, pathPrefix string, cfg *config.Config) {
+func RegisterGitHubAdminEndpoint(api huma.API, pathPrefix string, cfg *config.Config, manager *auth.JWTManager) {
 	if cfg.GitHubAdminTeam == "" {
 		return
 	}
-	handler, err := NewGitHubAdminHandler(cfg)
+	handler, err := NewGitHubAdminHandler(cfg, manager)
 	if err != nil {
 		panic(err)
 	}

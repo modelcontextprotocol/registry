@@ -47,7 +47,7 @@ func TestPublishLogsAPIVersionForEachRoutePrefix(t *testing.T) {
 
 			mux := http.NewServeMux()
 			api := humago.New(mux, huma.DefaultConfig("Test API", "1.0.0"))
-			v0.RegisterPublishEndpoint(api, prefix, service.NewRegistryService(database.NewTestDB(t), cfg), cfg)
+			v0.RegisterPublishEndpoint(api, prefix, service.NewRegistryService(database.NewTestDB(t), cfg), cfg, auth.NewJWTManager(cfg))
 
 			token, err := generateTestJWTToken(cfg, auth.JWTClaims{
 				AuthMethod:  auth.MethodNone,
