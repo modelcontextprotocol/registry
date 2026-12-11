@@ -1,8 +1,10 @@
 package k8s
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -40,15 +42,40 @@ func stagingImage(conf *config.Config) string {
 	return os.Getenv("REGISTRY_STAGING_IMAGE")
 }
 
+var imageDigestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+// Pins are keyed by the complete tagged reference so subsequent promotions and
+// rollbacks cannot accidentally select a different release's image.
+func productionImage(conf *config.Config, repository string) (string, error) {
+	ref := repository + ":" + conf.Require("imageTag")
+	var pins map[string]string
+	if err := conf.GetObject("productionImageDigests", &pins); err != nil {
+		return "", fmt.Errorf("read productionImageDigests: %w", err)
+	}
+	digest, ok := pins[ref]
+	if !ok {
+		return ref, nil
+	}
+	if !imageDigestPattern.MatchString(digest) {
+		return "", fmt.Errorf("invalid production image digest for %s", ref)
+	}
+	return ref + "@" + digest, nil
+}
+
 // DeployMCPRegistry deploys the MCP Registry to the Kubernetes cluster
 func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, environment string, ingressNginx *helm.Chart, pgCluster *apiextensions.CustomResource) (*corev1.Service, error) {
 	conf := config.New(ctx, "mcp-registry")
 	githubClientId := conf.Require("githubClientId")
 
-	imageTag := "main"
+	const registryRepository = "ghcr.io/modelcontextprotocol/registry"
+	image := registryRepository + ":main"
 	var rolloutAnnotations pulumi.StringMapInput
 	if environment == "prod" {
-		imageTag = conf.Require("imageTag")
+		var err error
+		image, err = productionImage(conf, registryRepository)
+		if err != nil {
+			return nil, err
+		}
 	} else {
 		// A new commit can deploy a new build under the same non-production tag.
 		rolloutCommit := conf.Get("registryRolloutCommit")
@@ -60,7 +87,6 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 		}
 	}
 
-	image := "ghcr.io/modelcontextprotocol/registry:" + imageTag
 	if environment == coordinatedEnvironment {
 		if pinned := stagingImage(conf); pinned != "" {
 			image = pinned

@@ -81,6 +81,9 @@ editing committed stack configuration. An optional `stagingImage` configuration
 value overrides it for an intentional diagnostic freeze and must be digest-pinned.
 Staging normally deploys each new main build. To promote a production release,
 set `imageTag` to its published version. Changing the tag rolls out the new image.
+For a release with a separate container build, `productionImageDigests` can pin
+each full tagged image reference to the verified multi-platform index digest.
+The pin applies only to that repository and version.
 
 To preview a production promotion from GitHub, run the production workflow on `main` with operation `preview` and the candidate `preview_image_tag` or `preview_usage_phase`. These inputs change the stack file in the preview runner only. Production applies read the committed configuration.
 
