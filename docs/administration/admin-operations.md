@@ -48,6 +48,41 @@ Repeating a sweep with the same evidence preserves the decision. A new advisory,
 
 `history` lists committed admin status changes, edits, package removals, namespace changes and review decisions. The first output line counts distinct server versions placed on a moderation hold since history recording began. Retries and subsequent restores do not increase that count. It excludes actions taken before rollout and direct SQL changes. Existing clients can supply `X-Moderation-Reason` on status, edit and namespace operations. The namespace-block script accepts the same reason via `MODERATION_REASON`. A status message also supplies the audit reason when the header is omitted. Review decisions and package removals require a reason.
 
+### Sweep summary
+
+Run `./tools/admin/moderation.py summary` with the same credentials as `queue`. It imports hosted reports, prints the latest sweep time and coverage, and compares it with the most recent review decision by any moderator in that registry. `sweepSinceLastReview` is null before the first decision. A partial sweep or unanswered package checks are visible in `coverageComplete` and `existenceUnknown`.
+
+`latestFindings` counts distinct findings in the latest report. Each appears once:
+
+| Field | Current review state |
+| --- | --- |
+| `new` | Open, never reviewed, first seen after the last review (or before any reviews exist). |
+| `reopened` | Open again after a previous review decision on that finding. |
+| `stillOpen` | Open, first seen before or at the last review, with no previous decision on that finding. |
+| `alreadyHandled` | Already reviewed at its current revision. |
+
+`openFindings` and `totalOpen` include the backlog from earlier reports. A repeat summary can therefore show an empty queue alongside findings in the latest report.
+
+### Preview and dismiss stale findings
+
+First run `summary` or `queue` to import the latest report. Preview the stored open queue and save it to a new file:
+
+```bash
+./tools/admin/moderation.py dismiss-stale --preview sweep-preview.json
+```
+
+The command prints the same JSON it saves. Inspect the `findings` array for the exact ID, revision, server, listing version, ecosystem, package, pin, sweep evidence and proposed dismissal reason. The `skipped` array identifies findings that still need review, changed during preview, or could not be checked. Previewing makes no review decisions.
+
+A version that is no longer public qualifies. For a public version, a removed package qualifies, as does a fileless PyPI pin replaced by a different exact release. Equivalent package names and release spellings still match. A finding about a missing project stays open while the listing references that project at any version. Malware and unchecked findings on a public listing stay open while it still references the package. A live reference whose upstream availability might have changed needs individual review.
+
+After inspecting the file, apply it to the same registry:
+
+```bash
+./tools/admin/moderation.py dismiss-stale --apply sweep-preview.json
+```
+
+Apply checks only the saved candidates. For each one, the registry rechecks the current listing, finding revision, evidence, and dismissal reason before recording an audited `dismissed` decision. Each decision commits separately. Changed or already reviewed items return a conflict. The command reports a result per ID and exits nonzero if any item could not be dismissed. After an interruption or partial run, create a fresh preview to see what remains. Both commands leave public listings unchanged.
+
 ### Remove one exact package reference
 
 Copy the listing version and package fields from the current listing. The preview shows the listing that would remain and the revision needed to apply it.
