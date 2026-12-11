@@ -148,7 +148,7 @@ jobs:
           cache-dependency-path: deploy/go.sum
 
       - name: Setup Pulumi
-        uses: pulumi/actions@96c7761824268174e0d2a4e8c7d75671eebd24a7
+        uses: pulumi/actions@0ce33695f880624d4f27bd6db25e680c7df4d551
         with:
           pulumi-version: ${{ env.PULUMI_VERSION }}
 
