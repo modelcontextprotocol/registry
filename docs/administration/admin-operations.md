@@ -23,6 +23,43 @@ Where the stack file in `deploy/` has a `githubAdminClientId`, the script signs 
 
 Set `REGISTRY_URL` to use another registry, such as staging. For one that isn't hosted by us, set `GITHUB_ADMIN_CLIENT_ID` to its own GitHub app, and only do this for a registry you trust, because it receives your sign-in code. Without that setting, the script uses `gcloud`, and only for a registry on this computer. Run the script on the computer where your browser is, and finish one sign-in before you start another.
 
+## Moderation history and sweep review
+
+Sign in with `tools/admin/auth.sh` and export `REGISTRY_TOKEN`. To review hosted sweep reports, the signed-in gcloud account also needs read access to that environment’s sweep logs.
+
+```bash
+./tools/admin/moderation.py queue
+./tools/admin/moderation.py history
+./tools/admin/moderation.py history --finding 42
+```
+
+`queue` imports the last seven days on its first run. Subsequent runs resume from the shared registry checkpoint with a day of overlap. Use `queue --days 30` to import older retained reports, `queue --no-sync` to read the stored queue, and `--all` to include reviewed findings. Production and staging have separate queues. Set `REGISTRY_URL` to select staging.
+
+The importer checks each report’s finding count, reads individual pod log entries for truncated reports, and warns about incomplete sweep coverage. An open finding stays open until a moderator records a decision. Verify the current listing and upstream evidence before taking action, including when reviewing older reports.
+
+After acting or deciding to dismiss a finding, record the ID and revision shown in the queue:
+
+```bash
+./tools/admin/moderation.py review 42 1 actioned "Removed the version after confirming the OSV advisory"
+./tools/admin/moderation.py review 43 2 dismissed "Verified a working distribution for this pin"
+```
+
+Repeating a sweep with the same evidence preserves the decision. A new advisory, changed status or changed recommendation reopens the finding with a new revision. A different package or pin gets its own finding. A stale decision returns HTTP 409. Marking a finding reviewed records the decision only; use the corresponding moderation operation to change a listing.
+
+`history` lists committed admin status changes, edits, package removals, namespace changes and review decisions. The first output line counts distinct server versions placed on a moderation hold since history recording began. Retries and subsequent restores do not increase that count. It excludes actions taken before rollout and direct SQL changes. Existing clients can supply `X-Moderation-Reason` on status, edit and namespace operations. The namespace-block script accepts the same reason via `MODERATION_REASON`. A status message also supplies the audit reason when the header is omitted. Review decisions and package removals require a reason.
+
+### Remove one exact package reference
+
+Copy the listing version and package fields from the current listing. The preview shows the listing that would remain and the revision needed to apply it.
+
+```bash
+./tools/admin/moderation.py remove-package com.example/tools 1.0.0 npm old-package 2.0.0
+./tools/admin/moderation.py remove-package com.example/tools 1.0.0 npm old-package 2.0.0 \
+  --apply "$REVISION" --reason "The npm package was unpublished; the remote endpoint works"
+```
+
+Use `--registry-base-url` when the stored reference specifies one. An empty package version is passed as `''`. Each command targets one listing version. The registry checks that exactly one reference matches and validates the remaining listing. If the listing or selection changed, preview it again. The edit and its history entry commit together.
+
 ## Block or unblock a publisher namespace
 
 Sign in with a registry admin account and export `REGISTRY_TOKEN` as described above.

@@ -105,7 +105,7 @@ type Server struct {
 }
 
 // NewServer creates a new HTTP server
-func NewServer(cfg *config.Config, registryService service.RegistryService, metrics *telemetry.Metrics, versionInfo *v0.VersionBody, blocks database.NamespaceBlockStore) *Server {
+func NewServer(cfg *config.Config, registryService service.RegistryService, metrics *telemetry.Metrics, versionInfo *v0.VersionBody, blocks database.ModerationStore) *Server {
 	// Create HTTP mux and Huma API
 	mux := http.NewServeMux()
 

@@ -15,6 +15,7 @@ import (
 
 type namespaceBlockInput struct {
 	Authorization string `header:"Authorization" required:"true"`
+	Reason        string `header:"X-Moderation-Reason" maxLength:"500"`
 	Namespace     string `path:"namespace" minLength:"1" maxLength:"253" pattern:"^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?([.][a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*$" doc:"Publisher namespace, e.g. io.github.example"`
 }
 
@@ -25,37 +26,27 @@ type namespaceBlockList struct {
 	}
 }
 
+func authorizeModerator(ctx context.Context, manager *auth.JWTManager, authorization string) (*auth.JWTClaims, error) {
+	scheme, token, ok := strings.Cut(authorization, " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
+		return nil, huma.Error401Unauthorized("A registry bearer token is required")
+	}
+	claims, err := manager.ValidateToken(ctx, token)
+	if err != nil {
+		return nil, registryTokenError(err)
+	}
+	if !hasModerationAuthority(claims.Permissions) {
+		return nil, huma.Error403Forbidden("Global registry edit permission is required")
+	}
+	return claims, nil
+}
+
 func RegisterNamespaceBlockEndpoints(api huma.API, prefix string, manager *auth.JWTManager, store database.NamespaceBlockStore) {
-	authorize := func(ctx context.Context, authorization string) (*auth.JWTClaims, error) {
-		scheme, token, ok := strings.Cut(authorization, " ")
-		if !ok || !strings.EqualFold(scheme, "Bearer") {
-			return nil, huma.Error401Unauthorized("A registry bearer token is required")
-		}
-		claims, err := manager.ValidateToken(ctx, token)
-		if err != nil {
-			return nil, registryTokenError(err)
-		}
-		if !hasModerationAuthority(claims.Permissions) {
-			return nil, huma.Error403Forbidden("Global registry edit permission is required")
-		}
-		return claims, nil
-	}
-	path := prefix + "/admin/namespace-blocks"
-	op := func(method, suffix, id, summary string) huma.Operation {
-		return huma.Operation{
-			Method:      method,
-			Path:        path + suffix,
-			OperationID: id + strings.ReplaceAll(prefix, "/", "-"),
-			Summary:     summary,
-			Tags:        []string{"admin"},
-			Security:    []map[string][]string{{securitySchemeBearer: {}}},
-		}
-	}
 	type listInput struct {
 		Authorization string `header:"Authorization" required:"true"`
 	}
 	list := func(ctx context.Context, input *listInput) (*namespaceBlockList, error) {
-		if _, err := authorize(ctx, input.Authorization); err != nil {
+		if _, err := authorizeModerator(ctx, manager, input.Authorization); err != nil {
 			return nil, err
 		}
 		names, err := store.ListBlockedNamespaces(ctx)
@@ -66,14 +57,19 @@ func RegisterNamespaceBlockEndpoints(api huma.API, prefix string, manager *auth.
 		out.Body.Namespaces = names
 		return out, nil
 	}
-	huma.Register(api, op(http.MethodGet, "", "list-namespace-blocks", "List blocked publisher namespaces"), list)
+	huma.Register(api, adminOperation(prefix, http.MethodGet, "namespace-blocks", "list-namespace-blocks", "List blocked publisher namespaces"), list)
 	change := func(blocked bool) func(context.Context, *namespaceBlockInput) (*struct{}, error) {
 		return func(ctx context.Context, input *namespaceBlockInput) (*struct{}, error) {
-			claims, err := authorize(ctx, input.Authorization)
+			claims, err := authorizeModerator(ctx, manager, input.Authorization)
 			if err != nil {
 				return nil, err
 			}
 			ns := strings.ToLower(input.Namespace)
+			action := "unblock"
+			if blocked {
+				action = "block"
+			}
+			ctx = moderationContext(ctx, claims, action, input.Reason, nil)
 			if err := store.SetNamespaceBlocked(ctx, ns, blocked); err != nil {
 				return nil, huma.Error503ServiceUnavailable("Could not update namespace block")
 			}
@@ -81,8 +77,8 @@ func RegisterNamespaceBlockEndpoints(api huma.API, prefix string, manager *auth.
 			return nil, nil
 		}
 	}
-	huma.Register(api, op(http.MethodPut, "/{namespace}", "block-namespace", "Block a publisher namespace"), change(true))
-	huma.Register(api, op(http.MethodDelete, "/{namespace}", "unblock-namespace", "Unblock a publisher namespace"), change(false))
+	huma.Register(api, adminOperation(prefix, http.MethodPut, "namespace-blocks/{namespace}", "block-namespace", "Block a publisher namespace"), change(true))
+	huma.Register(api, adminOperation(prefix, http.MethodDelete, "namespace-blocks/{namespace}", "unblock-namespace", "Unblock a publisher namespace"), change(false))
 }
 
 // TokenPolicyError maps policy failures independently of the identity provider.

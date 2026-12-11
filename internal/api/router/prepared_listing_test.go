@@ -57,4 +57,4 @@ func TestPreparedListingActivationAndRollback(t *testing.T) {
 }
 
 // Route registration only. These tests never access publisher policy.
-type unusedNamespaceBlockStore struct{ database.NamespaceBlockStore }
+type unusedNamespaceBlockStore struct{ database.ModerationStore }
