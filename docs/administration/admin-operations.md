@@ -213,9 +213,9 @@ REGISTRY_TOKEN="$REGISTRY_TOKEN" SERVER_NAME="$SERVER_NAME" ALL_VERSIONS=true \
 
 ## Malware Checks
 
-The registry checks the npm, PyPI, NuGet and Cargo packages that servers point at against the
-malware records (`MAL-*`) that [OSV.dev](https://osv.dev) publishes. OCI images and MCPB bundles
-are not covered.
+The registry checks the npm, PyPI, NuGet, Cargo and RubyGems packages that servers point at
+against the malware records (`MAL-*`) that [OSV.dev](https://osv.dev) publishes. OCI images and
+MCPB bundles are not covered.
 
 A package matches when a record names exactly the version the server points at, or names no
 versions at all, which is how OSV records a package that is malware in every release. A record
