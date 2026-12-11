@@ -14,7 +14,16 @@ POOL_MAX = "MCP_REGISTRY_DATABASE_MAX_CONNECTIONS"
 POOL_MIN = "MCP_REGISTRY_DATABASE_MIN_CONNECTIONS"
 
 
-def check_transition(phase, deployment, pods, hpas, sync_capacity=""):
+def live_release(image, image_digests):
+    ref, separator, digest = image.partition("@")
+    if separator and (not re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
+                      or image_digests.get(ref) != digest):
+        return None
+    match = re.fullmatch(r"ghcr\.io/modelcontextprotocol/registry:([0-9]+)\.([0-9]+)\.([0-9]+)", ref)
+    return tuple(map(int, match.groups())) if match else None
+
+
+def check_transition(phase, deployment, pods, hpas, sync_capacity="", image_digests=None):
     if sync_capacity not in ("", "prepare", "enabled") or (sync_capacity and phase != "enabled"):
         raise ValueError("Invalid incremental-sync capacity phase")
     if phase not in ("off", "prepare", "enabled"):
@@ -49,8 +58,8 @@ def check_transition(phase, deployment, pods, hpas, sync_capacity=""):
         pool = (env.get(POOL_MAX, "60"), env.get(POOL_MIN, "10"))
         if pool not in (("60", "10"), ("30", "5"), ("20", "5")):
             raise ValueError("Unexpected live connection pool settings")
-        version = re.fullmatch(r"ghcr.io/modelcontextprotocol/registry:(\d+)\.(\d+)\.(\d+)", containers[0].get("image", ""))
-        if bounded_required and (not version or tuple(map(int, version.groups())) < (1, 8, 7)):
+        version = live_release(containers[0].get("image", ""), image_digests or {})
+        if bounded_required and (not version or version < (1, 8, 7)):
             raise ValueError("All live apps must run a release with configurable pools")
         if bounded_required and pool not in (("30", "5"), ("20", "5")):
             raise ValueError("Apply prepare first; every live app must use bounded pools before enabling HPA")
@@ -79,7 +88,9 @@ def main():
     deployment = read_json(command + ["deployment", "mcp-registry", "-o", "json"])
     pods = read_json(command + ["pods", "-l", "app=mcp-registry", "-o", "json"])["items"]
     hpas = read_json(command + ["hpa", "-o", "json"])["items"]
-    check_transition(phase, deployment, pods, hpas, config.get("mcp-registry:productionSyncCapacity", {}).get("value", ""))
+    check_transition(phase, deployment, pods, hpas,
+                     config.get("mcp-registry:productionSyncCapacity", {}).get("value", ""),
+                     config.get("mcp-registry:productionImageDigests", {}).get("objectValue", {}))
     check_gateway(config)
     print("Production scaling transition preflight passed")
 
