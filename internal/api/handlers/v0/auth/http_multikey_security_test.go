@@ -65,7 +65,7 @@ func TestHTTPAuthHandler_MultipleKeysSecurity(t *testing.T) {
 				_, _ = w.Write([]byte(tt.body))
 			}))
 			defer server.Close()
-			handler := auth.NewHTTPAuthHandler(cfg)
+			handler := auth.NewHTTPAuthHandler(cfg, intauth.NewJWTManager(cfg))
 			handler.SetFetcher(auth.NewDefaultHTTPKeyFetcherWithClient(newClientForTLSServer(t, server)))
 			timestamp := time.Now().Add(tt.timeShift).UTC().Format(time.RFC3339)
 			result, err := handler.ExchangeToken(context.Background(), testDomain, timestamp, hex.EncodeToString(tt.sign(timestamp)))
@@ -98,7 +98,7 @@ func TestHTTPAuthHandler_KeyRetirement(t *testing.T) {
 	fetcher := &MockHTTPKeyFetcher{keyResponses: map[string]string{
 		testDomain: proofRecordFor(oldPub) + "\n" + proofRecordFor(newPub),
 	}}
-	handler := auth.NewHTTPAuthHandler(cfg)
+	handler := auth.NewHTTPAuthHandler(cfg, intauth.NewJWTManager(cfg))
 	handler.SetFetcher(fetcher)
 	exchange := func(key ed25519.PrivateKey) (*intauth.TokenResponse, error) {
 		timestamp := time.Now().UTC().Format(time.RFC3339)
@@ -144,7 +144,7 @@ func TestDNSAuthHandler_MultipleKeysInOneTXTRecord(t *testing.T) {
 		{"no_matching_key", []string{proofRecordFor(pub) + "\n" + proofRecordFor(pub)}, otherPriv, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			handler := auth.NewDNSAuthHandler(cfg)
+			handler := auth.NewDNSAuthHandler(cfg, intauth.NewJWTManager(cfg))
 			handler.SetResolver(&MockDNSResolver{txtRecords: map[string][]string{testDomain: tt.records}})
 			timestamp := time.Now().UTC().Format(time.RFC3339)
 			result, err := handler.ExchangeToken(context.Background(), testDomain, timestamp, hex.EncodeToString(ed25519.Sign(tt.key, []byte(timestamp))))

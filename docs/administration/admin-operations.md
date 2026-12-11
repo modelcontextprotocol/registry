@@ -23,6 +23,35 @@ Where the stack file in `deploy/` has a `githubAdminClientId`, the script signs 
 
 Set `REGISTRY_URL` to use another registry, such as staging. For one that isn't hosted by us, set `GITHUB_ADMIN_CLIENT_ID` to its own GitHub app, and only do this for a registry you trust, because it receives your sign-in code. Without that setting, the script uses `gcloud`, and only for a registry on this computer. Run the script on the computer where your browser is, and finish one sign-in before you start another.
 
+## Block or unblock a publisher namespace
+
+Sign in with a registry admin account and export `REGISTRY_TOKEN` as described above.
+Use the publisher namespace, such as `io.github.example`, without a server name or wildcard.
+
+```bash
+./tools/admin/namespace-block.sh block io.github.example
+./tools/admin/namespace-block.sh list
+./tools/admin/namespace-block.sh unblock io.github.example
+```
+
+The commands use `GET /v0.1/admin/namespace-blocks` to list blocks and
+`PUT` or `DELETE` on `/v0.1/admin/namespace-blocks/{namespace}` to block or unblock.
+Both changes are safe to repeat and require global registry edit permission.
+Set `REGISTRY_URL` to manage a different registry, and use a token issued by that registry.
+
+Each replica reads the policy from PostgreSQL when it issues a publisher token and when it
+authorizes a write using an existing token. A committed change takes effect on the next
+authorization check, without a restart or release. Writes already authorized can finish.
+A block applies case-insensitively to all servers in the namespace and its dotted
+subnamespaces. A publisher token with overlapping permissions is refused as a whole,
+including when it also carries grants for other namespaces. Global administrators retain
+moderation access. Public listings remain readable. Use a version takedown separately
+when an existing release should be removed.
+
+On the first deployment, the database migration copies the previously built-in block
+for `io.github.zz959397ghb`. Wait for that rollout to finish before managing the list.
+Rolling back to a build from before this feature restores that build’s compiled policy.
+
 ## Edit a Specific Server Version
 
 Use this when you need to modify details of a specific version (e.g., fix description, update status, modify packages).

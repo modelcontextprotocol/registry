@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
+	"strings"
 	"testing"
 	"time"
 
@@ -296,12 +297,7 @@ func TestJWTManager_BlockedNamespaces(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("blocked namespace should deny token", func(t *testing.T) {
-		// Temporarily override blocked namespaces for testing
-		originalBlocked := auth.BlockedNamespaces
-		auth.BlockedNamespaces = []string{"io.github.spammer"}
-		defer func() { auth.BlockedNamespaces = originalBlocked }()
-
-		jwtManager := auth.NewJWTManager(cfg)
+		jwtManager := auth.NewRegistryJWTManager(cfg, testNamespaceBlocks{"io.github.spammer"})
 
 		claims := auth.JWTClaims{
 			AuthMethod:        auth.MethodGitHubAT,
@@ -321,12 +317,7 @@ func TestJWTManager_BlockedNamespaces(t *testing.T) {
 	})
 
 	t.Run("non-blocked namespace should allow token", func(t *testing.T) {
-		// Temporarily override blocked namespaces for testing
-		originalBlocked := auth.BlockedNamespaces
-		auth.BlockedNamespaces = []string{"io.github.spammer"}
-		defer func() { auth.BlockedNamespaces = originalBlocked }()
-
-		jwtManager := auth.NewJWTManager(cfg)
+		jwtManager := auth.NewRegistryJWTManager(cfg, testNamespaceBlocks{"io.github.spammer"})
 
 		claims := auth.JWTClaims{
 			AuthMethod:        auth.MethodGitHubAT,
@@ -345,12 +336,7 @@ func TestJWTManager_BlockedNamespaces(t *testing.T) {
 	})
 
 	t.Run("multiple permissions with one blocked should deny token", func(t *testing.T) {
-		// Temporarily override blocked namespaces for testing
-		originalBlocked := auth.BlockedNamespaces
-		auth.BlockedNamespaces = []string{"io.github.badorg"}
-		defer func() { auth.BlockedNamespaces = originalBlocked }()
-
-		jwtManager := auth.NewJWTManager(cfg)
+		jwtManager := auth.NewRegistryJWTManager(cfg, testNamespaceBlocks{"io.github.badorg"})
 
 		claims := auth.JWTClaims{
 			AuthMethod:        auth.MethodGitHubAT,
@@ -374,12 +360,7 @@ func TestJWTManager_BlockedNamespaces(t *testing.T) {
 	})
 
 	t.Run("global admin permissions should bypass denylist", func(t *testing.T) {
-		// Temporarily override blocked namespaces for testing
-		originalBlocked := auth.BlockedNamespaces
-		auth.BlockedNamespaces = []string{"io.github.spammer"}
-		defer func() { auth.BlockedNamespaces = originalBlocked }()
-
-		jwtManager := auth.NewJWTManager(cfg)
+		jwtManager := auth.NewRegistryJWTManager(cfg, testNamespaceBlocks{"io.github.spammer"})
 
 		claims := auth.JWTClaims{
 			AuthMethod:        auth.MethodNone,
@@ -396,31 +377,32 @@ func TestJWTManager_BlockedNamespaces(t *testing.T) {
 		require.NoError(t, err)
 		assert.NotEmpty(t, tokenResponse.RegistryToken)
 	})
+}
 
-	t.Run("production denylist blocks configured abusive namespaces", func(t *testing.T) {
-		assert.Contains(t, auth.BlockedNamespaces, "io.github.zz959397ghb")
+type testNamespaceBlocks []string
 
-		jwtManager := auth.NewJWTManager(cfg)
+func (b testNamespaceBlocks) ListBlockedNamespaces(context.Context) ([]string, error) { return b, nil }
 
-		for _, pattern := range []string{
-			"io.github.zz959397ghb/*",
-			"io.github.zz959397ghb.*",
-		} {
-			claims := auth.JWTClaims{
-				AuthMethod:        auth.MethodGitHubAT,
-				AuthMethodSubject: "zz959397ghb",
-				Permissions: []auth.Permission{
-					{
-						Action:          auth.PermissionActionPublish,
-						ResourcePattern: pattern,
-					},
-				},
+func TestNamespaceBlockScope(t *testing.T) {
+	cfg := &config.Config{JWTPrivateKey: strings.Repeat("ab", 32)}
+	manager := auth.NewRegistryJWTManager(cfg, testNamespaceBlocks{"com.example.publisher"})
+	for pattern, blocked := range map[string]bool{
+		"com.example.Publisher/*":           true,
+		"com.example.publisher/repo":        true,
+		"com.example.publisher.subdomain/*": true,
+		"com.example.publisher.*":           true,
+		"com.example.*":                     true,
+		"com.example/*":                     false,
+		"com.example.publisher2/*":          false,
+	} {
+		t.Run(pattern, func(t *testing.T) {
+			claims := auth.JWTClaims{Permissions: []auth.Permission{{Action: auth.PermissionActionEdit, ResourcePattern: pattern}}}
+			_, err := manager.GenerateTokenResponse(t.Context(), claims)
+			if blocked {
+				require.ErrorIs(t, err, auth.ErrNamespaceBlocked)
+			} else {
+				require.NoError(t, err)
 			}
-
-			tokenResponse, err := jwtManager.GenerateTokenResponse(ctx, claims)
-			require.Error(t, err, "expected %s to be blocked", pattern)
-			assert.Contains(t, err.Error(), "your namespace is blocked")
-			assert.Nil(t, tokenResponse)
-		}
-	})
+		})
+	}
 }

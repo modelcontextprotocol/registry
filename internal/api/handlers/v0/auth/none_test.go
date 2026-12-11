@@ -25,7 +25,7 @@ func TestNoneHandler_GetAnonymousToken(t *testing.T) {
 		EnableAnonymousAuth: true,
 	}
 
-	handler := v0auth.NewNoneHandler(cfg)
+	handler := v0auth.NewNoneHandler(cfg, auth.NewJWTManager(cfg))
 	ctx := context.Background()
 
 	// Test getting anonymous token

@@ -19,22 +19,22 @@ type NoneHandler struct {
 }
 
 // NewNoneHandler creates a new anonymous authentication handler
-func NewNoneHandler(cfg *config.Config) *NoneHandler {
+func NewNoneHandler(cfg *config.Config, manager *auth.JWTManager) *NoneHandler {
 	return &NoneHandler{
 		config:     cfg,
-		jwtManager: auth.NewJWTManager(cfg),
+		jwtManager: manager,
 	}
 }
 
 // RegisterNoneEndpoint registers the anonymous authentication endpoint
 // WARNING: This endpoint is intended for local development and automated tests only.
 // It should NOT be enabled in production environments as it bypasses normal authentication.
-func RegisterNoneEndpoint(api huma.API, pathPrefix string, cfg *config.Config) {
+func RegisterNoneEndpoint(api huma.API, pathPrefix string, cfg *config.Config, manager *auth.JWTManager) {
 	if !cfg.EnableAnonymousAuth {
 		return
 	}
 
-	handler := NewNoneHandler(cfg)
+	handler := NewNoneHandler(cfg, manager)
 
 	// Anonymous token endpoint for development/testing only
 	huma.Register(api, huma.Operation{
@@ -47,7 +47,7 @@ func RegisterNoneEndpoint(api huma.API, pathPrefix string, cfg *config.Config) {
 	}, func(ctx context.Context, _ *struct{}) (*v0.Response[auth.TokenResponse], error) {
 		response, err := handler.GetAnonymousToken(ctx)
 		if err != nil {
-			return nil, huma.Error500InternalServerError("Failed to generate token", err)
+			return nil, v0.TokenPolicyError(err, huma.Error500InternalServerError("Failed to generate token", err))
 		}
 
 		return &v0.Response[auth.TokenResponse]{

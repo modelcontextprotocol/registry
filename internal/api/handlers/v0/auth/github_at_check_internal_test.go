@@ -43,7 +43,7 @@ type fakeGitHub struct {
 
 func newFakeGitHub(t *testing.T, cfg *config.Config, check http.HandlerFunc) *fakeGitHub {
 	t.Helper()
-	github := &fakeGitHub{handler: NewGitHubHandler(cfg)}
+	github := &fakeGitHub{handler: NewGitHubHandler(cfg, auth.NewJWTManager(cfg))}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		github.requests.Add(1)
 		switch {
@@ -228,7 +228,7 @@ func TestGitHubTokenCheck_DoesNotFollowRedirects(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			handler := NewGitHubHandler(tokenCheckConfig())
+			handler := NewGitHubHandler(tokenCheckConfig(), auth.NewJWTManager(tokenCheckConfig()))
 			handler.SetBaseURL(server.URL)
 
 			_, err := handler.ExchangeToken(context.Background(), "ghp_classic123")
@@ -267,7 +267,7 @@ func TestGitHubTokenCheck_WithoutCredentials(t *testing.T) {
 
 func TestGitHubTokenCheck_DoesNotEchoLongTokens(t *testing.T) {
 	mux := http.NewServeMux()
-	RegisterGitHubATEndpoint(humago.New(mux, huma.DefaultConfig("Test API", "1.0.0")), "/v0", tokenCheckConfig())
+	RegisterGitHubATEndpoint(humago.New(mux, huma.DefaultConfig("Test API", "1.0.0")), "/v0", tokenCheckConfig(), auth.NewJWTManager(tokenCheckConfig()))
 
 	body := `{"github_token":"` + strings.Repeat("secret", maxGitHubTokenLength) + `"}`
 	request := httptest.NewRequest(http.MethodPost, "/v0/auth/github-at", strings.NewReader(body))

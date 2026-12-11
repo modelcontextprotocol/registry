@@ -57,7 +57,7 @@ func main() {
 
 	var (
 		registryService service.RegistryService
-		db              database.Database
+		db              *database.PostgreSQL
 		err             error
 	)
 
@@ -149,7 +149,7 @@ func main() {
 	}
 
 	// Initialize HTTP server
-	server := api.NewServer(cfg, registryService, metrics, versionInfo)
+	server := api.NewServer(cfg, registryService, metrics, versionInfo, db)
 
 	// Start server in a goroutine so it doesn't block signal handling
 	go func() {

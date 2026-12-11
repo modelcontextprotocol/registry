@@ -68,7 +68,7 @@ func newMockGitHubServer(orgsHandler http.HandlerFunc) *httptest.Server {
 // in the resulting JWT.
 func grantedPatterns(t *testing.T, cfg *config.Config, server *httptest.Server) []string {
 	t.Helper()
-	handler := v0auth.NewGitHubHandler(cfg)
+	handler := v0auth.NewGitHubHandler(cfg, auth.NewJWTManager(cfg))
 	handler.SetBaseURL(server.URL)
 
 	ctx := context.Background()
@@ -90,7 +90,7 @@ func grantedPatterns(t *testing.T, cfg *config.Config, server *httptest.Server) 
 // an error and no token (used for the fail-closed 403 variants).
 func assertExchangeFailsClosed(t *testing.T, cfg *config.Config, server *httptest.Server) {
 	t.Helper()
-	handler := v0auth.NewGitHubHandler(cfg)
+	handler := v0auth.NewGitHubHandler(cfg, auth.NewJWTManager(cfg))
 	handler.SetBaseURL(server.URL)
 
 	response, err := handler.ExchangeToken(context.Background(), "ghp_valid")
@@ -134,7 +134,7 @@ func TestGitHubHandler_ExchangeToken(t *testing.T) {
 		defer mockServer.Close()
 
 		// Create handler and set mock server URL
-		handler := v0auth.NewGitHubHandler(cfg)
+		handler := v0auth.NewGitHubHandler(cfg, auth.NewJWTManager(cfg))
 		handler.SetBaseURL(mockServer.URL)
 
 		// Test token exchange
@@ -182,7 +182,7 @@ func TestGitHubHandler_ExchangeToken(t *testing.T) {
 		defer mockServer.Close()
 
 		// Create handler and set mock server URL
-		handler := v0auth.NewGitHubHandler(cfg)
+		handler := v0auth.NewGitHubHandler(cfg, auth.NewJWTManager(cfg))
 		handler.SetBaseURL(mockServer.URL)
 
 		// Test token exchange
@@ -220,7 +220,7 @@ func TestGitHubHandler_ExchangeToken(t *testing.T) {
 		defer mockServer.Close()
 
 		// Create handler and set mock server URL
-		handler := v0auth.NewGitHubHandler(cfg)
+		handler := v0auth.NewGitHubHandler(cfg, auth.NewJWTManager(cfg))
 		handler.SetBaseURL(mockServer.URL)
 
 		// Test token exchange
@@ -244,7 +244,7 @@ func TestGitHubHandler_ExchangeToken(t *testing.T) {
 		defer mockServer.Close()
 
 		// Create handler and set mock server URL
-		handler := v0auth.NewGitHubHandler(cfg)
+		handler := v0auth.NewGitHubHandler(cfg, auth.NewJWTManager(cfg))
 		handler.SetBaseURL(mockServer.URL)
 
 		// Test token exchange
@@ -275,7 +275,7 @@ func TestGitHubHandler_ExchangeToken(t *testing.T) {
 		defer mockServer.Close()
 
 		// Create handler and set mock server URL
-		handler := v0auth.NewGitHubHandler(cfg)
+		handler := v0auth.NewGitHubHandler(cfg, auth.NewJWTManager(cfg))
 		handler.SetBaseURL(mockServer.URL)
 
 		// Test token exchange
@@ -306,7 +306,7 @@ func TestGitHubHandler_ExchangeToken(t *testing.T) {
 		defer mockServer.Close()
 
 		// Create handler and set mock server URL
-		handler := v0auth.NewGitHubHandler(cfg)
+		handler := v0auth.NewGitHubHandler(cfg, auth.NewJWTManager(cfg))
 		handler.SetBaseURL(mockServer.URL)
 
 		// Test token exchange
@@ -347,7 +347,7 @@ func TestGitHubHandler_ExchangeToken(t *testing.T) {
 		defer mockServer.Close()
 
 		// Create handler and set mock server URL
-		handler := v0auth.NewGitHubHandler(cfg)
+		handler := v0auth.NewGitHubHandler(cfg, auth.NewJWTManager(cfg))
 		handler.SetBaseURL(mockServer.URL)
 
 		// Test token exchange
@@ -384,7 +384,7 @@ func TestGitHubHandler_ExchangeToken(t *testing.T) {
 		defer mockServer.Close()
 
 		// Create handler and set mock server URL
-		handler := v0auth.NewGitHubHandler(cfg)
+		handler := v0auth.NewGitHubHandler(cfg, auth.NewJWTManager(cfg))
 		handler.SetBaseURL(mockServer.URL)
 
 		// Test token exchange
@@ -428,7 +428,7 @@ func TestGitHubHandler_ExchangeToken_OrgRoles(t *testing.T) {
 		}))
 		defer mockServer.Close()
 
-		handler := v0auth.NewGitHubHandler(cfg)
+		handler := v0auth.NewGitHubHandler(cfg, auth.NewJWTManager(cfg))
 		handler.SetBaseURL(mockServer.URL)
 
 		ctx := context.Background()
@@ -466,7 +466,7 @@ func TestGitHubHandler_ExchangeToken_OrgRoles(t *testing.T) {
 		}))
 		defer mockServer.Close()
 
-		handler := v0auth.NewGitHubHandler(cfg)
+		handler := v0auth.NewGitHubHandler(cfg, auth.NewJWTManager(cfg))
 		handler.SetBaseURL(mockServer.URL)
 
 		ctx := context.Background()
@@ -515,7 +515,7 @@ func TestGitHubHandler_ExchangeToken_OrgRoles(t *testing.T) {
 		}))
 		defer mockServer.Close()
 
-		handler := v0auth.NewGitHubHandler(cfg)
+		handler := v0auth.NewGitHubHandler(cfg, auth.NewJWTManager(cfg))
 		handler.SetBaseURL(mockServer.URL)
 
 		ctx := context.Background()
@@ -551,7 +551,7 @@ func TestGitHubHandler_ExchangeToken_OrgRoles(t *testing.T) {
 		}))
 		defer mockServer.Close()
 
-		handler := v0auth.NewGitHubHandler(cfg)
+		handler := v0auth.NewGitHubHandler(cfg, auth.NewJWTManager(cfg))
 		handler.SetBaseURL(mockServer.URL)
 
 		ctx := context.Background()
@@ -579,7 +579,7 @@ func TestGitHubHandler_ExchangeToken_OrgRoles(t *testing.T) {
 		}))
 		defer mockServer.Close()
 
-		handler := v0auth.NewGitHubHandler(cfg)
+		handler := v0auth.NewGitHubHandler(cfg, auth.NewJWTManager(cfg))
 		handler.SetBaseURL(mockServer.URL)
 
 		ctx := context.Background()
@@ -930,7 +930,7 @@ func TestValidGitHubNames(t *testing.T) {
 			defer mockServer.Close()
 
 			// Create handler and set mock server URL
-			handler := v0auth.NewGitHubHandler(cfg)
+			handler := v0auth.NewGitHubHandler(cfg, auth.NewJWTManager(cfg))
 			handler.SetBaseURL(mockServer.URL)
 
 			// Test token exchange
@@ -956,7 +956,7 @@ func TestGitHubHandler_Creation(t *testing.T) {
 		JWTPrivateKey: hex.EncodeToString(testSeed),
 	}
 
-	handler := v0auth.NewGitHubHandler(cfg)
+	handler := v0auth.NewGitHubHandler(cfg, auth.NewJWTManager(cfg))
 	assert.NotNil(t, handler, "handler should not be nil")
 }
 
@@ -988,7 +988,7 @@ func TestConcurrentTokenExchange(t *testing.T) {
 	}))
 	defer mockServer.Close()
 
-	handler := v0auth.NewGitHubHandler(cfg)
+	handler := v0auth.NewGitHubHandler(cfg, auth.NewJWTManager(cfg))
 	handler.SetBaseURL(mockServer.URL)
 
 	// Run multiple concurrent exchanges

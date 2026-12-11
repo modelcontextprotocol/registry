@@ -20,9 +20,8 @@ type PublishServerInput struct {
 }
 
 // RegisterPublishEndpoint registers the publish endpoint with a custom path prefix
-func RegisterPublishEndpoint(api huma.API, pathPrefix string, registry service.RegistryService, cfg *config.Config) {
+func RegisterPublishEndpoint(api huma.API, pathPrefix string, registry service.RegistryService, cfg *config.Config, jwtManager *auth.JWTManager) {
 	// Create JWT manager for token validation
-	jwtManager := auth.NewJWTManager(cfg)
 
 	huma.Register(api, huma.Operation{
 		OperationID: "publish-server" + strings.ReplaceAll(pathPrefix, "/", "-"),
@@ -46,7 +45,7 @@ func RegisterPublishEndpoint(api huma.API, pathPrefix string, registry service.R
 		// Validate Registry JWT token
 		claims, err := jwtManager.ValidateToken(ctx, token)
 		if err != nil {
-			return nil, huma.Error401Unauthorized("Invalid or expired Registry JWT token", err)
+			return nil, registryTokenError(err)
 		}
 
 		// Verify that the token has permission to publish the server

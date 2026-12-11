@@ -159,13 +159,14 @@ func newParityHarness(t *testing.T, registryValidation bool) (*http.ServeMux, st
 		JWTPrivateKey:            hex.EncodeToString(seed),
 		EnableRegistryValidation: registryValidation,
 	}
-	svc := service.NewRegistryService(database.NewTestDB(t), cfg)
+	db := database.NewTestDB(t).(*database.PostgreSQL)
+	svc := service.NewRegistryService(db, cfg)
 
 	mux := http.NewServeMux()
 	humaCfg := huma.DefaultConfig("Parity Test API", "1.0.0")
 	humaCfg.CreateHooks = []func(huma.Config) huma.Config{}
 	api := humago.New(mux, humaCfg)
-	router.RegisterRoutes(api, cfg, svc, nil, nil)
+	router.RegisterRoutes(api, cfg, svc, nil, nil, db)
 
 	jwtMgr := auth.NewJWTManager(cfg)
 	tok, err := jwtMgr.GenerateTokenResponse(context.Background(), auth.JWTClaims{

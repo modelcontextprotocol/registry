@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/modelcontextprotocol/registry/internal/api/handlers/v0/auth"
+	registryauth "github.com/modelcontextprotocol/registry/internal/auth"
 	"github.com/modelcontextprotocol/registry/internal/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -95,7 +96,7 @@ func TestOIDCHandler_ExchangeToken(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			handler := auth.NewOIDCHandler(tt.config)
+			handler := auth.NewOIDCHandler(tt.config, registryauth.NewJWTManager(tt.config))
 			if tt.mockValidator != nil {
 				handler.SetValidator(tt.mockValidator)
 			}
