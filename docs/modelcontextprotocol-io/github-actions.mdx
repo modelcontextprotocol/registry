@@ -295,7 +295,7 @@ By default, pull requests **from forks** receive no secrets and cannot push bran
 
 By default, a GitHub Actions OIDC token grants publish permission for the entire `io.github.<org>/*` namespace from any repository and branch in the organization. Organization admins can restrict OIDC publishing to specific repositories, server names, and protected environments using [GitHub repository custom properties in OIDC claims](https://github.blog/changelog/2026-03-12-actions-oidc-tokens-now-support-repository-custom-properties/):
 
-1. **Define organization custom properties** and keep **Repository actors** disallowed from editing them (so only organization admins or custom property managers can set values):
+1. **Define organization custom properties** and leave **Allow repository actors to set this property** unchecked (so only organization admins or custom property managers can set values):
    - `mcp_registry_publish` (string or multi-select): mark the property as **required** for all repositories with a default value of `none`. Making it required with default `none` ensures repositories without an explicit grant carry the claim and cannot fall back to the org-wide grant. Note that GitHub string custom properties are capped at 75 characters, so use a **multi-select** property if a repository needs to publish more than a couple of servers.
    - `mcp_registry_environment` (optional string): the GitHub Environment name that the publishing job must run in (for example, `mcp-registry-publish`).
 2. **Include both properties in your organization's OIDC token claims** so GitHub emits `repo_property_mcp_registry_publish` and `repo_property_mcp_registry_environment`.
