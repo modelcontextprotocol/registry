@@ -21,8 +21,6 @@ type PublishServerInput struct {
 
 // RegisterPublishEndpoint registers the publish endpoint with a custom path prefix
 func RegisterPublishEndpoint(api huma.API, pathPrefix string, registry service.RegistryService, cfg *config.Config, jwtManager *auth.JWTManager) {
-	// Create JWT manager for token validation
-
 	huma.Register(api, huma.Operation{
 		OperationID: "publish-server" + strings.ReplaceAll(pathPrefix, "/", "-"),
 		Method:      http.MethodPost,
@@ -38,26 +36,28 @@ func RegisterPublishEndpoint(api huma.API, pathPrefix string, registry service.R
 		const bearerPrefix = "Bearer "
 		authHeader := input.Authorization
 		if len(authHeader) < len(bearerPrefix) || !strings.EqualFold(authHeader[:len(bearerPrefix)], bearerPrefix) {
-			return nil, huma.Error401Unauthorized("Invalid Authorization header format. Expected 'Bearer <token>'")
+			return nil, publishProblem(apiv0.TokenInvalid, huma.Error401Unauthorized("Invalid Authorization header format. Expected 'Bearer <token>'"))
 		}
 		token := authHeader[len(bearerPrefix):]
 
 		// Validate Registry JWT token
 		claims, err := jwtManager.ValidateToken(ctx, token)
 		if err != nil {
-			return nil, registryTokenError(err)
+			return nil, publishTokenProblem(err)
 		}
 
 		// Verify that the token has permission to publish the server
 		if !jwtManager.HasPermission(input.Body.Name, auth.PermissionActionPublish, claims.Permissions) {
-			return nil, huma.Error403Forbidden(buildPermissionErrorMessage(input.Body.Name, claims.Permissions))
+			return nil, publishProblem(apiv0.PermissionDenied, huma.Error403Forbidden(buildPermissionErrorMessage(input.Body.Name, claims.Permissions)))
 		}
 
 		// Validate server JSON structure and schema (returns 422 on validation failure)
 		opts := validators.ValidationSchemaVersionAndSemantic.WithConfig(cfg)
 		validationResult := validators.ValidateSubmission(&input.Body, opts)
 		if !validationResult.Valid {
-			return nil, huma.Error422UnprocessableEntity("Failed to publish server, invalid schema: call /validate for details")
+			problem := publishProblem(apiv0.InvalidSchema, huma.Error422UnprocessableEntity("Failed to publish server, invalid schema: call /validate for details"))
+			problem.Issues = validationResult.Issues
+			return nil, problem
 		}
 
 		// Tag the API version so the publish log can attribute a slow publish to the
@@ -68,7 +68,7 @@ func RegisterPublishEndpoint(api huma.API, pathPrefix string, registry service.R
 		// Publish the server with extensions
 		publishedServer, err := registry.CreateServer(ctx, &input.Body)
 		if err != nil {
-			return nil, huma.Error400BadRequest("Failed to publish server", err)
+			return nil, publishServiceProblem(err)
 		}
 
 		// Return the published server response with metadata
