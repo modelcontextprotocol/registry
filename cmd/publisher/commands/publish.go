@@ -57,16 +57,23 @@ func PublishCommand(args []string) error {
 		return fmt.Errorf("invalid token data: %w", err)
 	}
 
-	token := tokenInfo["token"]
 	registryURL := tokenInfo["registry"]
 	if registryURL == "" {
 		registryURL = DefaultRegistryURL
+	}
+
+	token, err := publishToken(context.Background(), tokenInfo, registryURL)
+	if err != nil {
+		return err
 	}
 
 	// Publish to registry
 	_, _ = fmt.Fprintf(os.Stdout, "Publishing %s@%s to %s...\n", serverJSON.Name, serverJSON.Version, registryURL)
 	response, statusCode, err := publishToRegistry(registryURL, serverData, token)
 	if err != nil {
+		if statusCode == http.StatusUnauthorized {
+			return fmt.Errorf("publish failed: registry rejected the token. Run 'mcp-publisher login' again immediately before publishing")
+		}
 		// If publish failed with 422, call validate endpoint to show detailed errors
 		if statusCode == http.StatusUnprocessableEntity {
 			_, _ = fmt.Fprintln(os.Stdout, "Validation failed. Checking detailed validation errors...")
@@ -133,7 +140,7 @@ func publishToRegistry(registryURL string, serverData []byte, token string) (*ap
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
 
-	client := &http.Client{}
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, 0, fmt.Errorf("error sending request: %w", err)
