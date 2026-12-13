@@ -42,6 +42,8 @@ config:
   mcp-registry:usageIdentityPhase: keyless
   # Daily check of listed packages against OSV malware records; see "Malware sweep" in README.md.
   mcp-registry:malwareSweep: "true"
+  # Signed observations and recommendations only. No moderation actions are applied.
+  mcp-registry:moderationPreview: "true"
   gcp:project: mcp-registry-prod
   mcp-registry:githubClientId: Iv23liUydBbI7Z2Q9bOZ
   mcp-registry:githubClientSecret:
