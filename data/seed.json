@@ -155,5 +155,73 @@
         }
       }
     ]
+  },
+  {
+    "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    "name": "io.github.IVANLI2412/x402-audit-api",
+    "description": "Deterministic static security audits for AI agents: JSON structure, Solidity/EVM ABIs, public GitHub repository metadata, Solana SPL tokens, and market data. Paid per call via x402 (USDC on Base, eip155:8453). Hosted-only service with no public source repository.",
+    "repository": {
+      "url": "https://github.com/IVANLI2412/x402-audit-api",
+      "source": "github"
+    },
+    "version": "1.0.0",
+    "icons": [
+      {
+        "src": "https://x402-audit-api.mud-decimal-451.workers.dev/favicon.ico",
+        "mimeType": "image/png",
+        "sizes": ["32x32"]
+      }
+    ],
+    "packages": [
+      {
+        "registryType": "oci",
+        "identifier": "x402-audit-api",
+        "version": "1.0.0",
+        "runtimeHint": "streamable-http",
+        "transport": {
+          "type": "http",
+          "url": "https://x402-mcp-bridge.mud-decimal-451.workers.dev/mcp"
+        },
+        "payment": {
+          "network": "eip155:8453",
+          "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "payTo": "0x86AC907eaB1a45A7c1d8c5Fe5264e72C017378fE",
+          "amounts": {
+            "query": 10000,
+            "market-pulse": 10000,
+            "address-risk": 20000,
+            "solana-token-audit": 50000,
+            "security-scan": 100000
+          }
+        }
+      }
+    ],
+    "resources": [
+      {
+        "name": "query",
+        "description": "Static JSON/ABI audit and GitHub repo metadata",
+        "uri": "https://x402-audit-api.mud-decimal-451.workers.dev/api/query"
+      },
+      {
+        "name": "market-pulse",
+        "description": "Binance Spot market pulse",
+        "uri": "https://x402-audit-api.mud-decimal-451.workers.dev/api/market-pulse"
+      },
+      {
+        "name": "address-risk",
+        "description": "EVM token risk check",
+        "uri": "https://x402-audit-api.mud-decimal-451.workers.dev/api/address-risk"
+      },
+      {
+        "name": "solana-token-audit",
+        "description": "Solana SPL mint audit",
+        "uri": "https://x402-audit-api.mud-decimal-451.workers.dev/api/solana-token-audit"
+      },
+      {
+        "name": "security-scan",
+        "description": "Deep static security scan",
+        "uri": "https://x402-audit-api.mud-decimal-451.workers.dev/api/security-scan"
+      }
+    ]
   }
 ]
