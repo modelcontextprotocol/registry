@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -17,6 +18,19 @@ import (
 	"github.com/modelcontextprotocol/registry/internal/validators"
 	apiv0 "github.com/modelcontextprotocol/registry/pkg/api/v0"
 )
+
+// PublisherVersion is set once by the CLI from the build version.
+var PublisherVersion = "dev"
+
+var releaseVersion = regexp.MustCompile(`^v?([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})$`)
+
+func publisherUserAgent(version string) string {
+	// Never include local build metadata, commit hashes or machine details.
+	if match := releaseVersion.FindStringSubmatch(version); match != nil {
+		return "mcp-publisher/" + match[1]
+	}
+	return "mcp-publisher/dev"
+}
 
 func PublishCommand(args []string) error {
 	return PublishCommandContext(context.Background(), args)
@@ -111,7 +125,10 @@ func publish(ctx context.Context, registryURL string, tokenInfo map[string]strin
 		if statusCode != http.StatusBadRequest || !errors.As(err, &problem) {
 			return describeRejection(ctx, registryURL, serverData, &serverJSON, statusCode, err)
 		}
-		if skip && problem.Code == apiv0.VersionAlreadyExists {
+		if problem.Code == apiv0.VersionAlreadyExists {
+			if !skip {
+				return fmt.Errorf("publish failed: %w. For an identical active version, rerun with --skip-existing. For changed content, publish a new version", err)
+			}
 			return checkExisting(ctx, registryURL, serverJSON, serverData)
 		}
 		delay := retryDelay(problem.PublishFailure, attempt)
@@ -141,6 +158,7 @@ func publishToRegistry(ctx context.Context, registryURL string, jsonData []byte,
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("User-Agent", publisherUserAgent(PublisherVersion))
 
 	client := publishClient()
 	resp, err := client.Do(req)
