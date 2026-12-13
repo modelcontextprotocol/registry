@@ -19,6 +19,8 @@ import (
 	apiv0 "github.com/modelcontextprotocol/registry/pkg/api/v0"
 )
 
+const defaultServerFile = "server.json"
+
 // PublisherVersion is set once by the CLI from the build version.
 var PublisherVersion = "dev"
 
@@ -46,30 +48,37 @@ func PublishCommandContext(ctx context.Context, args []string) error {
 	if flags.NArg() > 1 || *timeout < 0 {
 		return fmt.Errorf("usage: mcp-publisher publish [--skip-existing] [--retry-timeout duration] [server.json]")
 	}
-	serverFile := "server.json"
+	serverFile := defaultServerFile
 	if flags.NArg() == 1 {
 		serverFile = flags.Arg(0)
 	}
 	return publishFile(ctx, serverFile, *skip, *timeout)
 }
 
-func publishFile(ctx context.Context, serverFile string, skip bool, timeout time.Duration) error {
-	// Read server.json
+func readSubmission(serverFile string) ([]byte, apiv0.ServerJSON, error) {
+	var serverJSON apiv0.ServerJSON
 	serverData, err := os.ReadFile(serverFile)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return fmt.Errorf("server.json not found. Run 'mcp-publisher init' to create one")
+			return nil, serverJSON, fmt.Errorf("server.json not found. Run 'mcp-publisher init' to create one")
 		}
-		return fmt.Errorf("failed to read server.json: %w", err)
+		return nil, serverJSON, fmt.Errorf("failed to read server.json: %w", err)
 	}
 	if err := validateJSONUnicode(serverFile, serverData); err != nil {
-		return err
+		return nil, serverJSON, err
 	}
 
-	// Validate JSON
-	var serverJSON apiv0.ServerJSON
 	if err := json.Unmarshal(serverData, &serverJSON); err != nil {
-		return fmt.Errorf("invalid server.json: %w", err)
+		return nil, serverJSON, fmt.Errorf("invalid server.json: %w", err)
+	}
+
+	return serverData, serverJSON, nil
+}
+
+func publishFile(ctx context.Context, serverFile string, skip bool, timeout time.Duration) error {
+	serverData, serverJSON, err := readSubmission(serverFile)
+	if err != nil {
+		return err
 	}
 
 	// Load saved token
@@ -105,14 +114,16 @@ func publish(ctx context.Context, registryURL string, tokenInfo map[string]strin
 		return fmt.Errorf("encoding submission: %w", err)
 	}
 	_, _ = fmt.Fprintf(os.Stdout, "Publishing %s@%s to %s...\n", singleLine(serverJSON.Name), singleLine(serverJSON.Version), singleLine(registryURL))
-	deadline := time.Now().Add(timeout)
+	start := time.Now()
+	deadline := start.Add(timeout)
+	var last *publishError
 	for attempt := 0; ; attempt++ {
 		token, err := publishToken(ctx, tokenInfo, registryURL)
 		if err != nil {
 			return err
 		}
 		if attempt > 0 && !time.Now().Before(deadline) {
-			return fmt.Errorf("package availability retry window expired")
+			return missingVersionError(last, serverJSON, time.Since(start))
 		}
 		response, statusCode, err := publishToRegistry(ctx, registryURL, payload, token)
 		if err == nil {
@@ -132,10 +143,14 @@ func publish(ctx context.Context, registryURL string, tokenInfo map[string]strin
 			return checkExisting(ctx, registryURL, serverJSON, serverData)
 		}
 		delay := retryDelay(problem.PublishFailure, attempt)
-		if delay <= 0 || time.Until(deadline) <= delay {
+		if delay == 0 || time.Until(deadline) <= delay {
+			if problem.Code == apiv0.PackageVersionNotFound {
+				return missingVersionError(problem, serverJSON, time.Since(start))
+			}
 			return fmt.Errorf("publish failed: %w", err)
 		}
-		_, _ = fmt.Fprintf(os.Stdout, "Package version unavailable. Retrying in %s (retry %d of %d).\n", delay, attempt+1, len(retrySchedule))
+		last = problem
+		_, _ = fmt.Fprintf(os.Stdout, "Package version unavailable. Retrying in %s (retry %d).\n", delay, attempt+1)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()

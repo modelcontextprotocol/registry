@@ -25,11 +25,12 @@ func publishClient() *http.Client {
 var retrySchedule = [...]time.Duration{10 * time.Second, 20 * time.Second, 40 * time.Second, 60 * time.Second, 90 * time.Second}
 
 func retryDelay(p apiv0.PublishFailure, attempt int) time.Duration {
-	if !p.Retryable || p.Code != apiv0.PackageVersionNotFound || attempt >= len(retrySchedule) ||
+	if !p.Retryable || p.Code != apiv0.PackageVersionNotFound ||
 		p.RetryAfterSeconds < 0 || p.RetryAfterSeconds > 300 {
 		return 0
 	}
-	delay := max(retrySchedule[attempt], time.Duration(p.RetryAfterSeconds)*time.Second)
+	// The timeout controls the retry window. Keep the final backoff for longer windows.
+	delay := max(retrySchedule[min(attempt, len(retrySchedule)-1)], time.Duration(p.RetryAfterSeconds)*time.Second)
 	return delay + rand.N(delay/20) //nolint:gosec // Scheduling jitter only.
 }
 
