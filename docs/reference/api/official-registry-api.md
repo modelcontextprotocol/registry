@@ -138,3 +138,21 @@ The `GET /v0.1/servers/{serverName}/versions` endpoint returns all versions of a
 
 Note that `/v0.1/validate`, `/v0.1/ping`, `/v0.1/version` and `/v0.1/health` are not described in
 [openapi.yaml](./openapi.yaml), which covers the server and publish endpoints only.
+
+### Publish error handling
+
+Both publish routes keep the HTTP status, detail and errors in the problem
+response. Clients can also read `code`, `retryable`, and, when present,
+`registryType`, `retryAfterSeconds` and `issues`. Submission issues have the same
+field paths and messages as validation. Request decoding errors use the
+standard `errors[].location` and `errors[].message` fields.
+
+Only retry an HTTP 400 with `code: package_version_not_found` and
+`retryable: true`. The package exists but that release is absent. Check the
+version and allow time for propagation. Bound the total wait. A missing
+package, ownership mismatch or existing server version requires a decision
+from the caller. A lost response can mean a write already committed.
+
+A `token_expired` or `token_invalid` result requires a fresh login.
+For `permission_denied`, check the authenticated namespace and organization
+role. For `invalid_schema`, correct the reported fields before retrying.

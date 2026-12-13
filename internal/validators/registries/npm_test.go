@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/registry/internal/validators/registries"
+	apiv0 "github.com/modelcontextprotocol/registry/pkg/api/v0"
 	"github.com/modelcontextprotocol/registry/pkg/model"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // newNPMMock stands in for registry.npmjs.org: it routes the version fetch and
@@ -59,6 +61,9 @@ func TestValidateNPM_VersionNotYetVisible(t *testing.T) {
 	err := registries.ValidateNPMPackage(ctx, pkg, "io.github.test/demo")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "exists, but version '9.9.9'", "package-exists/version-missing must be distinguished from package-missing")
+	var failure *registries.ValidationError
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, apiv0.PackageVersionNotFound, failure.Code)
 }
 
 // TestValidateNPM_PackageMissing: both endpoints 404, so "not found" is correct.
@@ -72,6 +77,9 @@ func TestValidateNPM_PackageMissing(t *testing.T) {
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "not found")
 	assert.NotContains(t, err.Error(), "exists, but version", "a genuinely missing package must not claim the version exists")
+	var failure *registries.ValidationError
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, apiv0.PackageInvalid, failure.Code)
 }
 
 // TestValidateNPM_TransientUpstream: a 5xx on the version fetch must be retryable,
@@ -86,6 +94,9 @@ func TestValidateNPM_TransientUpstream(t *testing.T) {
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "transient")
 	assert.NotContains(t, err.Error(), "not found", "transient upstream errors must not be reported as 'not found'")
+	var failure *registries.ValidationError
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, apiv0.PackageRegistryUnavailable, failure.Code)
 }
 
 // TestValidateNPM_VersionNotFoundProbeInconclusive: version 404 plus a transient

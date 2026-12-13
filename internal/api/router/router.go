@@ -185,6 +185,7 @@ func NewHumaAPI(cfg *config.Config, registry service.RegistryService, mux *http.
 	humaConfig.CreateHooks = []func(huma.Config) huma.Config{}
 
 	// Create a new API using humago adapter for standard library
+	humaConfig.Transformers = append(humaConfig.Transformers, v0.PublishDiagnostics(metrics))
 	api := humago.New(mux, humaConfig)
 
 	// Add OpenAPI tag metadata with descriptions
