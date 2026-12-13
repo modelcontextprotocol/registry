@@ -23,6 +23,8 @@ var (
 	GitCommit = "unknown"
 )
 
+const waitForNPMCommand = "wait-for-npm"
+
 func main() {
 	if len(os.Args) < 2 {
 		printUsage()
@@ -45,10 +47,14 @@ func main() {
 		err = commands.LoginCommand(os.Args[2:])
 	case "logout":
 		err = commands.LogoutCommand()
-	case "publish":
+	case "publish", waitForNPMCommand:
 		commands.PublisherVersion = Version
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-		err = commands.PublishCommandContext(ctx, os.Args[2:])
+		if os.Args[1] == waitForNPMCommand {
+			err = commands.WaitForNPM(ctx, os.Args[2:])
+		} else {
+			err = commands.PublishCommandContext(ctx, os.Args[2:])
+		}
 		stop()
 	case "status":
 		err = commands.StatusCommand(os.Args[2:])
@@ -81,6 +87,7 @@ func printUsage() {
 	_, _ = fmt.Fprintln(os.Stdout, "  init          Create a server.json file template")
 	_, _ = fmt.Fprintln(os.Stdout, "  login         Authenticate with the registry")
 	_, _ = fmt.Fprintln(os.Stdout, "  logout        Clear saved authentication")
+	_, _ = fmt.Fprintln(os.Stdout, "  wait-for-npm  Wait for public npm versions before login")
 	_, _ = fmt.Fprintln(os.Stdout, "  publish       Publish server.json to the registry")
 	_, _ = fmt.Fprintln(os.Stdout, "  status        Update the status of a server version")
 	_, _ = fmt.Fprintln(os.Stdout, "  validate      Validate server.json without publishing")
@@ -134,6 +141,9 @@ func printCommandHelp(command string) bool {
 		_, _ = fmt.Fprintln(os.Stdout)
 		_, _ = fmt.Fprintln(os.Stdout, "This command removes the saved authentication token from your system.")
 
+	case waitForNPMCommand:
+		_, _ = fmt.Fprintln(os.Stdout, "Wait for the exact public npm versions in server.json before login.")
+		_, _ = fmt.Fprintln(os.Stdout, "  mcp-publisher wait-for-npm [--timeout 10m] [server.json]")
 	case "publish":
 		_, _ = fmt.Fprintln(os.Stdout, "Publish server.json to the registry")
 		_, _ = fmt.Fprintln(os.Stdout)

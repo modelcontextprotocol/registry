@@ -37,6 +37,7 @@ func TestPublicationRetryPolicy(t *testing.T) {
 	}{
 		{"recovered", missing, 400, 2, nil},
 		{"exhausted", missing, 400, 6, nil},
+		{"longer window", missing, 400, 7, []string{"--retry-timeout=10m"}},
 		{"deadline", missing, 400, 1, []string{"--retry-timeout=5s"}},
 		{"disabled", missing, 400, 1, []string{"--retry-timeout=0"}},
 		{"expired during wait", missing, 400, 1, nil},
@@ -70,16 +71,21 @@ func TestPublicationRetryPolicy(t *testing.T) {
 					if tc.status == 0 {
 						return nil, errors.New("connection lost")
 					}
-					if tc.name == "recovered" && calls == 2 {
+					if (tc.name == "recovered" && calls == 2) || (tc.name == "longer window" && calls == 7) {
 						return reply(http.StatusOK, `{"server":{}}`), nil
 					}
 					return reply(tc.status, tc.body), nil
 				})
 				err := commands.PublishCommandContext(ctx, tc.args)
-				if tc.name == "recovered" {
+				switch tc.name {
+				case "longer window":
+					require.NoError(t, err)
+					require.Greater(t, time.Since(start), 4*time.Minute)
+					require.Less(t, time.Since(start), 10*time.Minute)
+				case "recovered":
 					require.NoError(t, err)
 					require.GreaterOrEqual(t, time.Since(start), 10*time.Second)
-				} else {
+				default:
 					require.Error(t, err)
 				}
 				if tc.name == "expired during wait" {

@@ -114,7 +114,7 @@ func printValidationIssues(result *validators.ValidationResult, serverJSON *apiv
 
 func ValidateCommand(args []string) error {
 	// Parse arguments
-	serverFile := "server.json"
+	serverFile := defaultServerFile
 
 	for _, arg := range args {
 		if arg == "--help" || arg == "-h" {
