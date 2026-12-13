@@ -21,6 +21,7 @@ func registerVersionedRoutes(
 ) {
 	manager := auth.NewRegistryJWTManager(cfg, blocks)
 	v0.RegisterModerationEndpoints(api, pathPrefix, manager, blocks)
+	v0.RegisterSweepPreview(api, pathPrefix, manager, blocks, cfg.SweepSigningKey)
 	v0.RegisterPackageRemoval(api, pathPrefix, manager, registry, cfg)
 	v0.RegisterNamespaceBlockEndpoints(api, pathPrefix, manager, blocks)
 	v0.RegisterHealthEndpoint(api, pathPrefix, cfg, metrics)

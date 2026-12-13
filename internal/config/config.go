@@ -55,6 +55,7 @@ type Config struct {
 	// edit, and only where EnableRegistryValidation is on.
 	MalwareCheckMode        string `env:"MALWARE_CHECK_MODE" envDefault:"report"`
 	OSVAPIURL               string `env:"OSV_API_URL" envDefault:"https://api.osv.dev"`
+	SweepSigningKey         string `env:"SWEEP_SIGNING_KEY"`
 	MalwareSweepRegistryURL string `env:"MALWARE_SWEEP_REGISTRY_URL" envDefault:"https://registry.modelcontextprotocol.io"`
 	// MalwareSweepMissingPackages has the sweep also ask each package's own
 	// registry whether the package still exists.

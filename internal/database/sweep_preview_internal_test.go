@@ -1,0 +1,125 @@
+package database
+
+import (
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/registry/internal/malware"
+	apiv0 "github.com/modelcontextprotocol/registry/pkg/api/v0"
+	"github.com/modelcontextprotocol/registry/pkg/model"
+	"github.com/stretchr/testify/require"
+)
+
+func previewFixture(count int) (malware.Submission, []previewRow) {
+	now := time.Now().UTC()
+	s := malware.Submission{ObservedAt: now, CheckedPackages: true, Report: malware.Report{Versions: count, Packages: count, Complete: true, ToReview: count}}
+	active := "active"
+	var rows []previewRow
+	for i := 1; i <= count; i++ {
+		f := malware.Finding{Reason: malware.ReasonNoFiles, Server: fmt.Sprintf("com.example/test%d", i), Version: "1.0.0", Status: active, RegistryType: "pypi", Package: "demo", PackageVersion: "2.0.0"}
+		s.Entries = append(s.Entries, f)
+		listing := &apiv0.ServerJSON{Packages: []model.Package{{RegistryType: f.RegistryType, Identifier: f.Package, Version: f.PackageVersion}}}
+		rows = append(rows, previewRow{ID: int64(i), Revision: 1, Evidence: f, Status: &active, UpdatedAt: &now, Listing: listing})
+	}
+	return s, rows
+}
+
+func TestSweepPreviewRequiresConsecutiveEvidence(t *testing.T) {
+	s, rows := previewFixture(2)
+	rows[1].Listing.Remotes = []model.Transport{{URL: "https://example.com/mcp"}}
+	initial := buildPreview(s, nil, rows)
+	require.Equal(t, 2, initial.Counts[wait])
+	for _, age := range []time.Duration{time.Minute, 5 * time.Hour, 37 * time.Hour} {
+		s.ObservedAt = initial.ObservedAt.Add(age)
+		require.Equal(t, 2, buildPreview(s, &initial, rows).Counts[wait])
+	}
+	s.ObservedAt = initial.ObservedAt.Add(24 * time.Hour)
+	p := buildPreview(s, &initial, rows)
+	require.Equal(t, wouldHold, p.Decisions[0].Recommendation)
+	require.Equal(t, wouldRemove, p.Decisions[1].Recommendation)
+	require.Empty(t, p.Paused)
+	rows[0].Revision++
+	rows[1].UpdatedAt = &s.ObservedAt
+	require.Equal(t, 2, buildPreview(s, &initial, rows).Counts[wait])
+	rows[0].Revision--
+	s.ExistenceIncomplete = true
+	partial := buildPreview(s, &initial, rows)
+	require.NotEmpty(t, partial.Paused)
+	require.Equal(t, 2, partial.Counts[review])
+	s.ExistenceIncomplete = false
+	s.ObservedAt = s.ObservedAt.Add(24 * time.Hour)
+	require.Equal(t, 2, buildPreview(s, &partial, rows).Counts[wait])
+}
+
+func TestSweepPreviewEscalations(t *testing.T) {
+	s, rows := previewFixture(6)
+	initial := buildPreview(s, nil, rows)
+	s.ObservedAt = s.ObservedAt.Add(24 * time.Hour)
+	rows[0].Listing = nil
+	rows[1].Evidence.Reason = malware.ReasonMalware
+	rows[2].Listing.Packages[0].RegistryBaseURL = "https://private.example.org"
+	rows[3].Listing.Packages[0].Version = "2.1.0"
+	s.Entries[4].Note = "changed"
+	rows[5].Listing.Packages = append(rows[5].Listing.Packages, model.Package{Identifier: "other"})
+	p := buildPreview(s, &initial, rows)
+	require.Equal(t, map[string]int{"would-dismiss": 2, "verify-malware": 1, review: 3}, p.Counts)
+	require.False(t, p.Decisions[4].Observed)
+}
+
+func TestSweepPreviewProposalLimits(t *testing.T) {
+	for _, n := range []int{20, 21, 100, 101} {
+		s, rows := previewFixture(n)
+		if n >= 100 {
+			for _, r := range rows {
+				r.Listing.Remotes = []model.Transport{{URL: "https://example.com/mcp"}}
+			}
+		}
+		initial := buildPreview(s, nil, rows)
+		s.ObservedAt = s.ObservedAt.Add(6 * time.Hour)
+		p := buildPreview(s, &initial, rows)
+		require.Equal(t, n == 21 || n == 101, len(p.Paused) > 0)
+		require.Len(t, p.Decisions, n)
+	}
+}
+
+func TestSweepPreviewPersistsWithoutApplying(t *testing.T) {
+	ctx := t.Context()
+	db := NewTestDB(t).(*PostgreSQL)
+	s, rows := previewFixture(2)
+	rows[1].Listing.Remotes = []model.Transport{{Type: model.TransportTypeStreamableHTTP, URL: "https://example.com/mcp"}}
+	for _, r := range rows {
+		r.Listing.Name = r.Evidence.Server
+		r.Listing.Version = r.Evidence.Version
+		_, err := db.CreateServer(ctx, nil, r.Listing, &apiv0.RegistryExtensions{Status: model.StatusActive, UpdatedAt: s.ObservedAt, PublishedAt: s.ObservedAt, StatusChangedAt: s.ObservedAt, IsLatest: true})
+		require.NoError(t, err)
+	}
+	require.NoError(t, db.RecordSweep(ctx, s))
+	first := s.ObservedAt
+	s.ObservedAt = first.Add(24 * time.Hour)
+	require.NoError(t, db.RecordSweep(ctx, s))
+	s.ObservedAt = first
+	require.NoError(t, db.RecordSweep(ctx, s))
+	plan, err := db.LatestSweepPreview(ctx)
+	require.NoError(t, err)
+	require.Equal(t, map[string]int{wouldHold: 1, wouldRemove: 1}, plan.Counts)
+	require.Equal(t, first.Add(24*time.Hour), plan.ObservedAt)
+	for _, r := range rows {
+		listing, err := db.GetServerByNameAndVersion(ctx, nil, r.Listing.Name, r.Listing.Version, false)
+		require.NoError(t, err)
+		require.Equal(t, r.Listing.Packages, listing.Server.Packages)
+		require.Equal(t, r.Listing.Remotes, listing.Server.Remotes)
+	}
+	// A failed import must roll back earlier observations and leave the prior plan intact.
+	s.ObservedAt = first.Add(48 * time.Hour)
+	s.Entries[0].Note = "new evidence"
+	s.Entries[1].Note = "invalid\x00jsonb"
+	require.Error(t, db.RecordSweep(ctx, s))
+	latest, err := db.LatestSweepPreview(ctx)
+	require.NoError(t, err)
+	require.Equal(t, plan, latest)
+	queue, err := db.ListFindings(ctx, 0, 10, false)
+	require.NoError(t, err)
+	require.Len(t, queue, 2)
+	require.EqualValues(t, 1, queue[0].Revision)
+}

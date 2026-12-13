@@ -1,0 +1,168 @@
+package database
+
+import (
+	"context"
+	"reflect"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/modelcontextprotocol/registry/internal/malware"
+	apiv0 "github.com/modelcontextprotocol/registry/pkg/api/v0"
+	"github.com/modelcontextprotocol/registry/pkg/model"
+)
+
+// SweepPreview is a point-in-time recommendation. It cannot be submitted
+// as a review, listing edit or takedown.
+type SweepPreview struct {
+	ObservedAt       time.Time       `json:"observedAt"`
+	PreviousAt       *time.Time      `json:"previousAt,omitempty"`
+	CoverageComplete bool            `json:"coverageComplete"`
+	Versions         int             `json:"versions"`
+	Packages         int             `json:"packages"`
+	ExistenceUnknown int             `json:"existenceUnknown"`
+	Reported         int             `json:"reported"`
+	Paused           []string        `json:"paused" nullable:"false"`
+	Counts           map[string]int  `json:"counts"`
+	Decisions        []SweepDecision `json:"decisions" nullable:"false"`
+}
+
+type SweepDecision struct {
+	ID             int64           `json:"id"`
+	Revision       int64           `json:"revision"`
+	Evidence       malware.Finding `json:"evidence"`
+	Observed       bool            `json:"observed"`
+	Recommendation string          `json:"recommendation"`
+	Reason         string          `json:"reason"`
+}
+
+func (db *PostgreSQL) LatestSweepPreview(ctx context.Context) (*SweepPreview, error) {
+	var plan *SweepPreview
+	err := db.pool.QueryRow(ctx, "SELECT plan FROM sweep_preview").Scan(&plan)
+	return plan, err
+}
+
+func (db *PostgreSQL) RecordSweep(ctx context.Context, s malware.Submission) error {
+	return db.InTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		var prior *SweepPreview
+		if err := tx.QueryRow(ctx, "SELECT plan FROM sweep_preview FOR UPDATE").Scan(&prior); err != nil {
+			return err
+		}
+		if prior != nil && !s.ObservedAt.After(prior.ObservedAt) {
+			return nil
+		}
+		if err := observeFindings(ctx, tx, s.ObservedAt, s.Entries, false); err != nil {
+			return err
+		}
+		// Read open revisions and their current public listings in a single snapshot.
+		rows, err := tx.Query(ctx, `SELECT f.id,f.revision,f.evidence,s.status,s.updated_at,s.value
+            FROM sweep_findings f LEFT JOIN servers s ON s.server_name=f.evidence->>'server'
+            AND s.version=f.evidence->>'version' AND s.status<>'deleted'
+            WHERE NOT f.reviewed ORDER BY f.id`)
+		if err != nil {
+			return err
+		}
+		open, err := pgx.CollectRows(rows, pgx.RowToStructByPos[previewRow])
+		if err != nil {
+			return err
+		}
+		plan := buildPreview(s, prior, open)
+		_, err = tx.Exec(ctx, "UPDATE sweep_preview SET plan=$1", plan)
+		return err
+	})
+}
+
+type previewRow struct {
+	ID, Revision int64
+	Evidence     malware.Finding
+	Status       *string
+	UpdatedAt    *time.Time
+	Listing      *apiv0.ServerJSON
+}
+
+const (
+	wouldHold   = "would-hold"
+	wouldRemove = "would-remove-reference"
+	review      = "review"
+	wait        = "wait"
+)
+
+func buildPreview(s malware.Submission, prior *SweepPreview, open []previewRow) SweepPreview {
+	p := SweepPreview{
+		ObservedAt: s.ObservedAt, Versions: s.Versions, Packages: s.Packages,
+		ExistenceUnknown: s.ExistenceUnknown, Reported: s.ToReview,
+		CoverageComplete: s.Complete && s.CheckedPackages && !s.ExistenceIncomplete && s.Versions > 0 && s.Packages > 0,
+		Counts:           map[string]int{}, Paused: []string{}, Decisions: []SweepDecision{},
+	}
+	if !p.CoverageComplete {
+		p.Paused = append(p.Paused, "incomplete coverage")
+	}
+	if prior != nil {
+		p.PreviousAt = &prior.ObservedAt
+	}
+	previous := priorCandidates(prior, s.ObservedAt)
+	type target struct{ server, version string }
+	current := map[target][]malware.Finding{}
+	for _, f := range s.Entries {
+		key := target{f.Server, f.Version}
+		current[key] = append(current[key], f)
+	}
+	for _, r := range open {
+		f := r.Evidence
+		matches := current[target{f.Server, f.Version}]
+		d := SweepDecision{ID: r.ID, Revision: r.Revision, Evidence: f}
+		for _, entry := range matches {
+			if reflect.DeepEqual(entry, f) {
+				d.Observed = true
+				break
+			}
+		}
+		repeated := prior != nil && previous[r.ID] == r.Revision && r.UpdatedAt != nil && !r.UpdatedAt.After(prior.ObservedAt)
+		d.Recommendation, d.Reason = r.recommend(d.Observed, p.CoverageComplete, repeated, len(matches))
+		p.Counts[d.Recommendation]++
+		p.Decisions = append(p.Decisions, d)
+	}
+	if p.Counts[wouldHold] > 20 || p.Counts[wouldRemove] > 100 {
+		p.Paused = append(p.Paused, "proposal limit exceeded")
+	}
+	return p
+}
+
+// Only adjacent complete scans count. Retry bursts and gaps longer than
+// the daily schedule cannot confirm a missing package.
+func priorCandidates(prior *SweepPreview, at time.Time) map[int64]int64 {
+	if prior == nil || !prior.CoverageComplete || at.Sub(prior.ObservedAt) < 6*time.Hour || at.Sub(prior.ObservedAt) > 36*time.Hour {
+		return nil
+	}
+	revisions := map[int64]int64{}
+	for _, d := range prior.Decisions {
+		if d.Observed && (d.Recommendation == wait || d.Recommendation == wouldHold || d.Recommendation == wouldRemove) {
+			revisions[d.ID] = d.Revision
+		}
+	}
+	return revisions
+}
+
+func (r previewRow) recommend(observed, complete, repeated bool, matches int) (string, string) {
+	f := r.Evidence
+	switch {
+	case r.Listing == nil || !f.ReferencesPackage(r.Listing.Packages):
+		return "would-dismiss", "Listing or package reference is no longer public."
+	case f.Reason == malware.ReasonMalware:
+		return "verify-malware", "Confirm the exact affected release against the current advisory."
+	case f.Reason == malware.ReasonUnchecked:
+		return review, "No exact release could be checked."
+	case !complete || !observed:
+		return review, "No matching observation in a complete current sweep."
+	case matches != 1 || r.Status == nil || *r.Status != string(model.StatusActive) || f.Status != *r.Status || !f.ExactBrokenPin(r.Listing.Packages):
+		return review, "Multiple findings, inactive listing or ambiguous package reference."
+	case !repeated:
+		return wait, "Requires matching observations in consecutive complete sweeps 6 to 36 hours apart."
+	case len(r.Listing.Remotes) == 0:
+		return wouldHold, "Broken package is the only installation option."
+	case strings.HasPrefix(r.Listing.Remotes[0].URL, "https://"):
+		return wouldRemove, "Preserve hosted URLs. Verify availability before removing the package."
+	default:
+		return review, "Check remaining installation options."
+	}
+}

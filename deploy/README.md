@@ -506,6 +506,7 @@ Configuration keys are namespaced. Set them with `pulumi config set <key> [--sec
 | `mcp-registry:usageIdentityPhase` | Stages [the migration to keyless usage jobs](#migrating-the-usage-jobs-to-workload-identity) in one hosted stack | No |
 | `mcp-registry:usageCollectorOrganizationAliases` | Names for organizations' own networks in the usage dashboards | No (secret) |
 | `mcp-registry:malwareSweep` | `"true"` creates the [malware sweep](#malware-sweep), daily in production and on demand in staging | No |
+| `mcp-registry:moderationPreview` | Enable [signed sweep delivery](#automatic-moderation-preview) using a dedicated `mcp-registry:sweepSigningKey` secret | No (default off) |
 | `mcp-registry:malwareCheckMode` | What a publish does with a package OSV lists as malware: `report`, `enforce` or `off`; see [The publish-time check](#the-publish-time-check) | No (default: report) |
 | `mcp-registry:imageTag` | Docker image tag for production environment | Yes (prod only) |
 | `gcp:project` | GCP Project ID | Yes when `provider=gcp` |
@@ -1135,8 +1136,8 @@ the preview.
 
 One CronJob, `registry-malware-sweep`, in `default`, and nothing else. It runs
 the registry's own image with `-malware-sweep`, so it is always the same build
-as the registry beside it. It has no Secret, database role or service account:
-it reads the listing from the `mcp-registry` Service, which bypasses the public
+as the registry beside it. By default it has no Secret, database role or service account.
+It reads the listing from the `mcp-registry` Service, which bypasses the public
 rate limits, and sends package names and versions to `api.osv.dev`. It then
 checks each distinct package (about 24,000) at npm, PyPI, NuGet, or crates.io.
 For active listings with pinned PyPI packages it reads each project’s install index once.
@@ -1159,6 +1160,24 @@ Set `mcp-registry:malwareSweep: "true"` in the stack file. In production,
 `imageTag` must be 1.8.12 or later. An older image does not know the flag: the
 Job fails at once and reports nothing, and the freshness alert below says so.
 It does not start a second registry.
+
+### Automatic moderation preview
+
+Deploy a build supporting signed reports and migration 024 before enabling this option.
+Keep `malwareSweep` enabled. Set a unique secret for each stack using
+`openssl rand -hex 32 | pulumi config set --secret mcp-registry:sweepSigningKey`
+and set `mcp-registry:moderationPreview` to `"true"`. The registry and sweep
+read the dedicated key via `MCP_REGISTRY_SWEEP_SIGNING_KEY`.
+The sweep still has no admin token or database access. The key authenticates
+the report body using HMAC-SHA256. It never travels in the request.
+
+Run the staging job once and inspect [the preview](../docs/administration/admin-operations.md#automatic-moderation-preview).
+The job prints its usual log first. It fails on delivery errors, including a
+report over 8 MiB. Check the job logs and use the existing log import to recover
+missed findings. Log imports never count as a second signed observation.
+Restart registry pods when rotating the secret so they read the new value.
+To stop submissions, turn off `moderationPreview` and deploy. The last preview
+remains available to admins. No stack enables this by default.
 
 ### The daily run
 

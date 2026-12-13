@@ -150,7 +150,11 @@ func parityCases() []parityCase {
 
 func newParityHarness(t *testing.T, registryValidation bool) (*http.ServeMux, string) {
 	t.Helper()
+	return parityWithSigningKey(t, registryValidation, "")
+}
 
+func parityWithSigningKey(t *testing.T, registryValidation bool, key string) (*http.ServeMux, string) {
+	t.Helper()
 	seed := make([]byte, ed25519.SeedSize)
 	_, err := rand.Read(seed)
 	require.NoError(t, err)
@@ -158,6 +162,7 @@ func newParityHarness(t *testing.T, registryValidation bool) (*http.ServeMux, st
 	cfg := &config.Config{
 		JWTPrivateKey:            hex.EncodeToString(seed),
 		EnableRegistryValidation: registryValidation,
+		SweepSigningKey:          key,
 	}
 	db := database.NewTestDB(t).(*database.PostgreSQL)
 	svc := service.NewRegistryService(db, cfg)

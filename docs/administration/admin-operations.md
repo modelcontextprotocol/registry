@@ -63,6 +63,23 @@ Run `./tools/admin/moderation.py summary` with the same credentials as `queue`. 
 
 `openFindings` and `totalOpen` include the backlog from earlier reports. A repeat summary can therefore show an empty queue alongside findings in the latest report.
 
+### Automatic moderation preview
+
+When [signed delivery](../../deploy/README.md#automatic-moderation-preview) is enabled, each sweep imports its full findings and saves a snapshot of the open queue. Run `./tools/admin/moderation.py automation-preview` as a registry admin to read the latest snapshot. This needs no Cloud Logging access. The endpoint returns 404 before the first delivery.
+
+Check `observedAt` and `paused` first. The plan flags incomplete coverage, a report older than 36 hours, or a batch proposing over 20 holds or 100 reference removals. Each decision includes the finding ID, revision, evidence, whether the latest report included it, and the reason for the recommendation.
+
+| Recommendation | Meaning |
+| --- | --- |
+| `verify-malware` | Check the current advisory and exact affected versions. The advisory can change after the sweep. |
+| `review` | Missing evidence, an ambiguous package, or other installation options need inspection. |
+| `wait` | A broken npm or PyPI pin needs a second matching observation in consecutive complete sweeps 6 to 36 hours apart. A listing update resets confirmation. |
+| `would-hold` | The repeatedly broken package is the only installation option. |
+| `would-remove-reference` | Preserve hosted URLs. Verify availability before editing. The preview does not contact publisher-provided URLs. |
+| `would-dismiss` | The listing or flagged package reference is no longer public. |
+
+This snapshot never applies changes or closes findings. Subsequent moderator decisions appear in `queue --no-sync`. The next signed sweep replaces the snapshot. Use the existing commands below for a fresh dismissal preview.
+
 ### Preview and dismiss stale findings
 
 First run `summary` or `queue` to import the latest report. Preview the stored open queue and save it to a new file:

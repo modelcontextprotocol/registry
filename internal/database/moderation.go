@@ -15,6 +15,8 @@ import (
 )
 
 type ModerationStore interface {
+	RecordSweep(context.Context, malware.Submission) error
+	LatestSweepPreview(context.Context) (*SweepPreview, error)
 	NamespaceBlockStore
 	ModerationHistory(ctx context.Context, before, findingID int64, limit int) ([]ModerationEntry, error)
 	CountTakedowns(context.Context) (int64, error)
@@ -82,15 +84,20 @@ func (db *PostgreSQL) LastSweepImport(ctx context.Context) (*time.Time, error) {
 
 func (db *PostgreSQL) ObserveFindings(ctx context.Context, at time.Time, findings []malware.Finding, finalBatch bool) error {
 	return db.InTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		for _, f := range findings {
-			identity, err := json.Marshal([]string{f.Server, f.Version, f.Reason, f.RegistryType, f.Package, f.PackageVersion})
-			if err != nil {
-				return err
-			}
-			digest := sha256.Sum256(identity)
-			slices.Sort(f.OSV)
-			f.OSV = slices.Compact(f.OSV)
-			_, err = tx.Exec(ctx, `INSERT INTO sweep_findings(identity_hash,evidence,first_seen,last_seen)
+		return observeFindings(ctx, tx, at, findings, finalBatch)
+	})
+}
+
+func observeFindings(ctx context.Context, tx pgx.Tx, at time.Time, findings []malware.Finding, finalBatch bool) error {
+	for _, f := range findings {
+		identity, err := json.Marshal([]string{f.Server, f.Version, f.Reason, f.RegistryType, f.Package, f.PackageVersion})
+		if err != nil {
+			return err
+		}
+		digest := sha256.Sum256(identity)
+		slices.Sort(f.OSV)
+		f.OSV = slices.Compact(f.OSV)
+		_, err = tx.Exec(ctx, `INSERT INTO sweep_findings(identity_hash,evidence,first_seen,last_seen)
                 VALUES($1,$2,$3,$3) ON CONFLICT(identity_hash) DO UPDATE SET
                 first_seen=least(sweep_findings.first_seen,excluded.first_seen),
                 last_seen=greatest(sweep_findings.last_seen,excluded.last_seen),
@@ -98,17 +105,16 @@ func (db *PostgreSQL) ObserveFindings(ctx context.Context, at time.Time, finding
                 reviewed=CASE WHEN excluded.last_seen>sweep_findings.last_seen AND excluded.evidence<>sweep_findings.evidence THEN false ELSE sweep_findings.reviewed END,
                 revision=sweep_findings.revision+CASE WHEN excluded.last_seen>sweep_findings.last_seen AND excluded.evidence<>sweep_findings.evidence THEN 1 ELSE 0 END
                 WHERE excluded.last_seen>sweep_findings.last_seen OR excluded.first_seen<sweep_findings.first_seen`, hex.EncodeToString(digest[:]), f, at)
-			if err != nil {
-				return err
-			}
-		}
-		if finalBatch {
-			_, err := tx.Exec(ctx, `INSERT INTO sweep_import_progress(through_time) VALUES ($1)
-                ON CONFLICT(singleton) DO UPDATE SET through_time=greatest(sweep_import_progress.through_time,excluded.through_time)`, at)
+		if err != nil {
 			return err
 		}
-		return nil
-	})
+	}
+	if finalBatch {
+		_, err := tx.Exec(ctx, `INSERT INTO sweep_import_progress(through_time) VALUES ($1)
+                ON CONFLICT(singleton) DO UPDATE SET through_time=greatest(sweep_import_progress.through_time,excluded.through_time)`, at)
+		return err
+	}
+	return nil
 }
 
 func (db *PostgreSQL) ListFindings(ctx context.Context, after int64, limit int, all bool) ([]SweepFinding, error) {
