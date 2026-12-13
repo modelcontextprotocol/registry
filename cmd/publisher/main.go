@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"os"
+	"os/signal"
 
 	"github.com/modelcontextprotocol/registry/cmd/publisher/commands"
 )
@@ -44,7 +46,9 @@ func main() {
 	case "logout":
 		err = commands.LogoutCommand()
 	case "publish":
-		err = commands.PublishCommand(os.Args[2:])
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		err = commands.PublishCommandContext(ctx, os.Args[2:])
+		stop()
 	case "status":
 		err = commands.StatusCommand(os.Args[2:])
 	case "validate":
@@ -133,9 +137,11 @@ func printCommandHelp(command string) bool {
 		_, _ = fmt.Fprintln(os.Stdout, "Publish server.json to the registry")
 		_, _ = fmt.Fprintln(os.Stdout)
 		_, _ = fmt.Fprintln(os.Stdout, "Usage:")
-		_, _ = fmt.Fprintln(os.Stdout, "  mcp-publisher publish [server.json]")
+		_, _ = fmt.Fprintln(os.Stdout, "  mcp-publisher publish [--skip-existing] [--retry-timeout duration] [server.json]")
 		_, _ = fmt.Fprintln(os.Stdout)
 		_, _ = fmt.Fprintln(os.Stdout, "Arguments:")
+		_, _ = fmt.Fprintln(os.Stdout, "  --skip-existing   Accept an identical active version")
+		_, _ = fmt.Fprintln(os.Stdout, "  --retry-timeout   Package availability retry window (default 4m, 0 disables)")
 		_, _ = fmt.Fprintln(os.Stdout, "  server.json   Path to the server.json file (default: ./server.json)")
 		_, _ = fmt.Fprintln(os.Stdout)
 		_, _ = fmt.Fprintln(os.Stdout, "You must be logged in before publishing. Run 'mcp-publisher login' first.")

@@ -156,3 +156,22 @@ from the caller. A lost response can mean a write already committed.
 A `token_expired` or `token_invalid` result requires a fresh login.
 For `permission_denied`, check the authenticated namespace and organization
 role. For `invalid_schema`, correct the reported fields before retrying.
+
+### Publisher CLI behavior
+
+The development CLI checks the saved token before every attempt. An expired
+GitHub Actions OIDC login can renew in memory on a GitHub-hosted token endpoint
+for the official production and staging registries. Otherwise log in again.
+
+After a confirmed missing package version the CLI waits approximately 10, 20,
+40, 60 and 90 seconds between attempts, with jitter. The default retry window
+is four minutes. Use `mcp-publisher publish --retry-timeout=0` to disable
+retries. An ambiguous connection failure stops the command immediately.
+
+An existing version fails by default. With `mcp-publisher publish --skip-existing`,
+an authenticated duplicate rejection triggers a public lookup of that exact
+version. The command succeeds only if the version is active and the submitted
+JSON matches the stored server, including publisher metadata. Object key order
+and whitespace may differ. If content has changed, choose a new version.
+These options require a CLI build that includes them and a registry that
+returns structured failure codes.

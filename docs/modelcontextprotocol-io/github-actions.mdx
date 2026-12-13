@@ -82,14 +82,29 @@ jobs:
           tar xzf "$archive" mcp-publisher
           rm -f "$archive" "$archive.sigstore.json"
 
-      - name: Authenticate to MCP Registry
-        run: ./mcp-publisher login github-oidc
-
       # Optional:
       # - name: Set version in server.json
       #   run: |
       #     VERSION=${GITHUB_REF#refs/tags/v}
       #     jq --arg v "$VERSION" '.version = $v' server.json > server.tmp && mv server.tmp server.json
+
+      - name: Wait for the public npm release
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          name=$(jq -er '.name' package.json)
+          version=$(jq -er '.version' package.json)
+          for delay in 0 10 20 40 60 90; do
+            sleep "$delay"
+            if [[ "$(npm view --registry=https://registry.npmjs.org --fetch-retries=0 --prefer-online -- "$name@$version" version)" == "$version" ]]; then
+              exit 0
+            fi
+          done
+          echo "Release unavailable. Check the package name and version."
+          exit 1
+
+      - name: Authenticate to MCP Registry
+        run: ./mcp-publisher login github-oidc
 
       - name: Publish server to MCP Registry
         run: ./mcp-publisher publish
@@ -162,14 +177,31 @@ jobs:
           tar xzf "$archive" mcp-publisher
           rm -f "$archive" "$archive.sigstore.json"
 
-      - name: Authenticate to MCP Registry
-        run: ./mcp-publisher login github --token ${{ secrets.MCP_GITHUB_TOKEN }}
-
       # Optional:
       # - name: Set version in server.json
       #   run: |
       #     VERSION=${GITHUB_REF#refs/tags/v}
       #     jq --arg v "$VERSION" '.version = $v' server.json > server.tmp && mv server.tmp server.json
+
+      - name: Wait for the public npm release
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          name=$(jq -er '.name' package.json)
+          version=$(jq -er '.version' package.json)
+          for delay in 0 10 20 40 60 90; do
+            sleep "$delay"
+            if [[ "$(npm view --registry=https://registry.npmjs.org --fetch-retries=0 --prefer-online -- "$name@$version" version)" == "$version" ]]; then
+              exit 0
+            fi
+          done
+          echo "Release unavailable. Check the package name and version."
+          exit 1
+
+      - name: Authenticate to MCP Registry
+        env:
+          MCP_GITHUB_TOKEN: ${{ secrets.MCP_GITHUB_TOKEN }}
+        run: ./mcp-publisher login github --token "$MCP_GITHUB_TOKEN"
 
       - name: Publish server to MCP Registry
         run: ./mcp-publisher publish
@@ -241,16 +273,31 @@ jobs:
       # !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
       # TODO: Replace `example.com` with your domain name
       # !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-      - name: Authenticate to MCP Registry
-        env:
-          MCP_PRIVATE_KEY: ${{ secrets.MCP_PRIVATE_KEY }}
-        run: ./mcp-publisher login dns --domain example.com
-
       # Optional:
       # - name: Set version in server.json
       #   run: |
       #     VERSION=${GITHUB_REF#refs/tags/v}
       #     jq --arg v "$VERSION" '.version = $v' server.json > server.tmp && mv server.tmp server.json
+
+      - name: Wait for the public npm release
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          name=$(jq -er '.name' package.json)
+          version=$(jq -er '.version' package.json)
+          for delay in 0 10 20 40 60 90; do
+            sleep "$delay"
+            if [[ "$(npm view --registry=https://registry.npmjs.org --fetch-retries=0 --prefer-online -- "$name@$version" version)" == "$version" ]]; then
+              exit 0
+            fi
+          done
+          echo "Release unavailable. Check the package name and version."
+          exit 1
+
+      - name: Authenticate to MCP Registry
+        env:
+          MCP_PRIVATE_KEY: ${{ secrets.MCP_PRIVATE_KEY }}
+        run: ./mcp-publisher login dns --domain example.com
 
       - name: Publish server to MCP Registry
         run: ./mcp-publisher publish
