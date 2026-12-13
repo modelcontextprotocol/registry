@@ -268,6 +268,7 @@ def main():
     queue.add_argument("--no-sync", action="store_true", help="Only read the shared queue")
     queue.add_argument("--all", action="store_true", help="Include reviewed findings")
     commands.add_parser("summary", help="Summarize the latest hosted sweep and current review decisions")
+    commands.add_parser("automation-preview", help="Read the last automatic sweep plan without syncing or applying it")
     dismiss = commands.add_parser("dismiss-stale", help="Preview or apply stale finding dismissals")
     mode = dismiss.add_mutually_exclusive_group(required=True)
     mode.add_argument("--preview", type=Path, metavar="FILE", help="Print and save the exact eligible findings")
@@ -299,6 +300,8 @@ def main():
         if not args.no_sync:
             sync(url, token, args.days)
         pages(url, token, args.command, args.all)
+    elif args.command == "automation-preview":
+        print(json.dumps(api(url, token, "sweep-preview"), indent=2))
     elif args.command == "summary":
         print(json.dumps(sweep_summary(url, token), indent=2))
     elif args.command == "dismiss-stale":

@@ -60,6 +60,7 @@ func TestLiveNamespaceBlocks(t *testing.T) {
 		request(a, "DELETE", target, jwt, "", 403)
 		request(a, "GET", blocks, jwt, "", 403)
 		request(a, "GET", "/v0/admin/moderation-history", jwt, "", 403)
+		request(a, "GET", "/v0.1/admin/sweep-preview", jwt, "", 403)
 		request(a, "GET", "/v0.1/admin/sweep-findings", jwt, "", 403)
 		request(a, "POST", "/v0.1/admin/sweep-findings", jwt, `{"observedAt":"2026-01-01T10:00:00Z","findings":[]}`, 403)
 		request(a, "POST", "/v0/admin/sweep-findings/1/review", jwt, `{"revision":1,"reason":"reviewed","outcome":"dismissed"}`, 403)

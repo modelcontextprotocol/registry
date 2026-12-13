@@ -1,0 +1,89 @@
+package router_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/registry/internal/database"
+	"github.com/modelcontextprotocol/registry/internal/malware"
+	apiv0 "github.com/modelcontextprotocol/registry/pkg/api/v0"
+	"github.com/modelcontextprotocol/registry/pkg/model"
+	"github.com/stretchr/testify/require"
+)
+
+func TestSignedSweepReport(t *testing.T) {
+	key := strings.Repeat("a", 32)
+	mux, admin := parityWithSigningKey(t, false, key)
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	const preview = "/v0.1/admin/sweep-preview"
+	const findings = "/v0.1/admin/sweep-findings"
+	get := func(path string) string {
+		t.Helper()
+		r := sendJSON(t, mux, http.MethodGet, path, admin, nil)
+		require.Equal(t, 200, r.Code, r.Body.String())
+		return r.Body.String()
+	}
+	require.Equal(t, 404, sendJSON(t, mux, http.MethodGet, preview, admin, nil).Code)
+	require.Equal(t, 401, sendJSON(t, mux, http.MethodGet, preview, key, nil).Code)
+	listing := apiv0.ServerJSON{Schema: model.CurrentSchemaURL, Name: "com.example/test", Version: "1.0.0", Description: "Example listing", Packages: []model.Package{{RegistryType: "npm", Identifier: "demo", Version: "2.0.0", Transport: model.Transport{Type: model.TransportTypeStdio}}}}
+	require.Equal(t, 200, sendJSON(t, mux, http.MethodPost, "/v0/publish", admin, listing).Code)
+	f := malware.Finding{Reason: malware.ReasonMissingPackage, Server: listing.Name, Version: listing.Version, Status: "active", RegistryType: "npm", Package: "demo", PackageVersion: "2.0.0"}
+	s := malware.Submission{ObservedAt: time.Now().UTC().Add(-time.Minute), CheckedPackages: true, Report: malware.Report{
+		Registry: server.URL, Event: malware.ReportMarker, Complete: true, Versions: 1, Packages: 1, Missing: 1, ToReview: 1, Entries: []malware.Finding{f}}}
+	ctx := context.Background()
+	require.ErrorContains(t, s.Send(ctx, "wrong"), "401")
+	s.Missing = 2
+	require.ErrorContains(t, s.Send(ctx, key), "422")
+	s.Missing = 1
+	s.Truncated = true
+	require.ErrorContains(t, s.Send(ctx, key), "422")
+	s.Truncated = false
+	s.ObservedAt = s.ObservedAt.Add(-time.Hour)
+	require.ErrorContains(t, s.Send(ctx, key), "422")
+	s.ObservedAt = s.ObservedAt.Add(time.Hour)
+	require.NotContains(t, get(findings), listing.Name)
+	require.NoError(t, s.Send(ctx, key))
+	var plan database.SweepPreview
+	require.NoError(t, json.Unmarshal([]byte(get(preview)), &plan))
+	require.True(t, plan.CoverageComplete)
+	require.Len(t, plan.Decisions, 1)
+	require.True(t, plan.Decisions[0].Observed)
+	require.Equal(t, "wait", plan.Decisions[0].Recommendation)
+	require.Contains(t, get(findings), listing.Name)
+	require.NotContains(t, get(findings), "importedThrough")
+	require.NoError(t, s.Send(ctx, key))
+	require.NotContains(t, get(preview), "previousAt")
+	require.Equal(t, 204, sendJSON(t, mux, http.MethodPost, findings+"/1/review", admin, map[string]any{"revision": 1, "outcome": "dismissed", "reason": "verified"}).Code)
+	s.ObservedAt = s.ObservedAt.Add(time.Second)
+	require.NoError(t, s.Send(ctx, key))
+	require.NotContains(t, get(preview), listing.Name)
+	require.NotContains(t, get(findings), listing.Name)
+	require.Contains(t, get("/v0.1/servers/com.example%2Ftest/versions/1.0.0"), "demo")
+	s.ObservedAt = s.ObservedAt.Add(time.Second)
+	s.Entries[0].Package = "absent"
+	require.NoError(t, s.Send(ctx, key))
+	require.Contains(t, get(preview), "would-dismiss")
+	require.Contains(t, get(findings), "absent")
+	s.ObservedAt = s.ObservedAt.Add(time.Second)
+	s.Entries = nil
+	s.Missing = 0
+	s.ToReview = 0
+	s.Complete = false
+	require.NoError(t, s.Send(ctx, key))
+	require.Contains(t, get(preview), "incomplete coverage")
+	require.Contains(t, get(findings), "absent")
+}
+
+func TestSweepSubmissionDisabledByDefault(t *testing.T) {
+	mux, _ := newParityHarness(t, false)
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	s := malware.Submission{Report: malware.Report{Registry: server.URL}}
+	require.ErrorContains(t, s.Send(context.Background(), "unused"), "404")
+}

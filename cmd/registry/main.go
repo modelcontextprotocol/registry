@@ -192,11 +192,11 @@ const (
 
 // runMalwareSweep checks every package the registry lists against OSV's
 // malware records and returns the process's exit status. It needs no database
-// and no credentials: it reads the registry's public listing.
+// or admin credentials. Optional report delivery uses a dedicated signing key.
 //
 // What it prints is what the hosted instance alerts on; see "Malware Checks"
 // in docs/administration/admin-operations.md. Matches are a finding, not a
-// failure, so the status is non-zero only when the sweep could not finish. A
+// failure. Scan and delivery failures produce a non-zero status. A
 // sweep that could not finish has still printed the matches it had confirmed.
 func runMalwareSweep() int {
 	cfg := config.NewConfig()
@@ -207,6 +207,7 @@ func runMalwareSweep() int {
 
 	result, err := malware.Sweep(ctx, malware.SweepConfig{
 		RegistryURL:        cfg.MalwareSweepRegistryURL,
+		SigningKey:         cfg.SweepSigningKey,
 		OSV:                malware.NewClient(cfg.OSVAPIURL, malwareSweepOSVTimeout, malwareSweepOSVRetries),
 		CheckPackagesExist: cfg.MalwareSweepMissingPackages,
 		ExistenceTimeout:   malwareSweepExistenceTimeout,

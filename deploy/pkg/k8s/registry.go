@@ -124,6 +124,11 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 		return nil, err
 	}
 
+	if conf.GetBool("moderationPreview") {
+		secrets["SWEEP_SIGNING_KEY"] = conf.RequireSecret("sweepSigningKey")
+		adminEnv = append(adminEnv, sweepSigningEnv())
+	}
+
 	// Create Secret with sensitive configuration
 	secret, err := corev1.NewSecret(ctx, "mcp-registry-secrets", &corev1.SecretArgs{
 		Metadata: &metav1.ObjectMetaArgs{
