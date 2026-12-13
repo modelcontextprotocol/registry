@@ -1168,7 +1168,8 @@ Keep `malwareSweep` enabled and set `mcp-registry:moderationPreview` to `"true"`
 Pulumi generates a separate random signing key for each enabled stack and
 retains it across updates. An explicit `mcp-registry:sweepSigningKey` secret
 takes precedence. Use at least 32 random bytes for an override.
-The registry and sweep read the key via `MCP_REGISTRY_SWEEP_SIGNING_KEY`.
+The registry and sweep read the dedicated `registry-sweep-signing` Secret
+via `MCP_REGISTRY_SWEEP_SIGNING_KEY`.
 The sweep still has no admin token or database access. The key authenticates
 the report body using HMAC-SHA256. It never travels in the request.
 

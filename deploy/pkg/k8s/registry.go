@@ -124,15 +124,6 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 		return nil, err
 	}
 
-	if conf.GetBool("moderationPreview") {
-		key, err := sweepSigningKey(ctx, conf)
-		if err != nil {
-			return nil, fmt.Errorf("configure sweep signing key: %w", err)
-		}
-		secrets["SWEEP_SIGNING_KEY"] = key
-		adminEnv = append(adminEnv, sweepSigningEnv())
-	}
-
 	// Create Secret with sensitive configuration
 	secret, err := corev1.NewSecret(ctx, "mcp-registry-secrets", &corev1.SecretArgs{
 		Metadata: &metav1.ObjectMetaArgs{
@@ -152,6 +143,14 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 
 	coordinatedCapacity := conf.GetBool("coordinatedCapacity")
 	deploymentOptions := []pulumi.ResourceOption{pulumi.Provider(cluster.Provider)}
+	if conf.GetBool("moderationPreview") {
+		signingSecret, err := deploySweepSigningSecret(ctx, cluster, conf)
+		if err != nil {
+			return nil, fmt.Errorf("configure sweep signing key: %w", err)
+		}
+		deploymentOptions = append(deploymentOptions, pulumi.DependsOn([]pulumi.Resource{signingSecret}))
+		adminEnv = append(adminEnv, sweepSigningEnv())
+	}
 	maxSurge, maxUnavailable := 1, 0
 	replicaCount, appAutoscaling := registryCapacitySettings(ctx)
 	var minReadySeconds, terminationGraceSeconds pulumi.IntPtrInput
