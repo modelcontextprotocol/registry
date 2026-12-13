@@ -125,7 +125,11 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 	}
 
 	if conf.GetBool("moderationPreview") {
-		secrets["SWEEP_SIGNING_KEY"] = conf.RequireSecret("sweepSigningKey")
+		key, err := sweepSigningKey(ctx, conf)
+		if err != nil {
+			return nil, fmt.Errorf("configure sweep signing key: %w", err)
+		}
+		secrets["SWEEP_SIGNING_KEY"] = key
 		adminEnv = append(adminEnv, sweepSigningEnv())
 	}
 
