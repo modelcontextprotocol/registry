@@ -104,7 +104,9 @@ def hosted_status(url, allowed):
     addresses = [ipaddress.ip_address(a[4][0]) for a in addrs]
     if not addresses or any(not a.is_global or a.is_multicast or a.is_reserved for a in addresses):
         return None
-    context = ssl.create_default_context()
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_default_certs()
     conn = http.client.HTTPSConnection(u.hostname, timeout=8, context=context)
     try:
         with socket.create_connection((str(addresses[0]), 443), timeout=8) as sock:
