@@ -21,6 +21,12 @@
   "graphTooltip": 1,
   "links": [
     {
+      "keepTime": true,
+      "title": "Publishing",
+      "type": "link",
+      "url": "/d/registry-publish-diagnostics"
+    },
+    {
       "asDropdown": false,
       "icon": "dashboard",
       "includeVars": false,
