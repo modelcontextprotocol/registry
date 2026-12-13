@@ -1,6 +1,6 @@
 {
-  "title": "Registry Publishing",
-  "uid": "registry-publishing",
+  "title": "Registry Publish Diagnostics",
+  "uid": "registry-publish-diagnostics",
   "description": "Publish results across v0 and v0.1. Rates by server version cover the selected time window only.",
   "time": {
     "from": "now-24h",
