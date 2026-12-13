@@ -81,7 +81,7 @@ func (o *GitHubOIDCProvider) exchangeOIDCTokenForRegistry(ctx context.Context, o
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 
-	client := &http.Client{}
+	client := &http.Client{CheckRedirect: rejectOIDCRedirect}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("failed to send request: %w", err)
@@ -133,7 +133,7 @@ func (o *GitHubOIDCProvider) getOIDCTokenFromGitHub(ctx context.Context, audienc
 	req.Header.Set("Accept", "application/json")
 
 	// Make the request
-	client := &http.Client{}
+	client := &http.Client{CheckRedirect: rejectOIDCRedirect}
 	resp, err := client.Do(req) //nolint:gosec // G704: URL is from GitHub Actions env var
 	if err != nil {
 		return "", fmt.Errorf("failed to send request: %w", err)
@@ -181,3 +181,6 @@ func audienceFromRegistryURL(registryURL string) (string, error) {
 	}
 	return u.Scheme + "://" + strings.ToLower(u.Host), nil
 }
+
+// Both the runner request and token exchange carry credentials.
+func rejectOIDCRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
