@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/modelcontextprotocol/registry/internal/validators"
@@ -17,12 +19,27 @@ import (
 )
 
 func PublishCommand(args []string) error {
-	// Check for server.json file
-	serverFile := "server.json"
-	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		serverFile = args[0]
-	}
+	return PublishCommandContext(context.Background(), args)
+}
 
+func PublishCommandContext(ctx context.Context, args []string) error {
+	flags := flag.NewFlagSet("publish", flag.ContinueOnError)
+	skip := flags.Bool("skip-existing", false, "accept an identical active version")
+	timeout := flags.Duration("retry-timeout", 4*time.Minute, "maximum time for package propagation retries (0 disables retries)")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() > 1 || *timeout < 0 {
+		return fmt.Errorf("usage: mcp-publisher publish [--skip-existing] [--retry-timeout duration] [server.json]")
+	}
+	serverFile := "server.json"
+	if flags.NArg() == 1 {
+		serverFile = flags.Arg(0)
+	}
+	return publishFile(ctx, serverFile, *skip, *timeout)
+}
+
+func publishFile(ctx context.Context, serverFile string, skip bool, timeout time.Duration) error {
 	// Read server.json
 	serverData, err := os.ReadFile(serverFile)
 	if err != nil {
@@ -65,42 +82,52 @@ func PublishCommand(args []string) error {
 		registryURL = DefaultRegistryURL
 	}
 
-	token, err := publishToken(context.Background(), tokenInfo, registryURL)
-	if err != nil {
-		return err
-	}
-
-	// Publish to registry
-	_, _ = fmt.Fprintf(os.Stdout, "Publishing %s@%s to %s...\n", serverJSON.Name, serverJSON.Version, registryURL)
-	response, statusCode, err := publishToRegistry(registryURL, serverData, token)
-	if err != nil {
-		return describeRejection(registryURL, serverData, &serverJSON, statusCode, err)
-	}
-
-	_, _ = fmt.Fprintln(os.Stdout, "✓ Successfully published")
-	_, _ = fmt.Fprintf(os.Stdout, "✓ Server %s version %s\n", response.Server.Name, response.Server.Version)
-
-	return nil
+	return publish(ctx, registryURL, tokenInfo, serverData, serverJSON, skip, timeout)
 }
 
-func publishToRegistry(registryURL string, serverData []byte, token string) (*apiv0.ServerResponse, int, error) {
-	if err := validateJSONUnicode("server.json", serverData); err != nil {
-		return nil, 0, err
-	}
-
-	// Parse the server JSON data
-	var serverJSON apiv0.ServerJSON
-	err := json.Unmarshal(serverData, &serverJSON)
+func publish(ctx context.Context, registryURL string, tokenInfo map[string]string, serverData []byte, serverJSON apiv0.ServerJSON, skip bool, timeout time.Duration) error {
+	payload, err := json.Marshal(serverJSON)
 	if err != nil {
-		return nil, 0, fmt.Errorf("error parsing server.json file: %w", err)
+		return fmt.Errorf("encoding submission: %w", err)
 	}
+	_, _ = fmt.Fprintf(os.Stdout, "Publishing %s@%s to %s...\n", singleLine(serverJSON.Name), singleLine(serverJSON.Version), singleLine(registryURL))
+	deadline := time.Now().Add(timeout)
+	for attempt := 0; ; attempt++ {
+		token, err := publishToken(ctx, tokenInfo, registryURL)
+		if err != nil {
+			return err
+		}
+		if attempt > 0 && !time.Now().Before(deadline) {
+			return fmt.Errorf("package availability retry window expired")
+		}
+		response, statusCode, err := publishToRegistry(ctx, registryURL, payload, token)
+		if err == nil {
+			_, _ = fmt.Fprintln(os.Stdout, "✓ Successfully published")
+			_, _ = fmt.Fprintf(os.Stdout, "✓ Server %s version %s\n", singleLine(response.Server.Name), singleLine(response.Server.Version))
 
-	// Convert to JSON
-	jsonData, err := json.Marshal(serverJSON)
-	if err != nil {
-		return nil, 0, fmt.Errorf("error serializing request: %w", err)
+			return nil
+		}
+		var problem *publishError
+		if statusCode != http.StatusBadRequest || !errors.As(err, &problem) {
+			return describeRejection(ctx, registryURL, serverData, &serverJSON, statusCode, err)
+		}
+		if skip && problem.Code == apiv0.VersionAlreadyExists {
+			return checkExisting(ctx, registryURL, serverJSON, serverData)
+		}
+		delay := retryDelay(problem.PublishFailure, attempt)
+		if delay <= 0 || time.Until(deadline) <= delay {
+			return fmt.Errorf("publish failed: %w", err)
+		}
+		_, _ = fmt.Fprintf(os.Stdout, "Package version unavailable. Retrying in %s (retry %d of %d).\n", delay, attempt+1, len(retrySchedule))
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
 	}
+}
 
+func publishToRegistry(ctx context.Context, registryURL string, jsonData []byte, token string) (*apiv0.ServerResponse, int, error) {
 	// Ensure URL ends with the publish endpoint
 	if !strings.HasSuffix(registryURL, "/") {
 		registryURL += "/"
@@ -108,14 +135,14 @@ func publishToRegistry(registryURL string, serverData []byte, token string) (*ap
 	publishURL := registryURL + "v0/publish"
 
 	// Create and send request
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, publishURL, bytes.NewBuffer(jsonData))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, publishURL, bytes.NewBuffer(jsonData))
 	if err != nil {
 		return nil, 0, fmt.Errorf("error creating request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
 
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := publishClient()
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, 0, fmt.Errorf("error sending request: %w", err)
@@ -123,7 +150,7 @@ func publishToRegistry(registryURL string, serverData []byte, token string) (*ap
 	defer resp.Body.Close()
 
 	// Read response
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		return nil, resp.StatusCode, fmt.Errorf("error reading response: %w", err)
 	}
@@ -149,6 +176,7 @@ func publishToRegistry(registryURL string, serverData []byte, token string) (*ap
 }
 
 type publishError struct {
+	apiv0.PublishFailure
 	status int
 	Detail string                       `json:"detail"`
 	Issues []validators.ValidationIssue `json:"issues"`
@@ -180,7 +208,7 @@ func (p *publishError) Error() string {
 	return b.String()
 }
 
-func describeRejection(registry string, data []byte, server *apiv0.ServerJSON, status int, err error) error {
+func describeRejection(ctx context.Context, registry string, data []byte, server *apiv0.ServerJSON, status int, err error) error {
 	switch status {
 	case http.StatusUnauthorized:
 		return fmt.Errorf("publish failed: registry rejected the token. Run 'mcp-publisher login' again immediately before publishing")
@@ -192,7 +220,7 @@ func describeRejection(registry string, data []byte, server *apiv0.ServerJSON, s
 			return fmt.Errorf("validation failed: %w", err)
 		}
 		// Old registries only sent a summary. Fetch details for those responses.
-		result, validateErr := validateViaAPI(registry, data)
+		result, validateErr := validateViaAPI(ctx, registry, data)
 		if validateErr == nil && !result.Valid {
 			msg := printValidationIssues(result, server)
 			if msg != "" {
