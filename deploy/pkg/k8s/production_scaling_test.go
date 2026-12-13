@@ -89,6 +89,11 @@ func (m *productionScalingMonitor) NewResource(a pulumi.MockResourceArgs) (strin
 			}
 		}
 		container := pod["containers"].ArrayValue()[0].ObjectValue()
+		preStop := container["lifecycle"].ObjectValue()["preStop"].ObjectValue()
+		sleep := preStop["sleep"].ObjectValue()["seconds"].NumberValue()
+		if len(preStop) != 1 || sleep != 18 || sleep+10 >= pod["terminationGracePeriodSeconds"].NumberValue() {
+			m.t.Error("registry must drain stale routes before SIGTERM and retain time for HTTP shutdown")
+		}
 		expectedImage, expectedPool := "ghcr.io/modelcontextprotocol/registry:1.8.7", "30"
 		if m.syncCapacity != "" {
 			expectedImage, expectedPool = "ghcr.io/modelcontextprotocol/registry:1.8.9", "20"
