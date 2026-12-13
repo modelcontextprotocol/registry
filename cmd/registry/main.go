@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/modelcontextprotocol/registry/internal/aicatalog"
 	"github.com/modelcontextprotocol/registry/internal/api"
 	v0 "github.com/modelcontextprotocol/registry/internal/api/handlers/v0"
 	"github.com/modelcontextprotocol/registry/internal/config"
@@ -148,8 +149,16 @@ func main() {
 		BuildTime: BuildTime,
 	}
 
+	var catalog *aicatalog.Catalog
+	if cfg.EnableAICatalog {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		catalog = &aicatalog.Catalog{}
+		go catalog.Run(ctx, db.VisitLatestRemoteServers)
+	}
+
 	// Initialize HTTP server
-	server := api.NewServer(cfg, registryService, metrics, versionInfo, db)
+	server := api.NewServer(cfg, registryService, metrics, versionInfo, db, catalog)
 
 	// Start server in a goroutine so it doesn't block signal handling
 	go func() {

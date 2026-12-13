@@ -508,6 +508,7 @@ Configuration keys are namespaced. Set them with `pulumi config set <key> [--sec
 | `mcp-registry:malwareSweep` | `"true"` creates the [malware sweep](#malware-sweep), daily in production and on demand in staging | No |
 | `mcp-registry:moderationPreview` | Enable [signed sweep delivery](#automatic-moderation-preview) using a dedicated signing key per stack | No (default off) |
 | `mcp-registry:malwareCheckMode` | What a publish does with a package OSV lists as malware: `report`, `enforce` or `off`; see [The publish-time check](#the-publish-time-check) | No (default: report) |
+| `mcp-registry:enableAICatalog` | `"true"` enables the [remote server catalog](../README.md#experimental-ai-catalog) on registry pods. Remove the setting to disable the endpoint and refresh job. | No |
 | `mcp-registry:imageTag` | Docker image tag for production environment | Yes (prod only) |
 | `gcp:project` | GCP Project ID | Yes when `provider=gcp` |
 | `gcp:region` | GCP Region | No (default: us-central1) |

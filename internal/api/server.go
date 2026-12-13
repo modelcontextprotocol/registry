@@ -13,6 +13,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/rs/cors"
 
+	"github.com/modelcontextprotocol/registry/internal/aicatalog"
 	v0 "github.com/modelcontextprotocol/registry/internal/api/handlers/v0"
 	"github.com/modelcontextprotocol/registry/internal/api/router"
 	"github.com/modelcontextprotocol/registry/internal/config"
@@ -105,11 +106,19 @@ type Server struct {
 }
 
 // NewServer creates a new HTTP server
-func NewServer(cfg *config.Config, registryService service.RegistryService, metrics *telemetry.Metrics, versionInfo *v0.VersionBody, blocks database.ModerationStore) *Server {
+func NewServer(
+	cfg *config.Config, registryService service.RegistryService, metrics *telemetry.Metrics,
+	versionInfo *v0.VersionBody, blocks database.ModerationStore, catalog *aicatalog.Catalog,
+) *Server {
 	// Create HTTP mux and Huma API
 	mux := http.NewServeMux()
 
 	api := router.NewHumaAPI(cfg, registryService, mux, metrics, versionInfo, blocks)
+	exposedHeaders := []string{"Content-Type", "Content-Length"}
+	if catalog != nil {
+		mux.Handle("GET /.well-known/ai-catalog.json", catalog)
+		exposedHeaders = append(exposedHeaders, "ETag")
+	}
 
 	// Configure CORS with permissive settings for public API
 	corsHandler := cors.New(cors.Options{
@@ -123,7 +132,7 @@ func NewServer(cfg *config.Config, registryService service.RegistryService, metr
 			http.MethodOptions,
 		},
 		AllowedHeaders:   []string{"*"},
-		ExposedHeaders:   []string{"Content-Type", "Content-Length"},
+		ExposedHeaders:   exposedHeaders,
 		AllowCredentials: false, // Must be false when AllowedOrigins is "*"
 		MaxAge:           86400, // 24 hours
 	})

@@ -111,6 +111,9 @@ func (m *productionScalingMonitor) NewResource(a pulumi.MockResourceArgs) (strin
 		if env["MCP_REGISTRY_DATABASE_MAX_CONNECTIONS"] != expectedPool || env["MCP_REGISTRY_DATABASE_MIN_CONNECTIONS"] != "5" || env["MCP_REGISTRY_PREPARED_LISTING_JSON"] != "true" {
 			m.t.Error("missing bounded pools or changed prepared reads")
 		}
+		if env["MCP_REGISTRY_ENABLE_AI_CATALOG"] != "true" {
+			m.t.Error("missing opt-in AI Catalog on the registry container")
+		}
 		if container["resources"].ObjectValue()["requests"].ObjectValue()["cpu"].StringValue() != "1200m" {
 			m.t.Error("incorrect scheduling reservation")
 		}
@@ -170,6 +173,7 @@ func TestProductionScalingRendersPreparationAndActivation(t *testing.T) {
 				return err
 			}, pulumi.WithMocks("scaling-test", "prod", m), func(info *pulumi.RunInfo) {
 				info.Config = productionScalingConfig(phase)
+				info.Config["mcp-registry:enableAICatalog"] = "true"
 				if profile.packed {
 					info.Config["mcp-registry:productionPackedPlacement"] = "true"
 					info.Config["mcp-registry:gatewayProductionPhase"] = "standalone"

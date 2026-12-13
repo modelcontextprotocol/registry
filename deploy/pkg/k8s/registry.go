@@ -220,6 +220,12 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 			Value: pulumi.String(strconv.FormatBool(conf.GetBool("preparedListingJSON"))),
 		})
 	}
+	if conf.GetBool("enableAICatalog") {
+		poolEnv = append(poolEnv, &corev1.EnvVarArgs{
+			Name:  pulumi.String("MCP_REGISTRY_ENABLE_AI_CATALOG"),
+			Value: pulumi.String("true"),
+		})
+	}
 	// Omission leaves the registry's default, which reports and does not refuse.
 	checkMode, modeErr := malwareCheckMode(ctx)
 	if modeErr != nil {

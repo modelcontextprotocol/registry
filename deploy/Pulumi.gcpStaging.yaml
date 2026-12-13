@@ -8,6 +8,7 @@ config:
   mcp-registry:publicReadCompression: "true"
   mcp-registry:publicReadLogSampling: "true"
   mcp-registry:environment: staging
+  mcp-registry:enableAICatalog: "true"
   mcp-registry:victoriaMetricsCapacity: "true"
   mcp-registry:provider: gcp
   mcp-registry:nodeMachineType: e2-standard-2
