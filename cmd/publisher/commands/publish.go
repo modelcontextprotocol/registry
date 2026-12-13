@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"strings"
+	"unicode"
 
+	"github.com/modelcontextprotocol/registry/internal/validators"
 	apiv0 "github.com/modelcontextprotocol/registry/pkg/api/v0"
 )
 
@@ -71,35 +74,7 @@ func PublishCommand(args []string) error {
 	_, _ = fmt.Fprintf(os.Stdout, "Publishing %s@%s to %s...\n", serverJSON.Name, serverJSON.Version, registryURL)
 	response, statusCode, err := publishToRegistry(registryURL, serverData, token)
 	if err != nil {
-		if statusCode == http.StatusUnauthorized {
-			return fmt.Errorf("publish failed: registry rejected the token. Run 'mcp-publisher login' again immediately before publishing")
-		}
-		// If publish failed with 422, call validate endpoint to show detailed errors
-		if statusCode == http.StatusUnprocessableEntity {
-			_, _ = fmt.Fprintln(os.Stdout, "Validation failed. Checking detailed validation errors...")
-			_, _ = fmt.Fprintln(os.Stdout)
-
-			// Call validate endpoint (same as validate command does)
-			result, validateErr := validateViaAPI(registryURL, serverData)
-			if validateErr != nil {
-				// If validate also fails, return original publish error
-				return fmt.Errorf("publish failed: %w", err)
-			}
-
-			// Print validation results using shared formatting logic
-			formattedErrorMsg := printValidationIssues(result, &serverJSON)
-
-			if !result.Valid {
-				// Return error with formatted message if available
-				if formattedErrorMsg != "" {
-					return fmt.Errorf("%s", formattedErrorMsg)
-				}
-				return fmt.Errorf("validation failed")
-			}
-		}
-
-		// For non-422 errors, return the original error
-		return fmt.Errorf("publish failed: %w", err)
+		return describeRejection(registryURL, serverData, &serverJSON, statusCode, err)
 	}
 
 	_, _ = fmt.Fprintln(os.Stdout, "✓ Successfully published")
@@ -154,7 +129,15 @@ func publishToRegistry(registryURL string, serverData []byte, token string) (*ap
 	}
 
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
-		return nil, resp.StatusCode, fmt.Errorf("server returned status %d: %s", resp.StatusCode, body)
+		var rejection publishError
+		if err := json.Unmarshal(body, &rejection); err != nil {
+			return nil, resp.StatusCode, fmt.Errorf("server returned status %d: %s", resp.StatusCode, singleLine(string(body)))
+		}
+		rejection.status = resp.StatusCode
+		if rejection.Detail == "" && len(rejection.Issues) == 0 && len(rejection.Errors) == 0 {
+			rejection.Detail = string(body)
+		}
+		return nil, resp.StatusCode, &rejection
 	}
 
 	var serverResponse apiv0.ServerResponse
@@ -163,4 +146,60 @@ func publishToRegistry(registryURL string, serverData []byte, token string) (*ap
 	}
 
 	return &serverResponse, resp.StatusCode, nil
+}
+
+type publishError struct {
+	status int
+	Detail string                       `json:"detail"`
+	Issues []validators.ValidationIssue `json:"issues"`
+	Errors []struct {
+		Location string `json:"location"`
+		Message  string `json:"message"`
+	} `json:"errors"`
+}
+
+// Avoid interpreting server-provided control characters in terminals or CI.
+func singleLine(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
+}
+
+func (p *publishError) Error() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "server returned status %d: %s", p.status, singleLine(p.Detail))
+	for _, issue := range p.Issues {
+		fmt.Fprintf(&b, "\n  %s: %s", singleLine(issue.Path), singleLine(issue.Message))
+	}
+	for _, item := range p.Errors {
+		fmt.Fprintf(&b, "\n  %s %s", singleLine(item.Location), singleLine(item.Message))
+	}
+	return b.String()
+}
+
+func describeRejection(registry string, data []byte, server *apiv0.ServerJSON, status int, err error) error {
+	switch status {
+	case http.StatusUnauthorized:
+		return fmt.Errorf("publish failed: registry rejected the token. Run 'mcp-publisher login' again immediately before publishing")
+	case http.StatusForbidden:
+		return fmt.Errorf("publish failed: check your publication permissions for %s. %w", singleLine(server.Name), err)
+	case http.StatusUnprocessableEntity:
+		var problem *publishError
+		if errors.As(err, &problem) && (len(problem.Issues) > 0 || len(problem.Errors) > 0) {
+			return fmt.Errorf("validation failed: %w", err)
+		}
+		// Old registries only sent a summary. Fetch details for those responses.
+		result, validateErr := validateViaAPI(registry, data)
+		if validateErr == nil && !result.Valid {
+			msg := printValidationIssues(result, server)
+			if msg != "" {
+				return errors.New(msg)
+			}
+			return errors.New("validation failed")
+		}
+	}
+	return fmt.Errorf("publish failed: %w", err)
 }

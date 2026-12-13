@@ -457,3 +457,28 @@ func TestPublishCommand_DeprecatedSchema(t *testing.T) {
 		})
 	}
 }
+
+func TestPublishCommandInlineErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		status     int
+		body, want string
+	}{
+		{"submission", 422, `{"detail":"invalid","issues":[{"path":"packages[0].version","message":"pin a version"}]}`, "packages[0].version: pin a version"},
+		{"framework", 422, `{"detail":"invalid","errors":[{"location":"body.name","message":"required","value":"private"}]}`, "body.name required"},
+		{"permissions", 403, `{"detail":"Check organization role\n\u001b[0m"}`, "Check organization role"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := SetupMockRegistryServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}, func(http.ResponseWriter, *http.Request) { t.Error("unexpected second validation request") })
+			SetupTestToken(t, server.URL, "test")
+			CreateTestServerJSON(t, apiv0.ServerJSON{Name: "com.example/test", Version: "1.0.0"})
+			err := commands.PublishCommand(nil)
+			require.ErrorContains(t, err, tc.want)
+			require.NotContains(t, err.Error(), "private")
+			require.NotContains(t, err.Error(), "\x1b")
+		})
+	}
+}
