@@ -16,10 +16,13 @@ func TestPoolLimitsRejectInvalidConfigurationBeforeConnecting(t *testing.T) {
 }
 
 func TestExplicitPoolBudgetIsEnforced(t *testing.T) {
-	original := NewTestDB(t).(*PostgreSQL)
+	uri := NewTestDB(t).(*PostgreSQL).pool.Config().ConnString()
+	original, err := NewPostgreSQL(t.Context(), uri)
+	require.NoError(t, err)
+	defer original.Close()
 	require.EqualValues(t, 60, original.pool.Config().MaxConns)
 	require.EqualValues(t, 10, original.pool.Config().MinConns)
-	db, err := NewPostgreSQLWithPoolLimits(context.Background(), original.pool.Config().ConnString(), PoolLimits{MaxConns: 30, MinConns: 5})
+	db, err := NewPostgreSQLWithPoolLimits(context.Background(), uri, PoolLimits{MaxConns: 30, MinConns: 5})
 	require.NoError(t, err)
 	defer db.Close()
 	require.EqualValues(t, 30, db.pool.Config().MaxConns)
