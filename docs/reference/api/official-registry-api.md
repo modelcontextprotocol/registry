@@ -159,14 +159,29 @@ role. For `invalid_schema`, correct the reported fields before retrying.
 
 ### Publisher CLI behavior
 
+The development CLI can check npm availability before login. This optional
+command requires a build that includes `wait-for-npm` (newer than v1.8.28).
+
+```bash
+mcp-publisher wait-for-npm --timeout=10m server.json
+mcp-publisher login github-oidc
+mcp-publisher publish server.json
+```
+
+The check reads exact npm versions from the file and only queries public npm
+metadata. It waits on HTTP 404 for up to ten minutes total by default and
+skips other package types. The registry still verifies ownership at publish time.
+
 The development CLI checks the saved token before every attempt. An expired
 GitHub Actions OIDC login can renew in memory on a GitHub-hosted token endpoint
 for the official production and staging registries. Otherwise log in again.
 
 After a confirmed missing package version the CLI waits approximately 10, 20,
 40, 60 and 90 seconds between attempts, with jitter. The default retry window
-is four minutes. Use `mcp-publisher publish --retry-timeout=0` to disable
-retries. An ambiguous connection failure stops the command immediately.
+is four minutes. In the development CLI, `publish --retry-timeout=10m` allows
+further retries at the final interval while the deadline permits. This does
+not extend token validity. Use `publish --retry-timeout=0` for one attempt.
+An ambiguous connection failure stops the command immediately.
 
 An existing version fails by default. With `mcp-publisher publish --skip-existing`,
 an authenticated duplicate rejection triggers a public lookup of that exact

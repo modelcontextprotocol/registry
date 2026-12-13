@@ -16,6 +16,11 @@ bundle before extracting it. When upgrading, update `MCP_PUBLISHER_VERSION` to
 the intended release tag deliberately; do not switch back to the mutable
 `releases/latest` URL.
 
+The wait step checks each public npm name and version in `server.json`. Set
+those fields to the releases you intend to publish. The server version and
+the npm package versions can differ. The ten-minute limit covers all packages.
+Login happens afterward so waiting does not consume the registry token's lifetime.
+
 <CodeGroup>
 
 ```yaml OIDC authentication (recommended)
@@ -32,7 +37,7 @@ jobs:
       id-token: write # Required for OIDC authentication
       contents: read
     env:
-      MCP_PUBLISHER_VERSION: v1.8.27
+      MCP_PUBLISHER_VERSION: v1.8.28
 
     steps:
       - name: Checkout code
@@ -88,20 +93,35 @@ jobs:
       #     VERSION=${GITHUB_REF#refs/tags/v}
       #     jq --arg v "$VERSION" '.version = $v' server.json > server.tmp && mv server.tmp server.json
 
-      - name: Wait for the public npm release
-        timeout-minutes: 5
+      - name: Wait for the npm versions in server.json
+        timeout-minutes: 10
         run: |
-          set -euo pipefail
-          name=$(jq -er '.name' package.json)
-          version=$(jq -er '.version' package.json)
-          for delay in 0 10 20 40 60 90; do
-            sleep "$delay"
-            if [[ "$(npm view --registry=https://registry.npmjs.org --fetch-retries=0 --prefer-online -- "$name@$version" version)" == "$version" ]]; then
-              exit 0
-            fi
-          done
-          echo "Release unavailable. Check the package name and version."
-          exit 1
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs'
+          import { setTimeout as sleep } from 'node:timers/promises'
+
+          const { packages = [] } = JSON.parse(readFileSync('server.json', 'utf8'))
+          const npm = 'https://registry.npmjs.org'
+          for (const { registryType, identifier, version, registryBaseUrl } of packages) {
+            if (registryType !== 'npm') continue
+            if (registryBaseUrl && registryBaseUrl !== npm) throw Error('Expected public npm')
+            if (!identifier || !version) throw Error('Missing npm package name or version')
+            const url = npm + '/' + encodeURIComponent(identifier) + '/' + encodeURIComponent(version)
+            console.log('Checking', url)
+            while (true) {
+              const res = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(10000) })
+              if (res.status === 404) {
+                await res.body.cancel()
+                await sleep(15000)
+                continue
+              }
+              if (!res.ok) throw Error('npm returned HTTP ' + res.status)
+              const meta = await res.json()
+              if (meta.name !== identifier || meta.version !== version) throw Error('Expected an exact npm release')
+              break
+            }
+          }
+          JS
 
       - name: Authenticate to MCP Registry
         run: ./mcp-publisher login github-oidc
@@ -127,7 +147,7 @@ jobs:
     permissions:
       contents: read
     env:
-      MCP_PUBLISHER_VERSION: v1.8.27
+      MCP_PUBLISHER_VERSION: v1.8.28
 
     steps:
       - name: Checkout code
@@ -183,20 +203,35 @@ jobs:
       #     VERSION=${GITHUB_REF#refs/tags/v}
       #     jq --arg v "$VERSION" '.version = $v' server.json > server.tmp && mv server.tmp server.json
 
-      - name: Wait for the public npm release
-        timeout-minutes: 5
+      - name: Wait for the npm versions in server.json
+        timeout-minutes: 10
         run: |
-          set -euo pipefail
-          name=$(jq -er '.name' package.json)
-          version=$(jq -er '.version' package.json)
-          for delay in 0 10 20 40 60 90; do
-            sleep "$delay"
-            if [[ "$(npm view --registry=https://registry.npmjs.org --fetch-retries=0 --prefer-online -- "$name@$version" version)" == "$version" ]]; then
-              exit 0
-            fi
-          done
-          echo "Release unavailable. Check the package name and version."
-          exit 1
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs'
+          import { setTimeout as sleep } from 'node:timers/promises'
+
+          const { packages = [] } = JSON.parse(readFileSync('server.json', 'utf8'))
+          const npm = 'https://registry.npmjs.org'
+          for (const { registryType, identifier, version, registryBaseUrl } of packages) {
+            if (registryType !== 'npm') continue
+            if (registryBaseUrl && registryBaseUrl !== npm) throw Error('Expected public npm')
+            if (!identifier || !version) throw Error('Missing npm package name or version')
+            const url = npm + '/' + encodeURIComponent(identifier) + '/' + encodeURIComponent(version)
+            console.log('Checking', url)
+            while (true) {
+              const res = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(10000) })
+              if (res.status === 404) {
+                await res.body.cancel()
+                await sleep(15000)
+                continue
+              }
+              if (!res.ok) throw Error('npm returned HTTP ' + res.status)
+              const meta = await res.json()
+              if (meta.name !== identifier || meta.version !== version) throw Error('Expected an exact npm release')
+              break
+            }
+          }
+          JS
 
       - name: Authenticate to MCP Registry
         env:
@@ -220,7 +255,7 @@ jobs:
     permissions:
       contents: read
     env:
-      MCP_PUBLISHER_VERSION: v1.8.27
+      MCP_PUBLISHER_VERSION: v1.8.28
 
     steps:
       - name: Checkout code
@@ -279,20 +314,35 @@ jobs:
       #     VERSION=${GITHUB_REF#refs/tags/v}
       #     jq --arg v "$VERSION" '.version = $v' server.json > server.tmp && mv server.tmp server.json
 
-      - name: Wait for the public npm release
-        timeout-minutes: 5
+      - name: Wait for the npm versions in server.json
+        timeout-minutes: 10
         run: |
-          set -euo pipefail
-          name=$(jq -er '.name' package.json)
-          version=$(jq -er '.version' package.json)
-          for delay in 0 10 20 40 60 90; do
-            sleep "$delay"
-            if [[ "$(npm view --registry=https://registry.npmjs.org --fetch-retries=0 --prefer-online -- "$name@$version" version)" == "$version" ]]; then
-              exit 0
-            fi
-          done
-          echo "Release unavailable. Check the package name and version."
-          exit 1
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs'
+          import { setTimeout as sleep } from 'node:timers/promises'
+
+          const { packages = [] } = JSON.parse(readFileSync('server.json', 'utf8'))
+          const npm = 'https://registry.npmjs.org'
+          for (const { registryType, identifier, version, registryBaseUrl } of packages) {
+            if (registryType !== 'npm') continue
+            if (registryBaseUrl && registryBaseUrl !== npm) throw Error('Expected public npm')
+            if (!identifier || !version) throw Error('Missing npm package name or version')
+            const url = npm + '/' + encodeURIComponent(identifier) + '/' + encodeURIComponent(version)
+            console.log('Checking', url)
+            while (true) {
+              const res = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(10000) })
+              if (res.status === 404) {
+                await res.body.cancel()
+                await sleep(15000)
+                continue
+              }
+              if (!res.ok) throw Error('npm returned HTTP ' + res.status)
+              const meta = await res.json()
+              if (meta.name !== identifier || meta.version !== version) throw Error('Expected an exact npm release')
+              break
+            }
+          }
+          JS
 
       - name: Authenticate to MCP Registry
         env:
@@ -364,8 +414,10 @@ payload, a deleted or deprecated version, or a failed lookup still fails. For
 changed content, publish a new version. The flag only applies to the MCP
 Registry step. It does not make `npm publish` safe to rerun.
 
-The CLI already retries a missing package version for up to four minutes.
-If the release still cannot be found, check the package name and version.
+If the wait step times out, check each missing release with
+`npm view --registry=https://registry.npmjs.org --prefer-online -- 'package-name@1.2.3' version`.
+Once the exact version is public, rerun the registry steps. The pinned CLI
+also retries a missing version for up to four minutes after login.
 Authentication and ownership failures require a fix before retrying.
 
 ## Troubleshooting
