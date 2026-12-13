@@ -3,7 +3,6 @@ package registries
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -56,31 +55,31 @@ var allowedOCIRegistries = map[string]bool{
 //   - Microsoft Container Registry (mcr.microsoft.com)
 func ValidateOCI(ctx context.Context, pkg model.Package, serverName string) error {
 	if pkg.Identifier == "" {
-		return ErrMissingIdentifierForOCI
+		return failuref(model.RegistryTypeOCI, apiv0.PackageInvalid, "%w", ErrMissingIdentifierForOCI)
 	}
 
 	// Validate that old format fields are not present
 	if pkg.RegistryBaseURL != "" {
-		return fmt.Errorf("OCI packages must not have 'registryBaseUrl' field - use canonical reference in 'identifier' instead (e.g., 'docker.io/owner/image:1.0.0')")
+		return failuref(model.RegistryTypeOCI, apiv0.PackageInvalid, "OCI packages must not have 'registryBaseUrl' field - use canonical reference in 'identifier' instead (e.g., 'docker.io/owner/image:1.0.0')")
 	}
 	if pkg.Version != "" {
-		return fmt.Errorf("OCI packages must not have 'version' field - include version in 'identifier' instead (e.g., 'docker.io/owner/image:1.0.0')")
+		return failuref(model.RegistryTypeOCI, apiv0.PackageInvalid, "OCI packages must not have 'version' field - include version in 'identifier' instead (e.g., 'docker.io/owner/image:1.0.0')")
 	}
 	if pkg.FileSHA256 != "" {
-		return fmt.Errorf("OCI packages must not have 'fileSha256' field")
+		return failuref(model.RegistryTypeOCI, apiv0.PackageInvalid, "OCI packages must not have 'fileSha256' field")
 	}
 
 	// Parse the OCI reference using go-containerregistry's name package
 	// This handles all the complexity of reference parsing including defaults
 	ref, err := name.ParseReference(pkg.Identifier)
 	if err != nil {
-		return fmt.Errorf("invalid OCI reference: %w", err)
+		return failuref(model.RegistryTypeOCI, apiv0.PackageInvalid, "invalid OCI reference: %w", err)
 	}
 
 	// Validate that the registry is in the allowlist
 	registry := ref.Context().RegistryStr()
 	if !isAllowedRegistry(registry) {
-		return fmt.Errorf("%w: %s", ErrUnsupportedRegistry, registry)
+		return failuref(model.RegistryTypeOCI, apiv0.PackageInvalid, "%w: %s", ErrUnsupportedRegistry, registry)
 	}
 
 	// Add explicit timeout to prevent hanging on slow registries
@@ -98,7 +97,7 @@ func ValidateOCI(ctx context.Context, pkg model.Package, serverName string) erro
 	if err != nil {
 		// Check if this is a timeout error
 		if errors.Is(err, context.DeadlineExceeded) {
-			return fmt.Errorf("OCI image validation timed out after 30 seconds for '%s'. The registry may be slow or unreachable", pkg.Identifier)
+			return failuref(model.RegistryTypeOCI, apiv0.PackageRegistryUnavailable, "OCI image validation timed out after 30 seconds for '%s'. The registry may be slow or unreachable", pkg.Identifier)
 		}
 
 		// Check for specific HTTP status codes
@@ -112,20 +111,20 @@ func ValidateOCI(ctx context.Context, pkg model.Package, serverName string) erro
 				// here would let a publisher bind their server record to an arbitrary
 				// public image they do not control, which is the bug this branch
 				// used to have. Surface the rate-limit as a retryable error instead.
-				return fmt.Errorf("OCI registry is currently rate-limiting validations for '%s'; please retry shortly", pkg.Identifier)
+				return failuref(model.RegistryTypeOCI, apiv0.PackageRegistryUnavailable, "OCI registry is currently rate-limiting validations for '%s'; please retry shortly", pkg.Identifier)
 			case http.StatusNotFound:
-				return fmt.Errorf("OCI image '%s' does not exist in the registry", pkg.Identifier)
+				return failuref(model.RegistryTypeOCI, apiv0.PackageInvalid, "OCI image '%s' does not exist in the registry", pkg.Identifier)
 			case http.StatusUnauthorized, http.StatusForbidden:
-				return fmt.Errorf("OCI image '%s' is private or requires authentication. Only public images are supported", pkg.Identifier)
+				return failuref(model.RegistryTypeOCI, apiv0.PackageInvalid, "OCI image '%s' is private or requires authentication. Only public images are supported", pkg.Identifier)
 			}
 		}
-		return fmt.Errorf("failed to fetch OCI image: %w", err)
+		return failuref(model.RegistryTypeOCI, apiv0.PackageRegistryUnavailable, "failed to fetch OCI image: %w", err)
 	}
 
 	// Get the image config which contains labels
 	configFile, err := img.ConfigFile()
 	if err != nil {
-		return fmt.Errorf("failed to get image config: %w", err)
+		return failuref(model.RegistryTypeOCI, apiv0.PackageRegistryUnavailable, "failed to get image config: %w", err)
 	}
 
 	// Validate the MCP server name label

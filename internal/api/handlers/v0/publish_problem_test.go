@@ -71,6 +71,8 @@ func TestPublishProblems(t *testing.T) {
 		{"expired", expired, body, nil, 401, apiv0.TokenExpired},
 		{"duplicate", good, body, database.ErrInvalidVersion, 400, apiv0.VersionAlreadyExists},
 		{"untyped", good, body, fmt.Errorf("package_version_not_found"), 400, "publish_failed"},
+		{"mcpb", good, body, &registries.ValidationError{RegistryType: "mcpb", Code: apiv0.PackageInvalid, Err: fmt.Errorf("asset not found")}, 400, apiv0.PackageInvalid},
+		{"oci", good, body, &registries.ValidationError{RegistryType: "oci", Code: apiv0.PackageRegistryUnavailable, Err: fmt.Errorf("rate limited")}, 400, apiv0.PackageRegistryUnavailable},
 		{"missing", good, body, fmt.Errorf("wrapped: %w", &registries.ValidationError{RegistryType: "npm", Code: apiv0.PackageVersionNotFound, Err: fmt.Errorf("release absent")}), 400, apiv0.PackageVersionNotFound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -89,6 +91,10 @@ func TestPublishProblems(t *testing.T) {
 				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
 				require.Equal(t, tc.code, got.Code)
 				require.Equal(t, tc.name == "missing", got.Retryable)
+				if tc.name == "oci" || tc.name == "mcpb" {
+					require.Equal(t, tc.name, got.RegistryType)
+					require.Zero(t, got.RetryAfterSeconds)
+				}
 				if tc.name == "semantic" {
 					require.NotEmpty(t, got.Issues)
 				}
@@ -109,5 +115,5 @@ func TestPublishProblems(t *testing.T) {
 			}
 		}
 	}
-	require.EqualValues(t, 14, total)
+	require.EqualValues(t, 18, total)
 }
