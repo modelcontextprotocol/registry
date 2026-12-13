@@ -32,7 +32,7 @@ jobs:
       id-token: write # Required for OIDC authentication
       contents: read
     env:
-      MCP_PUBLISHER_VERSION: v1.8.1
+      MCP_PUBLISHER_VERSION: v1.8.27
 
     steps:
       - name: Checkout code
@@ -127,7 +127,7 @@ jobs:
     permissions:
       contents: read
     env:
-      MCP_PUBLISHER_VERSION: v1.8.1
+      MCP_PUBLISHER_VERSION: v1.8.27
 
     steps:
       - name: Checkout code
@@ -220,7 +220,7 @@ jobs:
     permissions:
       contents: read
     env:
-      MCP_PUBLISHER_VERSION: v1.8.1
+      MCP_PUBLISHER_VERSION: v1.8.27
 
     steps:
       - name: Checkout code
@@ -348,6 +348,25 @@ git push origin v1.0.0
 ```
 
 The workflow will run tests, build the package, publish the package to npm, and publish the server to the MCP Registry.
+
+## Rerun a registry publish
+
+By default, publishing an existing version fails. If a job lost its response
+after the registry accepted a write, rerun just the registry steps with the
+same `server.json`. Authenticate again immediately before publishing.
+
+```bash
+./mcp-publisher publish --skip-existing
+```
+
+This succeeds for a new version or an identical **active** version. A different
+payload, a deleted or deprecated version, or a failed lookup still fails. For
+changed content, publish a new version. The flag only applies to the MCP
+Registry step. It does not make `npm publish` safe to rerun.
+
+The CLI already retries a missing package version for up to four minutes.
+If the release still cannot be found, check the package name and version.
+Authentication and ownership failures require a fix before retrying.
 
 ## Troubleshooting
 

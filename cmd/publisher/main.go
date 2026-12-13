@@ -46,6 +46,7 @@ func main() {
 	case "logout":
 		err = commands.LogoutCommand()
 	case "publish":
+		commands.PublisherVersion = Version
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		err = commands.PublishCommandContext(ctx, os.Args[2:])
 		stop()

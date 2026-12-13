@@ -63,6 +63,7 @@ func TestPublicationRetryPolicy(t *testing.T) {
 				mockPublishTransport(t, func(r *http.Request) (*http.Response, error) {
 					calls++
 					require.Equal(t, http.MethodPost, r.Method)
+					require.Equal(t, "mcp-publisher/dev", r.UserAgent())
 					if tc.name == "cancel" {
 						cancel()
 					}
@@ -136,11 +137,33 @@ func TestSkipExisting(t *testing.T) {
 			} else {
 				require.Error(t, err)
 			}
+			if !tc.enabled {
+				require.ErrorContains(t, err, "--skip-existing")
+			}
 			want := []string{http.MethodPost}
 			if tc.enabled {
 				want = append(want, http.MethodGet)
 			}
 			require.Equal(t, want, methods)
+		})
+	}
+}
+
+func TestPublisherUserAgent(t *testing.T) {
+	old := commands.PublisherVersion
+	t.Cleanup(func() { commands.PublisherVersion = old })
+	SetupTestToken(t, commands.DefaultRegistryURL, "test")
+	CreateTestServerJSON(t, apiv0.ServerJSON{Name: "com.example/test", Version: "1.0.0"})
+	for version, want := range map[string]string{
+		"1.8.27": "1.8.27", "v1.8.27": "1.8.27", "": "dev", "dev-abc123": "dev", "1.2.3+local": "dev", "1.2.3\r\nX-Test: value": "dev",
+	} {
+		t.Run(version, func(t *testing.T) {
+			commands.PublisherVersion = version
+			mockPublishTransport(t, func(r *http.Request) (*http.Response, error) {
+				require.Equal(t, "mcp-publisher/"+want, r.UserAgent())
+				return reply(http.StatusOK, `{"server":{}}`), nil
+			})
+			require.NoError(t, commands.PublishCommand(nil))
 		})
 	}
 }
