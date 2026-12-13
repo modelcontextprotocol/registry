@@ -175,7 +175,16 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 		}}
 	}
 	poolEnv := corev1.EnvVarArray{}
+	var lifecycle corev1.LifecyclePtrInput
 	if coordinatedCapacity {
+		// Keep serving while gateways drop the terminating endpoint. A native
+		// sleep needs no shell in the image. Leave 10s for server.Shutdown
+		// plus 2s of headroom inside the pod's 30s grace period.
+		lifecycle = &corev1.LifecycleArgs{
+			PreStop: &corev1.LifecycleHandlerArgs{
+				Sleep: &corev1.SleepActionArgs{Seconds: pulumi.Int(18)},
+			},
+		}
 		maxSurge, maxUnavailable = 0, 1
 	}
 	if appAutoscaling {
@@ -257,6 +266,7 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 							Name:            pulumi.String("mcp-registry"),
 							Image:           pulumi.String(image),
 							ImagePullPolicy: pulumi.String("Always"),
+							Lifecycle:       lifecycle,
 							Ports: corev1.ContainerPortArray{
 								&corev1.ContainerPortArgs{
 									ContainerPort: pulumi.Int(8080),

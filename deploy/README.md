@@ -1746,6 +1746,15 @@ and draining pods during changes; stalled termination or unreachable nodes
 require investigation before continuing. Leave capacity for database
 administration and other clients.
 
+With coordinated capacity, the registry uses a Kubernetes preStop sleep for
+18 seconds so gateways can remove the endpoint while the process still serves
+requests. The observed stale connection attempts started about 15 seconds
+after termination began. The 30-second pod grace period includes the sleep,
+the server's 10-second HTTP shutdown deadline and two seconds of headroom.
+The hook takes effect when a pod with the new template is later terminated.
+Check gateway timeouts, old pod exit times and replacement readiness on the
+next rollout. A single replica with zero surge can still have a service gap.
+
 The legacy production app anti-affinity requires a different worker for each app,
 including across revisions. A third or fourth app therefore needs a third or
 fourth eligible worker. Zero surge lets replacements reuse a worker after its
