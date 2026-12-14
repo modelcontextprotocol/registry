@@ -586,7 +586,7 @@
       "id": 19,
       "title": "AI Catalog latency",
       "type": "timeseries",
-      "description": "Client request duration at the gateway over the last 15 minutes, including response transfer time. Includes all methods and statuses.",
+      "description": "Client request duration at the gateway over the last 15 minutes, including response transfer time. Includes all methods and statuses. The highest finite bucket is 120 seconds.",
       "fieldConfig": {
         "defaults": {
           "min": 0,

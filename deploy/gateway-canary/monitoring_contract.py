@@ -69,8 +69,8 @@ def check_catalog(root, addresses):
     path = '/.well-known/ai-catalog.json'
     host = 'registry.modelcontextprotocol.io'
     rows = [
-        record(host=host, uri=path),
-        record(host=host, uri=path + '?part=1', status='206', body_bytes='50'),
+        record(host=host, uri=path, duration='60'),
+        record(host=host, uri=path + '?part=1', status='206', duration='15', body_bytes='50'),
         record(host=host, uri=path, status='304', body_bytes='0'),
         record(host=host, uri=path, method='HEAD', status='304', body_bytes='0'),
         record(host=host, uri=path + '.bak'),
@@ -96,6 +96,9 @@ def check_catalog(root, addresses):
             time.sleep(0.25)
     for method, status in [('GET', '200'), ('GET', '206'), ('GET', '304'), ('HEAD', '304')]:
         check(metrics(addresses, **labels, method=method, status=status), {'requests_total': 1})
+    # The two fast revalidations and the 15s and 60s transfers must be distinguishable.
+    for bound, count in [('10', 2), ('15', 3), ('30', 3), ('60', 4), ('120', 4)]:
+        check(metrics(addresses, **labels, le=bound), {'request_duration_seconds_bucket': count})
 
 
 def main():

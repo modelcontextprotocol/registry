@@ -528,7 +528,11 @@
         1,
         2.5,
         5,
-        10
+        10,
+        15,
+        30,
+        60,
+        120
       ],
       "flush_period_secs": 3600,
       "suppress_timestamp": true

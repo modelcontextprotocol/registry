@@ -80,6 +80,8 @@ include monitoring probes and use rolling 15-minute windows.
   A client can disconnect before receiving the full body.
 - **Bandwidth** shows response body bytes per second after compression.
 - **Latency** shows p50, p95 and p99 for all client requests to the catalog.
+  The shared gateway timing histograms include 15, 30, 60 and 120 second
+  buckets for slow transfers. Durations above 120 seconds share the overflow bucket.
 - **Cache revalidation** counts HTTP 304 responses by GET or HEAD. The gateway
   logs do not distinguish a conditional GET that returned a new body from
   an unconditional GET, so this panel cannot show the fraction of conditional
