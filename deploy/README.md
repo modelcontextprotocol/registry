@@ -523,7 +523,7 @@ Every Grafana dashboard is kept in this repository and provisioned by Pulumi:
 |-----------|-------|------|----------------|
 | Registry Application Dashboard | Whether the application is up, its errors, requests, response time, requests in flight and database connections | `pkg/k8s/dashboards/registry-application.json` | General |
 | Registry Deployment/Critical Issues | Kubernetes warning events, and the registry pods' count, memory and CPU | `pkg/k8s/dashboards/registry-deployment-critical-issues.json` | General |
-| Registry Gateway Canary | Traffic at the production gateway, including what its cache answers | `pkg/k8s/gatewaycanary/assets/dashboard.json` | Gateway Canary |
+| Registry Gateway Canary | Gateway traffic, cache outcomes, and [AI Catalog downloads, bandwidth, latency and revalidation](gateway-canary/monitoring.md#ai-catalog-traffic) | `pkg/k8s/gatewaycanary/assets/dashboard.json` | Gateway Canary |
 | Registry usage | Who uses the registry and how much, by day, week or month | `pkg/k8s/usage/dashboards/registry-usage.json` | General |
 | Registry publishing | What gets published, of which type and by whom | `pkg/k8s/usage/dashboards/registry-publishing.json` | General |
 

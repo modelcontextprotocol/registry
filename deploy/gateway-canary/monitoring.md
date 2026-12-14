@@ -69,6 +69,29 @@ multi-upstream timings, parser/CRI/timing errors, missing byte fields and Vector
 internal errors/discards. Its scrape-health panel must be checked alongside
 error rates: a disappeared exporter must not look like zero errors.
 
+### AI Catalog traffic
+
+On **Registry Gateway Canary**, select `traffic=registry`. Vector assigns
+`route="ai_catalog"` to the exact path `/.well-known/ai-catalog.json` after
+removing the query string. Earlier requests remain under `other`. The panels
+include monitoring probes and use rolling 15-minute windows.
+
+- **Downloads** separates GET 200 responses from GET 206 range requests.
+  A client can disconnect before receiving the full body.
+- **Bandwidth** shows response body bytes per second after compression.
+- **Latency** shows p50, p95 and p99 for all client requests to the catalog.
+  The shared gateway timing histograms include 15, 30, 60 and 120 second
+  buckets for slow transfers. Durations above 120 seconds share the overflow bucket.
+- **Cache revalidation** counts HTTP 304 responses by GET or HEAD. The gateway
+  logs do not distinguish a conditional GET that returned a new body from
+  an unconditional GET, so this panel cannot show the fraction of conditional
+  requests that saved a download.
+
+The panels use VictoriaMetrics `increase_pure` to include the first observed
+increment on a new series, which matters for infrequent large downloads.
+For [snapshot publication and refresh health](../README.md#shared-ai-catalog),
+use the application metrics.
+
 ## Validation
 
 Run the actual pinned Vector binary locally:
