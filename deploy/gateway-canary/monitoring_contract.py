@@ -46,12 +46,14 @@ def port():
         return s.getsockname()[1]
 
 
-def metrics(addresses):
+def metrics(addresses, **labels):
     result = {}
     for address in addresses:
         with urllib.request.urlopen(address, timeout=2) as response:
             for line in response.read().decode().splitlines():
                 if line.startswith(('registry_gateway_canary_', 'vector_component_')):
+                    if any(f'{key}="{value}"' not in line for key, value in labels.items()):
+                        continue
                     name = line.split('{', 1)[0].split(' ')[0]
                     result[name] = result.get(name, 0.0) + float(line.rsplit(' ', 1)[1])
     return result
@@ -61,6 +63,39 @@ def check(values, expected):
     for name, value in expected.items():
         actual = values.get('registry_gateway_canary_' + name, 0)
         assert math.isclose(actual, value, abs_tol=1e-8), (name, actual, value)
+
+
+def check_catalog(root, addresses):
+    path = '/.well-known/ai-catalog.json'
+    host = 'registry.modelcontextprotocol.io'
+    rows = [
+        record(host=host, uri=path),
+        record(host=host, uri=path + '?part=1', status='206', body_bytes='50'),
+        record(host=host, uri=path, status='304', body_bytes='0'),
+        record(host=host, uri=path, method='HEAD', status='304', body_bytes='0'),
+        record(host=host, uri=path + '.bak'),
+        record(uri=path),
+        record(host='grafana.staging.registry.modelcontextprotocol.io', uri=path),
+    ]
+    (root / 'catalog.log').write_text(''.join(cri(row) for row in rows))
+    labels = dict(traffic='registry', route='ai_catalog')
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            check(metrics(addresses, **labels), {
+                'requests_total': 4, 'request_duration_seconds_count': 4,
+                'response_body_bytes_sum': 250,
+            })
+            check(metrics(addresses, traffic='registry', route='other'), {'requests_total': 1})
+            check(metrics(addresses, traffic='fixture', route='ai_catalog'), {'requests_total': 1})
+            check(metrics(addresses, traffic='grafana', route='grafana'), {'requests_total': 1})
+            break
+        except AssertionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.25)
+    for method, status in [('GET', '200'), ('GET', '206'), ('GET', '304'), ('HEAD', '304')]:
+        check(metrics(addresses, **labels, method=method, status=status), {'requests_total': 1})
 
 
 def main():
@@ -130,11 +165,12 @@ def main():
                         if time.monotonic() >= deadline:
                             raise
                         time.sleep(0.25)
+                check_catalog(root, addresses)
                 result = {'passed': True, 'expected': expected,
                           'cases': ['CRI split marker', '300KB record', 'interleaved file/stream',
                                     'retry groups and missing timings', 'invalid timings',
                                     'cache hit with empty and dash timings', 'background refresh', 'malformed JSON',
-                                    'partial timeout', 'partial fragment bound']}
+                                    'partial timeout', 'partial fragment bound', 'AI Catalog route and traffic labels']}
                 if args.output:
                     args.output.write_text(json.dumps(result, indent=2) + '\n')
                 print(json.dumps(result))

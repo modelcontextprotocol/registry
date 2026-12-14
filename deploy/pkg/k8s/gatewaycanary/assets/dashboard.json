@@ -516,6 +516,141 @@
           "legendFormat": "component_discarded_events_total {{component_id}}"
         }
       ]
+    },
+    {
+      "id": 17,
+      "title": "AI Catalog downloads",
+      "type": "timeseries",
+      "description": "GET responses in the last 15 minutes. HTTP 200 counts download requests even if the client disconnects early. HTTP 206 counts individual range requests.",
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "P4169E866C3094E38"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 64,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase_pure(registry_gateway_canary_requests_total{traffic=\"$traffic\",route=\"ai_catalog\",method=\"GET\",status=\"200\"}[15m]))",
+          "legendFormat": "GET 200"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(increase_pure(registry_gateway_canary_requests_total{traffic=\"$traffic\",route=\"ai_catalog\",method=\"GET\",status=\"206\"}[15m]))",
+          "legendFormat": "Range GET 206"
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "title": "AI Catalog bandwidth",
+      "type": "timeseries",
+      "description": "Average response body bytes per second over the last 15 minutes. Includes partial transfers and reflects compression. Excludes HTTP headers.",
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "unit": "Bps"
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "P4169E866C3094E38"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 64,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase_pure(registry_gateway_canary_response_body_bytes_sum{traffic=\"$traffic\",route=\"ai_catalog\"}[15m])) / 900",
+          "legendFormat": "Body bytes sent"
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "title": "AI Catalog latency",
+      "type": "timeseries",
+      "description": "Client request duration at the gateway over the last 15 minutes, including response transfer time. Includes all methods and statuses.",
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "P4169E866C3094E38"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 72,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by (le) (increase_pure(registry_gateway_canary_request_duration_seconds_bucket{traffic=\"$traffic\",route=\"ai_catalog\"}[15m])))",
+          "legendFormat": "p50"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le) (increase_pure(registry_gateway_canary_request_duration_seconds_bucket{traffic=\"$traffic\",route=\"ai_catalog\"}[15m])))",
+          "legendFormat": "p95"
+        },
+        {
+          "refId": "C",
+          "expr": "histogram_quantile(0.99, sum by (le) (increase_pure(registry_gateway_canary_request_duration_seconds_bucket{traffic=\"$traffic\",route=\"ai_catalog\"}[15m])))",
+          "legendFormat": "p99"
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "title": "AI Catalog cache revalidation",
+      "type": "timeseries",
+      "description": "HTTP 304 responses in the last 15 minutes, split by method. These confirm the client can reuse its cached catalog. Conditional requests that receive a new body count under downloads.",
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "P4169E866C3094E38"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 72,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (method) (increase_pure(registry_gateway_canary_requests_total{traffic=\"$traffic\",route=\"ai_catalog\",method=~\"GET|HEAD\",status=\"304\"}[15m]))",
+          "legendFormat": "{{method}} 304"
+        }
+      ]
     }
   ],
   "templating": {
