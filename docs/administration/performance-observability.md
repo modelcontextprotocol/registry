@@ -48,7 +48,8 @@ are missing. Counters reset when pods restart.
 | `mcp_registry_db_query_duration_bucket` | Seconds after acquisition through query completion, row exhaustion, or row close |
 
 Acquisition and query histograms have fixed `operation` and `outcome` labels.
-Operations are `list_search`, `list_updated`, `list_page`, `list`, and `other`.
+Operations are `list_search`, `list_updated`, `list_page`, `list`, `ai_catalog`, and `other`.
+The `ai_catalog` operation measures the ordered snapshot query, including row consumption. See [catalog metrics](../../deploy/README.md#shared-ai-catalog) for publication and serving.
 For overlapping list filters, search takes precedence over updated-since, which
 takes precedence over cursor pagination. `list` includes other first-page list
 filters; `other` includes lookups, publishing, transactions and startup queries.

@@ -383,6 +383,11 @@ func (p *Provider) CreateCluster(ctx *pulumi.Context, environment string) (*prov
 		return nil, err
 	}
 
+	catalogAccess, err := catalogStorage(ctx, projectID, gcpProvider, cluster)
+	if err != nil {
+		return nil, err
+	}
+
 	// Keep ingress configuration reloads in place once the public-read policy is managed.
 	var configMapMutable pulumi.BoolPtrInput
 	if config.New(ctx, "mcp-registry").Get("publicReadCompression") != "" {
@@ -441,6 +446,7 @@ users:
 		Name:                  nodePool.Cluster,
 		Provider:              k8sProvider,
 		UsageAccess:           usageAccess,
+		CatalogAccess:         catalogAccess,
 	}, nil
 }
 

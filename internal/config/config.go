@@ -37,6 +37,7 @@ type Config struct {
 	DatabaseMinConnections int32  `env:"DATABASE_MIN_CONNECTIONS" envDefault:"10"`
 	PreparedListingJSON    bool   `env:"PREPARED_LISTING_JSON" envDefault:"false"`
 	EnableAICatalog        bool   `env:"ENABLE_AI_CATALOG" envDefault:"false"`
+	AICatalogBucket        string `env:"AI_CATALOG_BUCKET"`
 	SeedFrom               string `env:"SEED_FROM" envDefault:""`
 	Version                string `env:"VERSION" envDefault:"dev"`
 	GithubClientID         string `env:"GITHUB_CLIENT_ID" envDefault:""`

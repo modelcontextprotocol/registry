@@ -508,6 +508,7 @@ Configuration keys are namespaced. Set them with `pulumi config set <key> [--sec
 | `mcp-registry:malwareSweep` | `"true"` creates the [malware sweep](#malware-sweep), daily in production and on demand in staging | No |
 | `mcp-registry:moderationPreview` | Enable [signed sweep delivery](#automatic-moderation-preview) using a dedicated signing key per stack | No (default off) |
 | `mcp-registry:malwareCheckMode` | What a publish does with a package OSV lists as malware: `report`, `enforce` or `off`; see [The publish-time check](#the-publish-time-check) | No (default: report) |
+| `mcp-registry:sharedAICatalog` | `"true"` enables [shared snapshots](#shared-ai-catalog) when the endpoint is on. Set to `"false"` to resume per-replica builds and keep the bucket managed. | No |
 | `mcp-registry:enableAICatalog` | `"true"` enables the [remote server catalog](../README.md#experimental-ai-catalog) on registry pods. Remove the setting to disable the endpoint and refresh job. | No |
 | `mcp-registry:imageTag` | Docker image tag for production environment | Yes (prod only) |
 | `gcp:project` | GCP Project ID | Yes when `provider=gcp` |
@@ -1098,6 +1099,50 @@ Leave the setting at `"false"` rather than removing it. Removing it deletes
 nothing, the bucket included, but Pulumi then forgets the bucket, and a later
 `"true"` would fail to create a bucket that already exists until it is
 imported into the stack.
+
+## Shared AI Catalog
+
+With `enableAICatalog` and `sharedAICatalog` both set to `"true"`, a single
+`mcp-registry-catalog-publisher` Deployment runs the registry image with
+`-ai-catalog-publisher`. It builds immediately and every 15 minutes after
+success, retrying failures after one minute. The Recreate strategy avoids
+overlap on upgrades. The API Deployment waits for the first successful upload.
+The publisher uses a dedicated read-only CNPG role with a one-connection limit
+and `pg_read_all_data` to survive staging restores. Its internal port serves
+`/ready` and `/metrics` only.
+
+Both GKE stacks use Workload Identity. The publisher has object user access
+to the private regional `<project>-ai-catalog` bucket. API pods use a separate
+object viewer identity. The publisher conditionally replaces
+`ai-catalog.json.gz` using the previous object generation. Readers check
+metadata every 30 seconds, download changed generations, verify size and CRC32C
+and serve the cached bytes through the existing gateway. No client request
+contacts GCS or PostgreSQL. During refresh, readers may briefly differ.
+After one hour without a fresh object the catalog returns HTTP 503.
+Other API routes remain available.
+
+Check `/.well-known/ai-catalog.json` with gzip and an ETag, and compare
+`mcp_registry_ai_catalog_snapshot_timestamp_seconds` across reader pods.
+The following PromQL expressions show stale or missing snapshots, failures,
+refresh duration, and snapshot sizes. The mode label is `publisher`,
+`reader` (includes metadata polls), or `local`.
+
+```promql
+time() - mcp_registry_ai_catalog_snapshot_timestamp_seconds > 1800
+absent(mcp_registry_ai_catalog_snapshot_timestamp_seconds{mode="publisher"})
+increase(mcp_registry_ai_catalog_refresh_failures_total[30m])
+histogram_quantile(0.95, sum by (mode, le) (rate(mcp_registry_ai_catalog_refresh_duration_seconds_bucket[1h])))
+mcp_registry_ai_catalog_snapshot_age_seconds
+mcp_registry_ai_catalog_snapshot_bytes
+mcp_registry_ai_catalog_gzip_bytes
+mcp_registry_ai_catalog_entries
+increase(mcp_registry_db_query_duration_count{operation="ai_catalog"}[1h])
+```
+
+For rollback set `sharedAICatalog: "false"` before returning to an older
+image. Leave the key in place to keep the private bucket under management.
+The endpoint then runs the original per-process schedule without GCS.
+To disable discovery entirely set `enableAICatalog: "false"`.
 
 ## Malware sweep
 

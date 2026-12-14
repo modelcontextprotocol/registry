@@ -40,6 +40,7 @@ func main() {
 	// Parse command line flags
 	showVersion := flag.Bool("version", false, "Display version information")
 	malwareSweep := flag.Bool("malware-sweep", false, "Check every listed package against OSV malware records, report the matches and exit")
+	catalogPublisher := flag.Bool("ai-catalog-publisher", false, "Periodically publish the AI Catalog to Cloud Storage")
 	flag.Parse()
 
 	if *malwareSweep {
@@ -91,6 +92,13 @@ func main() {
 			log.Printf("Failed to shutdown telemetry: %v", err)
 		}
 	}()
+
+	if *catalogPublisher {
+		if err := runCatalogPublisher(cfg, metrics); err != nil {
+			log.Printf("AI Catalog publisher failed: %v", err)
+		}
+		return
+	}
 
 	// Connect to PostgreSQL with bounded retry. The DB endpoint can flap briefly
 	// during voluntary disruptions (node drains, rollouts) and without retry the
@@ -153,8 +161,7 @@ func main() {
 	if cfg.EnableAICatalog {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		catalog = &aicatalog.Catalog{}
-		go catalog.Run(ctx, db.VisitLatestRemoteServers)
+		catalog = serveCatalog(ctx, cfg, db)
 	}
 
 	// Initialize HTTP server

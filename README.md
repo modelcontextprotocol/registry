@@ -95,7 +95,7 @@ curl -fsS --compressed http://localhost:8080/.well-known/ai-catalog.json | jq '.
 
 The endpoint is disabled by default. It projects [AI Catalog v0.9](https://github.com/Agent-Card/ai-catalog/blob/v0.9.0/specification/ai-catalog.md) with one inline [MCP Server Card](https://github.com/modelcontextprotocol/ext-server-card/blob/28db12c9b4a379489d46e49bf1bd4a991f05c9b7/schema.ts) per server whose latest version is active and has remotes. The identifier is the registry name. A card includes all remote transports and omits local packages and registry metadata. The registry does not contact the remote servers or verify ownership of their URLs.
 
-Each process builds its own in-memory snapshot at startup and every 15 minutes. A failed refresh retries after one minute. If the uncompressed catalog exceeds 128 MiB, the refresh fails and preserves the previous snapshot. The endpoint returns HTTP 503 until the first successful build or if the last success is an hour old. Clients can cache responses for 60 seconds and revalidate with `If-None-Match` using the ETag for their chosen encoding.
+By default each process builds its own in-memory snapshot at startup and every 15 minutes. Hosted deployments can [share a snapshot through Cloud Storage](deploy/README.md#shared-ai-catalog). A failed refresh retries after one minute. If the uncompressed catalog exceeds 128 MiB, the refresh fails and preserves the previous snapshot. The endpoint returns HTTP 503 until the first successful build or if the last success is an hour old. Clients can cache responses for 60 seconds and revalidate with `If-None-Match` using the ETag for their chosen encoding.
 
 #### Publishing a server
 
