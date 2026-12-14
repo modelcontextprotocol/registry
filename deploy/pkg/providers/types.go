@@ -13,6 +13,7 @@ type ProviderInfo struct {
 	Name                  pulumi.StringOutput
 	Provider              *kubernetes.Provider
 	UsageAccess           *UsageAccess
+	CatalogAccess         *CatalogAccess
 }
 
 // UsageAccess keeps the original key during migration. The new service accounts
@@ -36,4 +37,15 @@ type ClusterProvider interface {
 
 	// CreateBackupStorage creates backup storage infrastructure
 	CreateBackupStorage(ctx *pulumi.Context, cluster *ProviderInfo, environment string) (*BackupStorageInfo, error)
+}
+
+// Workload identities for the private catalog bucket in each GKE project.
+const (
+	CatalogPublisher = "mcp-registry-catalog-publisher"
+	CatalogReader    = "mcp-registry-catalog-reader"
+)
+
+type CatalogAccess struct {
+	Bucket string
+	Grants []pulumi.Resource
 }

@@ -106,6 +106,20 @@ func TestDatabaseMetricsPoolLifecycle(t *testing.T) {
 	require.Equal(t, "list_page", operation.AsString())
 }
 
+func TestCatalogDatabaseOperation(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { require.NoError(t, provider.Shutdown(context.Background())) })
+	metrics, err := telemetry.NewDatabaseMetrics(provider.Meter("test"))
+	require.NoError(t, err)
+	ctx := telemetry.WithDatabaseOperation(t.Context(), "ai_catalog")
+	ctx = metrics.TraceQueryStart(ctx, nil, pgx.TraceQueryStartData{})
+	metrics.TraceQueryEnd(ctx, nil, pgx.TraceQueryEndData{})
+	hist := collectDBMetrics(t, reader)["mcp_registry.db.query.duration"].(metricdata.Histogram[float64])
+	operation, _ := hist.DataPoints[0].Attributes.Value("operation")
+	require.Equal(t, "ai_catalog", operation.AsString())
+}
+
 func TestDatabaseMetricsBoundedLabelsAndErrors(t *testing.T) {
 	reader := sdkmetric.NewManualReader()
 	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))

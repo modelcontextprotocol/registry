@@ -220,11 +220,24 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 			Value: pulumi.String(strconv.FormatBool(conf.GetBool("preparedListingJSON"))),
 		})
 	}
+	var readerAccount pulumi.StringPtrInput
 	if conf.GetBool("enableAICatalog") {
 		poolEnv = append(poolEnv, &corev1.EnvVarArgs{
 			Name:  pulumi.String("MCP_REGISTRY_ENABLE_AI_CATALOG"),
 			Value: pulumi.String("true"),
 		})
+	}
+	if conf.GetBool("enableAICatalog") && conf.GetBool("sharedAICatalog") {
+		if cluster.CatalogAccess == nil {
+			return nil, fmt.Errorf("sharedAICatalog requires a private catalog bucket and workload identity")
+		}
+		publisher, reader, err := deployCatalogPublisher(ctx, cluster, image, pgCluster)
+		if err != nil {
+			return nil, err
+		}
+		deploymentOptions = append(deploymentOptions, pulumi.DependsOn([]pulumi.Resource{publisher}))
+		readerAccount = reader.Metadata.Name()
+		poolEnv = append(poolEnv, catalogBucketEnv(cluster.CatalogAccess))
 	}
 	// Omission leaves the registry's default, which reports and does not refuse.
 	checkMode, modeErr := malwareCheckMode(ctx)
@@ -271,6 +284,7 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 					Annotations: rolloutAnnotations,
 				},
 				Spec: &corev1.PodSpecArgs{
+					ServiceAccountName:            readerAccount,
 					Affinity:                      appAffinity,
 					TerminationGracePeriodSeconds: terminationGraceSeconds,
 					TopologySpreadConstraints:     corev1.TopologySpreadConstraintArray{spreadConstraint},

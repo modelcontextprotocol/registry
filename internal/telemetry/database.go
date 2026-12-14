@@ -26,7 +26,7 @@ type queryStartKey struct{}
 // WithDatabaseOperation assigns a bounded operation label, never SQL or arguments.
 func WithDatabaseOperation(ctx context.Context, operation string) context.Context {
 	switch operation {
-	case "list", "list_page", "list_search", "list_updated":
+	case "list", "list_page", "list_search", "list_updated", "ai_catalog":
 	default:
 		operation = "other"
 	}

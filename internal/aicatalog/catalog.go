@@ -24,6 +24,7 @@ const (
 	refreshInterval = 15 * time.Minute
 	retryInterval   = time.Minute
 	maxAge          = time.Hour
+	maxSize         = 128 << 20
 )
 
 // Source visits the latest active remote listings in stable name order.
@@ -74,23 +75,50 @@ func encode(body []byte) representation {
 }
 
 type snapshot struct {
-	builtAt time.Time
-	plain   representation
-	gzipped representation
+	builtAt    time.Time
+	entries    int
+	generation int64
+	plain      representation
+	gzipped    representation
 }
 
 // Catalog serves immutable snapshots. Requests never access the database.
 type Catalog struct {
 	current atomic.Pointer[snapshot]
+	metrics *metrics
 }
 
 // Run refreshes immediately and then periodically until the process shuts down.
 func (c *Catalog) Run(ctx context.Context, list Source) {
+	c.run(ctx, refreshInterval, func(ctx context.Context) (*snapshot, error) {
+		return build(ctx, list)
+	})
+}
+
+type refreshFunc func(context.Context) (*snapshot, error)
+
+func (c *Catalog) run(ctx context.Context, interval time.Duration, refresh refreshFunc) {
 	for ctx.Err() == nil {
-		delay := refreshInterval
-		if err := c.refresh(ctx, list); err != nil && ctx.Err() == nil {
+		delay := interval
+		start := time.Now()
+		attempt, cancel := context.WithTimeout(ctx, time.Minute)
+		s, err := refresh(attempt)
+		cancel()
+		if ctx.Err() != nil {
+			return
+		}
+		if c.metrics != nil {
+			c.metrics.observe(time.Since(start), err)
+		}
+		if err != nil {
 			slog.WarnContext(ctx, "AI Catalog refresh failed", "error", err)
-			delay = retryInterval
+			delay = min(retryInterval, interval)
+			if interval < retryInterval && c.current.Load() == nil {
+				delay = 5 * time.Second
+			}
+		} else if s != c.current.Load() {
+			c.current.Store(s)
+			slog.InfoContext(ctx, "AI Catalog refreshed", "entries", s.entries, "generation", s.generation, "bytes", len(s.plain.body), "gzip_bytes", len(s.gzipped.body), "duration", time.Since(start))
 		}
 		select {
 		case <-ctx.Done():
@@ -100,9 +128,7 @@ func (c *Catalog) Run(ctx context.Context, list Source) {
 	}
 }
 
-func (c *Catalog) refresh(ctx context.Context, list Source) error {
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
+func build(ctx context.Context, list Source) (*snapshot, error) {
 	// Encode one card at a time so each replica only needs the snapshot
 	// bytes, not a second copy of the complete registry as Go objects.
 	var buf bytes.Buffer
@@ -118,7 +144,7 @@ func (c *Catalog) refresh(ctx context.Context, list Source) error {
 		}
 		// Abort the refresh instead of publishing a partial document or
 		// growing the buffer without bound on a 1 GiB registry pod.
-		if buf.Len()+len(card)+2 > 128<<20 {
+		if buf.Len()+len(card)+2 > maxSize {
 			return fmt.Errorf("AI Catalog exceeds 128 MiB at entry %d", count+1)
 		}
 		buf.Write(card)
@@ -126,21 +152,25 @@ func (c *Catalog) refresh(ctx context.Context, list Source) error {
 		return nil
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	buf.WriteString(`]}`)
 	body := buf.Bytes()
 	var compressed bytes.Buffer
 	writer := gzip.NewWriter(&compressed)
 	if _, err := writer.Write(body); err != nil {
-		return err
+		return nil, err
 	}
 	if err := writer.Close(); err != nil {
-		return err
+		return nil, err
 	}
-	c.current.Store(&snapshot{builtAt: time.Now(), plain: encode(body), gzipped: encode(compressed.Bytes())})
-	slog.InfoContext(ctx, "AI Catalog refreshed", "entries", count, "bytes", len(body), "gzip_bytes", compressed.Len())
-	return nil
+	return &snapshot{builtAt: time.Now(), entries: count, plain: encode(body), gzipped: encode(compressed.Bytes())}, nil
+}
+
+// Available reports whether a recent complete snapshot has been installed.
+func (c *Catalog) Available() bool {
+	s := c.current.Load()
+	return s != nil && time.Since(s.builtAt) < maxAge
 }
 
 func (c *Catalog) ServeHTTP(w http.ResponseWriter, r *http.Request) {
