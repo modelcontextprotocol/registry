@@ -505,7 +505,8 @@ Configuration keys are namespaced. Set them with `pulumi config set <key> [--sec
 | `mcp-registry:usageCollector` | `"true"` runs the daily [usage collector](#usage-collector); `"false"` retires it | No (hosted stacks only) |
 | `mcp-registry:usageIdentityPhase` | Stages [the migration to keyless usage jobs](#migrating-the-usage-jobs-to-workload-identity) in one hosted stack | No |
 | `mcp-registry:usageCollectorOrganizationAliases` | Names for organizations' own networks in the usage dashboards | No (secret) |
-| `mcp-registry:malwareSweep` | `"true"` creates the [malware sweep](#malware-sweep), daily in production and on demand in staging | No |
+| `mcp-registry:malwareSweep` | `"true"` creates the [malware sweep](#malware-sweep), scheduled in production and on demand in staging | No |
+| `mcp-registry:malwareSweepIntervalHours` | Full scans every `8` or `24` hours. Hosted production selects `8`. | No (default `24`) |
 | `mcp-registry:moderationPreview` | Enable [signed sweep delivery](#automatic-moderation-preview) using a dedicated signing key per stack | No (default off) |
 | `mcp-registry:malwareCheckMode` | What a publish does with a package OSV lists as malware: `report`, `enforce` or `off`; see [The publish-time check](#the-publish-time-check) | No (default: report) |
 | `mcp-registry:sharedAICatalog` | `"true"` enables [shared snapshots](#shared-ai-catalog) when the endpoint is on. Set to `"false"` to resume per-replica builds and keep the bucket managed. | No |
@@ -1173,7 +1174,7 @@ nothing created. `mcp-registry:malwareCheckMode` sets what it does with a match:
 Staging uses `report` and production defaults to it. In this mode, the
 admin `publish` switch can enable refusal for future writes without redeploying.
 Inspect `REGISTRY_MALWARE_PUBLISH_MATCH` for `action=allowed` or `action=refused`.
-The daily sweep checks already published listings. To require refusal
+The scheduled sweep checks already published listings. To require refusal
 independently of runtime controls, set `mcp-registry:malwareCheckMode: enforce`
 in the stack file and deploy. Invalid modes fail the preview.
 
@@ -1247,20 +1248,33 @@ Restart registry pods when rotating the secret so they read the new value.
 To stop submissions, turn off `moderationPreview` and deploy. The last preview
 remains available to admins. The staging CronJob remains suspended until started manually.
 
-### The daily run
+### Scheduled full scans
 
-Production starts at 03:40 UTC. Each run has a 30-minute timeout. Measured in
-production on 2026-11-22, before it asked the package registries, it took just
-under three minutes and about 120 MiB for 281,000 server versions. It reads the
-listing for about two of those minutes. In staging that added at most 0.18 CPU
-to the registry and 0.14 CPU to Postgres, averaged over a minute; in production
-the busiest registry pod briefly reached 0.7 CPU and no replica was added.
+Hosted production starts at 03:40, 11:40 and 19:40 UTC. Staging stays suspended.
+Each run scans all public versions, groups identical package releases for OSV
+and checks availability by distinct package name. The schedule changes neither
+the per-provider concurrency nor any moderation switch.
 
-Asking the package registries comes after that and puts no load on the
-registry. Measured from outside the cluster on the same day, 24,000 packages
-took a little over four minutes, npm being nearly all of it at 32 requests at
-a time. It is given 12 minutes: a package not reached by then is counted as
-`existence_unknown`, and the sweep still succeeds with what OSV said.
+The repeated-missing rule compares consecutive complete signed observations
+6 to 36 hours apart. Eight hours leaves room for variation in completion time.
+The CronJob forbids overlapping scheduled jobs. On the eight-hour schedule a
+start can be at most 30 minutes late and the entire job has a one-hour deadline.
+Even after one missed slot the next normal gap is 16 hours. A manual signed job
+also replaces the previous snapshot and can delay confirmation. Do not send
+partial or OSV-only scans into this sequence.
+
+After changing the schedule, update the [freshness alert](#malware-alerts)
+once a successful run is within the new window. Verify the next scheduled
+runs with `tools/admin/moderation.py automation-runs --limit 3`. Inspect
+completion times, `coverageComplete`, `existenceUnknown`, pauses and action IDs.
+If upstream responses degrade, change `malwareSweepIntervalHours` to `"24"`
+and provision the alerts with `--sweep-interval-hours 24` to restore daily operation.
+The application image can stay pinned during either change.
+
+The sweep has a 30-minute timeout, including up to 12 minutes for package
+availability. Unanswered checks count toward `existence_unknown` and pause
+automatic actions. On 2026-12-15 a full production sweep of about 357,000
+listing versions and 29,400 distinct package names took about eight minutes.
 
 It writes to its log:
 
@@ -1296,7 +1310,7 @@ Cloud Monitoring and never to Discord. Provision/update the alerts with:
 
 ```bash
 python3 tools/admin/configure-malware-alerts.py \
-  --project mcp-registry-prod --cluster mcp-registry-prod --email YOUR_EMAIL --dry-run
+  --project mcp-registry-prod --cluster mcp-registry-prod --email YOUR_EMAIL --sweep-interval-hours 8 --dry-run
 # Review, then rerun without --dry-run.
 ```
 
@@ -1308,14 +1322,14 @@ The script reuses an email channel and updates only its labelled policies:
 | Registry sweep found entries to review (warning) | A sweep's report holds entries, none of them malware: a package that is gone, or an entry that cannot be checked. Also when a package registry left more than a tenth of its packages unanswered, or reported so many missing that it is not believed (`existence_incomplete`), so that a registry that stops answering is not read as one that has lost nothing. |
 | Registry publish named known malware (warning) | A publish or edit logged `REGISTRY_MALWARE_PUBLISH_MATCH`. |
 | Registry moderation needs attention (warning) | Verification reports an exception, a pause, or a commit failure. The log contains counts and a run ID when available. Run the alert provisioning script to install the policy. |
-| Registry malware sweep missing for 25 hours (warning) | No sweep has completed, including complete absence of the success metric. |
+| Registry malware sweep missing (warning) | No success in 10 hours on the eight-hour schedule, or 25 hours on the daily schedule. Also detects a missing metric. |
 
-Exactly one of the first two matches a report that has something in it, so a
-day sends one email about the sweep, with the report's summary in it, and a day
-with nothing to review sends none. Those two and the third close half an hour after
-the line that opened them, because an open alert sends nothing for a further
-match. The staging and production projects both have these policies. The 25-hour freshness
-policy is disabled in staging because operators start its sweeps on demand.
+Each report can match one of the first two alerts. An unresolved finding can
+therefore generate multiple emails per day. Publication and moderation exceptions
+have separate alerts. The log alerts close after half an hour. The freshness
+policy is disabled in staging because its sweeps run on demand. A successful
+manual job also counts toward freshness. Changing the CronJob alone does not
+update Cloud Monitoring.
 
 The first two replace an earlier policy that matched each
 `REGISTRY_MALWARE_SWEEP_HIT` line. The script removes that policy, but only

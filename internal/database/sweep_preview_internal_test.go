@@ -34,11 +34,14 @@ func TestSweepPreviewRequiresConsecutiveEvidence(t *testing.T) {
 		s.ObservedAt = initial.ObservedAt.Add(age)
 		require.Equal(t, 2, buildPreview(s, &initial, rows).Counts[wait])
 	}
-	s.ObservedAt = initial.ObservedAt.Add(24 * time.Hour)
-	p := buildPreview(s, &initial, rows)
-	require.Equal(t, wouldHold, p.Decisions[0].Recommendation)
-	require.Equal(t, wouldRemove, p.Decisions[1].Recommendation)
-	require.Empty(t, p.Paused)
+	// Cover a late job, the normal cadence, a missed job and the daily fallback.
+	for _, gap := range []time.Duration{6*time.Hour + 30*time.Minute, 8 * time.Hour, 16 * time.Hour, 24 * time.Hour} {
+		s.ObservedAt = initial.ObservedAt.Add(gap)
+		p := buildPreview(s, &initial, rows)
+		require.Equal(t, wouldHold, p.Decisions[0].Recommendation)
+		require.Equal(t, wouldRemove, p.Decisions[1].Recommendation)
+		require.Empty(t, p.Paused)
+	}
 	rows[0].Revision++
 	rows[1].UpdatedAt = &s.ObservedAt
 	require.Equal(t, 2, buildPreview(s, &initial, rows).Counts[wait])
