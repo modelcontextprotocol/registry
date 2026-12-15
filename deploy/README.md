@@ -1170,13 +1170,12 @@ nothing created. `mcp-registry:malwareCheckMode` sets what it does with a match:
 | `enforce` | The match is logged and the request is refused with a `400`. |
 | `off` | OSV is not asked. |
 
-It is `report` in staging and not set in production, so both only report. The
-plan is to leave it there for a few days and read what it logs: a match that is
-wrong appears as `REGISTRY_MALWARE_PUBLISH_MATCH action=allowed` without a
-publisher having been turned away, and a match it missed appears in the daily
-sweep. To start refusing, set `mcp-registry:malwareCheckMode: enforce` in the
-stack file; in production that change is a deployment. Any other value fails
-the preview.
+Staging uses `report` and production defaults to it. In this mode, the
+admin `publish` switch can enable refusal for future writes without redeploying.
+Inspect `REGISTRY_MALWARE_PUBLISH_MATCH` for `action=allowed` or `action=refused`.
+The daily sweep checks already published listings. To require refusal
+independently of runtime controls, set `mcp-registry:malwareCheckMode: enforce`
+in the stack file and deploy. Invalid modes fail the preview.
 
 ### What is created
 
@@ -1220,7 +1219,11 @@ The sweep still has no admin token or database access. The key authenticates
 the report body using HMAC-SHA256. It never travels in the request.
 
 The registry verifies proposals after the import transaction releases its locks.
-It stores the results in the latest preview, without applying moderation actions.
+Migration 025 archives verified runs and creates disabled [runtime moderation
+switches](../docs/administration/admin-operations.md#runtime-moderation-controls).
+A fresh signed report can act only on explicitly enabled rules. Wait for all
+replicas to support the controls before enabling any rule. Signed delivery
+continues during an admin pause. The signing key cannot change policy.
 Verification has a 22-second budget. A timeout pauses the batch and sends
 unresolved checks to review. A repeat delivery may finish an incomplete
 verification but cannot overwrite an existing result or a newer snapshot.
@@ -1234,7 +1237,7 @@ Registry environment settings `MCP_REGISTRY_SWEEP_MANUAL` (comma-separated
 `malware`, `broken`, `remove`, `dismiss`), `MCP_REGISTRY_SWEEP_PAUSED`,
 `MCP_REGISTRY_SWEEP_MAX_HOLDS` and `MCP_REGISTRY_SWEEP_MAX_EDITS` simulate
 manual routing, a pause and lower limits. The ceilings are 20 holds and
-100 edits. All settings are preview only.
+100 edits. These settings can restrict the runtime rules and cannot enable them.
 
 Run the staging job once and inspect [the preview](../docs/administration/admin-operations.md#automatic-moderation-preview).
 The job prints its usual log first. It fails on delivery errors, including a
@@ -1304,6 +1307,7 @@ The script reuses an email channel and updates only its labelled policies:
 | Registry sweep found malware (critical) | A sweep's report holds an entry that points at known malware. |
 | Registry sweep found entries to review (warning) | A sweep's report holds entries, none of them malware: a package that is gone, or an entry that cannot be checked. Also when a package registry left more than a tenth of its packages unanswered, or reported so many missing that it is not believed (`existence_incomplete`), so that a registry that stops answering is not read as one that has lost nothing. |
 | Registry publish named known malware (warning) | A publish or edit logged `REGISTRY_MALWARE_PUBLISH_MATCH`. |
+| Registry moderation needs attention (warning) | Verification reports an exception, a pause, or a commit failure. The log contains counts and a run ID when available. Run the alert provisioning script to install the policy. |
 | Registry malware sweep missing for 25 hours (warning) | No sweep has completed, including complete absence of the success metric. |
 
 Exactly one of the first two matches a report that has something in it, so a

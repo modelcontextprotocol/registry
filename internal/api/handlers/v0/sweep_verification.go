@@ -83,7 +83,7 @@ func verifySweep(ctx context.Context, store database.ModerationStore, registry s
 		result.Paused = append(result.Paused, "verification timed out")
 		result.NeedsAttention = true
 	}
-	return store.SaveSweepVerification(ctx, result)
+	return store.SaveSweepVerification(ctx, result, service.LatestVersion)
 }
 
 func summarizeSweep(plan *database.SweepPreview, results []database.VerifiedDecision, open map[int64]database.SweepFinding, cfg *config.Config) *database.SweepVerification {
@@ -191,6 +191,9 @@ func (v *sweepVerifier) advisory(ctx context.Context, f malware.Finding, d *data
 		for _, pkg := range entry.Server.Packages {
 			if affected[pkg.Version] && pkg.RegistryType == f.RegistryType && pkg.Identifier == f.Package && publicSource(pkg) {
 				matches[[2]string{entry.Server.Version, pkg.Version}] = true
+				if entry.Server.Version == f.Version && pkg.Version == f.PackageVersion && entry.Meta.Official != nil {
+					d.ListingUpdatedAt = &entry.Meta.Official.UpdatedAt
+				}
 			}
 		}
 	}
@@ -224,6 +227,7 @@ func (v *sweepVerifier) broken(ctx context.Context, row database.SweepDecision, 
 		d.Reason = "Listing changed or package ambiguous"
 		return
 	}
+	d.ListingUpdatedAt = &meta.UpdatedAt
 	if row.Recommendation == previewHold && len(entry.Server.Remotes) == 0 {
 		d.Recommendation, d.Reason = previewHold, "Only installation option still missing"
 		return

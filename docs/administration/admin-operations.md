@@ -35,7 +35,7 @@ Sign in with `tools/admin/auth.sh` and export `REGISTRY_TOKEN`. To review hosted
 
 `queue` imports the last seven days on its first run. Subsequent runs resume from the shared registry checkpoint with a day of overlap. Use `queue --days 30` to import older retained reports, `queue --no-sync` to read the stored queue, and `--all` to include reviewed findings. Production and staging have separate queues. Set `REGISTRY_URL` to select staging.
 
-The importer checks each report’s finding count, reads individual pod log entries for truncated reports, and warns about incomplete sweep coverage. An open finding stays open until a moderator records a decision. Verify the current listing and upstream evidence before taking action, including when reviewing older reports.
+The importer checks each report’s finding count, reads individual pod log entries for truncated reports, and warns about incomplete sweep coverage. An open finding stays open until a moderator or an enabled automation rule records a decision. Verify the current listing and upstream evidence before taking action, including when reviewing older reports.
 
 After acting or deciding to dismiss a finding, record the ID and revision shown in the queue:
 
@@ -84,7 +84,38 @@ Read the nested `verification` for the registry’s second pass. If this field i
 - Check `needsAttention`, `additionalAffectedVersions` and `newOpenIds` for exceptions. A confirmed malware match always requires attention.
 - Hosted checks require a configured trusted host. A zero in `hostedStatus` means the address was ineligible or unreachable. Only a 2xx response supports a removal proposal. The result includes the removal revision for comparison. Always request a fresh preview before a manual edit.
 
-This snapshot never applies changes or closes findings. Subsequent moderator decisions appear in `queue --no-sync`. The next signed sweep replaces the snapshot. Use the existing commands below for a fresh dismissal preview.
+Reading a snapshot never applies changes. New installations start in preview mode. An enabled rule can act only during fresh signed delivery. Check `verification.applied` and individual `actionId` fields to distinguish actual changes from proposals. Subsequent moderator decisions appear in `queue --no-sync`.
+
+### Runtime moderation controls
+
+Migration 025 starts every runtime switch off. No date, deployment, old report or log import activates a rule. The registry reads the shared policy without a restart. Sign in as a global editor and select the intended registry before making changes.
+
+```bash
+./tools/admin/moderation.py automation-policy
+./tools/admin/moderation.py automation-runs --limit 7
+./tools/admin/moderation.py automation-rule broken on
+```
+
+All three commands above are read-only. The last prints the current revision and proposed switches. Review them before repeating the command with `--apply-revision REVISION --reason "reason for change"`. Each write changes one switch. A stale revision returns 409. Inspect the new policy before retrying.
+
+| Switch | Effect when enabled |
+| --- | --- |
+| `pause` | Suspend all runtime rules while keeping their settings and continuing signed verification. Use `automation-rule pause on` with the reviewed revision and reason to stop, then `pause off` to resume. |
+| `malware` | Hold only an observed active listing with a current advisory naming the exact public package release. Additional affected versions pause the batch. Stale malware findings require manual review. |
+| `broken` | Hold an unchanged active version whose sole install option is still unavailable after two matching complete observations and a fresh upstream check. |
+| `remove` | Remove the single broken package after validating the remaining listing and obtaining a trusted 2xx. Preserve every hosted URL. |
+| `dismiss` | Close a non-malware finding only if the listing or reference is still absent under the publication lock. |
+| `publish` | In registry validation mode with the deployment set to report, refuse publishes and edits matching the existing OSV malware check. Explicit deployment modes `off` and `enforce` remain authoritative. An unavailable OSV service still falls back to daily scanning. |
+
+Policy changes affect subsequent requests. A change during verification pauses the report. Incomplete checks, unknown package availability, new findings outside the snapshot, stale evidence and exhausted limits stop the batch. The rolling 24-hour ceilings are 20 automatic holds, 100 edits and 100 dismissals. Lower configured limits also apply. Manual routing stays in force. A changed listing or finding is deferred individually. Database failures roll back the entire action batch.
+
+#### Review and recover
+
+Read `automation-runs` for the private decision history since migration 025. Page backwards with `--before RUN_ID`. Check the policy, pauses, finding revisions, deferred reasons and action IDs. The original observation stays immutable. Use `history` for later policy changes and reversals. Keep the output private.
+
+Review the exact action and confirm that restoring a previously flagged version or reference is safe. Run `./tools/admin/moderation.py automation-undo ACTION_ID --reason "reason for reversal"` to undo that one change. This restores the previous status or package data where applicable and reopens the finding. A subsequent edit or review revision prevents recovery with an HTTP 409. The reopened revision requires manual review, even on a later sweep. After a publication refusal, the publisher can retry once the cause is resolved.
+
+Before enabling a rule, compare its proposals against independent checks and exercise an isolated positive case, an ambiguous case, an emergency pause and recovery. Verify alert delivery and the audit trail. Keep rules without sufficient evidence in preview.
 
 ### Rehearse moderation rules
 

@@ -269,6 +269,18 @@ def main():
     queue.add_argument("--all", action="store_true", help="Include reviewed findings")
     commands.add_parser("summary", help="Summarize the latest hosted sweep and current review decisions")
     commands.add_parser("automation-preview", help="Read the last automatic sweep plan without syncing or applying it")
+    commands.add_parser("automation-policy", help="Read the current policy and revision")
+    rule = commands.add_parser("automation-rule", help="Preview one switch, or apply with the reviewed revision")
+    rule.add_argument("rule", choices=("malware", "broken", "remove", "dismiss", "publish", "pause"))
+    rule.add_argument("state", choices=("on", "off"))
+    rule.add_argument("--apply-revision", type=int)
+    rule.add_argument("--reason")
+    runs = commands.add_parser("automation-runs", help="Read archived decisions, exceptions and action IDs")
+    runs.add_argument("--before", type=int)
+    runs.add_argument("--limit", type=int, default=7)
+    undo = commands.add_parser("automation-undo", help="Reopen a finding and undo an unchanged automatic action")
+    undo.add_argument("action_id", type=int)
+    undo.add_argument("--reason", required=True)
     dismiss = commands.add_parser("dismiss-stale", help="Preview or apply stale finding dismissals")
     mode = dismiss.add_mutually_exclusive_group(required=True)
     mode.add_argument("--preview", type=Path, metavar="FILE", help="Print and save the exact eligible findings")
@@ -300,6 +312,27 @@ def main():
         if not args.no_sync:
             sync(url, token, args.days)
         pages(url, token, args.command, args.all)
+    elif args.command == "automation-policy":
+        print(json.dumps(api(url, token, "automation-policy"), indent=2))
+    elif args.command == "automation-rule":
+        enabled = args.state == "on"
+        if args.apply_revision is None:
+            current = api(url, token, "automation-policy")
+            print(json.dumps({"current": current, "proposed": {**current["rules"], args.rule: enabled}}, indent=2))
+        else:
+            if not (args.reason or "").strip():
+                parser.error("--reason is required for policy changes")
+            print(json.dumps(api(url, token, "automation-policy", {
+                "revision": args.apply_revision, "rule": args.rule, "enabled": enabled, "reason": args.reason
+            }), indent=2))
+    elif args.command == "automation-runs":
+        path = f"automation-runs?limit={args.limit}"
+        if args.before is not None:
+            path += f"&before={args.before}"
+        print(json.dumps(api(url, token, path), indent=2))
+    elif args.command == "automation-undo":
+        api(url, token, "automation-undo", {"actionId": args.action_id, "reason": args.reason})
+        print(f"Reversed action {args.action_id} and reopened the finding for review.")
     elif args.command == "automation-preview":
         print(json.dumps(api(url, token, "sweep-preview"), indent=2))
     elif args.command == "summary":

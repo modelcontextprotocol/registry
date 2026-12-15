@@ -67,3 +67,25 @@ class SweepCommandsTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 mod.apply_dismissals(mod.PROD, "token", file)
             self.assertFalse(seen)
+
+    def test_switch_preview_is_read_only(self):
+        current = {"revision": 4, "rules": {"broken": False, "pause": True}}
+        output = io.StringIO()
+        with patch.dict(mod.os.environ, REGISTRY_TOKEN="test", REGISTRY_URL=mod.PROD), \
+                patch.object(mod, "api", return_value=current) as api, \
+                patch("sys.argv", ["moderation", "automation-rule", "broken", "on"]), redirect_stdout(output):
+            mod.main()
+        api.assert_called_once_with(mod.PROD, "test", "automation-policy")
+        self.assertEqual(json.loads(output.getvalue())["proposed"], {"broken": True, "pause": True})
+
+    def test_switch_change_requires_revision_and_reason(self):
+        args = ["moderation", "automation-rule", "pause", "on", "--apply-revision", "9"]
+        with patch.dict(mod.os.environ, REGISTRY_TOKEN="test", REGISTRY_URL=mod.PROD), \
+                patch.object(mod, "api", return_value={}) as api, redirect_stdout(io.StringIO()):
+            with patch("sys.argv", args), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                mod.main()
+            api.assert_not_called()
+            with patch("sys.argv", args + ["--reason", "emergency"]):
+                mod.main()
+        api.assert_called_once_with(mod.PROD, "test", "automation-policy",
+                                    {"revision": 9, "rule": "pause", "enabled": True, "reason": "emergency"})

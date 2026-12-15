@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -64,6 +65,7 @@ func RegisterSweepPreview(api huma.API, prefix string, mgr *auth.JWTManager, sto
 			return nil, huma.Error503ServiceUnavailable("Could not record sweep report")
 		}
 		if err := verifySweep(ctx, store, registry, cfg, s.ObservedAt); err != nil {
+			slog.WarnContext(ctx, "REGISTRY_MODERATION_EXCEPTION", "reason", "verification or commit failed")
 			return nil, huma.Error503ServiceUnavailable("Could not verify sweep preview")
 		}
 		return &struct{}{}, nil

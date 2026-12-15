@@ -18,7 +18,7 @@ import (
 
 func TestSignedSweepReport(t *testing.T) {
 	key := strings.Repeat("a", 32)
-	mux, admin := parityWithSigningKey(t, false, key)
+	mux, admin := parityWithSigningKey(t, false, key, "")
 	server := httptest.NewServer(mux)
 	defer server.Close()
 	const preview = "/v0.1/admin/sweep-preview"
