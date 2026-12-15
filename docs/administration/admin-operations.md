@@ -80,6 +80,16 @@ Check `observedAt` and `paused` first. The plan flags incomplete coverage, a rep
 
 This snapshot never applies changes or closes findings. Subsequent moderator decisions appear in `queue --no-sync`. The next signed sweep replaces the snapshot. Use the existing commands below for a fresh dismissal preview.
 
+### Rehearse moderation rules
+
+Run `python3 tools/admin/verify_preview.py` using the same login to evaluate the latest signed preview against the open queue and current upstream evidence. This local command has no apply mode. Each decision records the exact finding and revision. A nonempty `paused` list stops the entire proposed batch. `needsAttention` flags malware, changed or ambiguous evidence, unrepresented open findings and paused batches.
+
+- For malware, check explicit versions in current OSV records and compare every public version of that server. `additionalAffectedVersions` identifies listings outside the proposed holds. An advisory range alone always requires review.
+- For a broken package, recheck upstream metadata and the live listing. A proposed edit also needs a successful package-removal preview. Hosted probes are off by default. Pass `--remote-host` once per trusted hostname for an unauthenticated HTTPS HEAD check. Only public addresses on port 443 are eligible. The check never follows redirects. A 2xx confirms HTTP reachability only. Authentication challenges require review.
+- For a dismissal, recheck eligibility against the saved finding revision. Skip items that a moderator has already closed.
+
+Use `--manual malware`, `--manual broken`, `--manual remove` or `--manual dismiss` to send individual rules to review. Try smaller batch limits with `--max-holds` and `--max-edits`, or simulate a stop with `--pause`. These settings affect one rehearsal only. Keep the output private because it contains moderation evidence.
+
 ### Preview and dismiss stale findings
 
 First run `summary` or `queue` to import the latest report. Preview the stored open queue and save it to a new file:
