@@ -9,11 +9,14 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/modelcontextprotocol/registry/internal/auth"
+	"github.com/modelcontextprotocol/registry/internal/config"
 	"github.com/modelcontextprotocol/registry/internal/database"
 	"github.com/modelcontextprotocol/registry/internal/malware"
+	"github.com/modelcontextprotocol/registry/internal/service"
 )
 
-func RegisterSweepPreview(api huma.API, prefix string, mgr *auth.JWTManager, store database.ModerationStore, key string) {
+func RegisterSweepPreview(api huma.API, prefix string, mgr *auth.JWTManager, store database.ModerationStore, registry service.RegistryService, cfg *config.Config) {
+	key := cfg.SweepSigningKey
 	type previewInput struct {
 		Authorization string `header:"Authorization" required:"true"`
 	}
@@ -30,6 +33,10 @@ func RegisterSweepPreview(api huma.API, prefix string, mgr *auth.JWTManager, sto
 		}
 		if time.Since(plan.ObservedAt) > 36*time.Hour {
 			plan.Paused = append(plan.Paused, "stale report")
+		}
+		if v := plan.Verification; v != nil && time.Since(v.ObservedAt) > 26*time.Hour {
+			v.Paused = append(v.Paused, "late sweep")
+			v.NeedsAttention = true
 		}
 		return privateResponse(plan), nil
 	})
@@ -55,6 +62,9 @@ func RegisterSweepPreview(api huma.API, prefix string, mgr *auth.JWTManager, sto
 		}
 		if err := store.RecordSweep(ctx, s); err != nil {
 			return nil, huma.Error503ServiceUnavailable("Could not record sweep report")
+		}
+		if err := verifySweep(ctx, store, registry, cfg, s.ObservedAt); err != nil {
+			return nil, huma.Error503ServiceUnavailable("Could not verify sweep preview")
 		}
 		return &struct{}{}, nil
 	})

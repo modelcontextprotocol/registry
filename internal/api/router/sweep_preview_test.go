@@ -52,6 +52,11 @@ func TestSignedSweepReport(t *testing.T) {
 	var plan database.SweepPreview
 	require.NoError(t, json.Unmarshal([]byte(get(preview)), &plan))
 	require.True(t, plan.CoverageComplete)
+	require.NotNil(t, plan.Verification)
+	require.True(t, plan.Verification.PreviewOnly)
+	require.True(t, plan.ObservedAt.Equal(plan.Verification.ObservedAt))
+	require.Equal(t, map[string]int{"wait": 1}, plan.Verification.Counts)
+	require.False(t, plan.Verification.NeedsAttention)
 	require.Len(t, plan.Decisions, 1)
 	require.True(t, plan.Decisions[0].Observed)
 	require.Equal(t, "wait", plan.Decisions[0].Recommendation)
@@ -69,6 +74,9 @@ func TestSignedSweepReport(t *testing.T) {
 	s.Entries[0].Package = "absent"
 	require.NoError(t, s.Send(ctx, key))
 	require.Contains(t, get(preview), "would-dismiss")
+	var stale database.SweepPreview
+	require.NoError(t, json.Unmarshal([]byte(get(preview)), &stale))
+	require.Equal(t, 1, stale.Verification.Counts["would-dismiss"])
 	require.Contains(t, get(findings), "absent")
 	s.ObservedAt = s.ObservedAt.Add(time.Second)
 	s.Entries = nil
@@ -77,6 +85,10 @@ func TestSignedSweepReport(t *testing.T) {
 	s.Complete = false
 	require.NoError(t, s.Send(ctx, key))
 	require.Contains(t, get(preview), "incomplete coverage")
+	var incomplete database.SweepPreview
+	require.NoError(t, json.Unmarshal([]byte(get(preview)), &incomplete))
+	require.True(t, incomplete.Verification.NeedsAttention)
+	require.Contains(t, incomplete.Verification.Paused, "incomplete coverage")
 	require.Contains(t, get(findings), "absent")
 }
 

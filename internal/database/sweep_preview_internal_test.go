@@ -123,3 +123,23 @@ func TestSweepPreviewPersistsWithoutApplying(t *testing.T) {
 	require.Len(t, queue, 2)
 	require.EqualValues(t, 1, queue[0].Revision)
 }
+
+func TestVerificationStaysWithItsSnapshot(t *testing.T) {
+	ctx := t.Context()
+	db := NewTestDB(t).(*PostgreSQL)
+	s, _ := previewFixture(1)
+	first := s.ObservedAt
+	require.NoError(t, db.RecordSweep(ctx, s))
+	s.ObservedAt = first.Add(time.Hour)
+	require.NoError(t, db.RecordSweep(ctx, s))
+	require.NoError(t, db.SaveSweepVerification(ctx, &SweepVerification{ObservedAt: first, PreviewOnly: true}))
+	plan, err := db.LatestSweepPreview(ctx)
+	require.NoError(t, err)
+	require.Nil(t, plan.Verification)
+	require.NoError(t, db.SaveSweepVerification(ctx, &SweepVerification{ObservedAt: s.ObservedAt, PreviewOnly: true, NeedsAttention: true}))
+	require.NoError(t, db.SaveSweepVerification(ctx, &SweepVerification{ObservedAt: s.ObservedAt, PreviewOnly: true}))
+	plan, err = db.LatestSweepPreview(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, plan.Verification)
+	require.True(t, plan.Verification.NeedsAttention)
+}

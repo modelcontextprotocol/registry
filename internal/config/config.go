@@ -55,10 +55,15 @@ type Config struct {
 
 	// Malware checks against OSV.dev. MalwareCheckMode applies on publish and
 	// edit, and only where EnableRegistryValidation is on.
-	MalwareCheckMode        string `env:"MALWARE_CHECK_MODE" envDefault:"report"`
-	OSVAPIURL               string `env:"OSV_API_URL" envDefault:"https://api.osv.dev"`
-	SweepSigningKey         string `env:"SWEEP_SIGNING_KEY"`
-	MalwareSweepRegistryURL string `env:"MALWARE_SWEEP_REGISTRY_URL" envDefault:"https://registry.modelcontextprotocol.io"`
+	MalwareCheckMode        string   `env:"MALWARE_CHECK_MODE" envDefault:"report"`
+	OSVAPIURL               string   `env:"OSV_API_URL" envDefault:"https://api.osv.dev"`
+	SweepTrustedHosts       []string `env:"SWEEP_TRUSTED_HOSTS"`
+	SweepManual             []string `env:"SWEEP_MANUAL"`
+	SweepPaused             bool     `env:"SWEEP_PAUSED"`
+	SweepMaxHolds           int      `env:"SWEEP_MAX_HOLDS" envDefault:"20"`
+	SweepMaxEdits           int      `env:"SWEEP_MAX_EDITS" envDefault:"100"`
+	SweepSigningKey         string   `env:"SWEEP_SIGNING_KEY"`
+	MalwareSweepRegistryURL string   `env:"MALWARE_SWEEP_REGISTRY_URL" envDefault:"https://registry.modelcontextprotocol.io"`
 	// MalwareSweepMissingPackages has the sweep also ask each package's own
 	// registry whether the package still exists.
 	MalwareSweepMissingPackages bool `env:"MALWARE_SWEEP_MISSING_PACKAGES" envDefault:"true"`
