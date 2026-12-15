@@ -67,7 +67,7 @@ The `scanned_artifact_digest` binds the verdict to exact bytes, and `scan_scope`
 
 `verdict` is one of `clean`, `warnings`, `findings`, or `inconclusive`. `inconclusive` is first-class: it covers reports that cannot bind to the current artifact, use an unsupported package type, or omit handler-side checks, and these should not collapse into `clean` or `findings`. When `verdict` is `inconclusive`, `inconclusive_reason` carries one of `artifact_digest_mismatch`, `unsupported_package_type`, `scope_excludes_handler_validation`, `evidence_unavailable`, or `stale_scan`.
 
-`attestation` distinguishes who asserts the receipt: `publisher-asserted` (self-asserted by the publisher), `registry-attested`, or `third-party-attested`. Signatures are intentionally left out of this version; `attestation` together with `evidence_digest` provides a verifiability hook without pulling in key distribution.
+`attestation` distinguishes who asserts the receipt: `publisher-asserted` (self-asserted by the publisher), `registry-attested`, or `third-party-attested`. The value is a claim made by the receipt and is not verifiable from the receipt alone: `evidence_digest` only lets a consumer check that the evidence matches the receipt, not who produced either. Signatures are intentionally left out of this version. Consumers MUST treat `registry-attested` and `third-party-attested` as `publisher-asserted` unless they have verified the attesting party by other means.
 
 This extension describes only what evidence was checked. A server's declared capability posture (what authority it exposes) is a separate concern and is not part of a scan receipt.
 

@@ -1108,7 +1108,7 @@ components:
           example: "sha256:7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069"
         attestation:
           type: string
-          description: "Who asserts the receipt. 'publisher-asserted' is self-asserted by the publisher (for example, carried under the publisher-provided extension); 'registry-attested' and 'third-party-attested' are asserted by the registry or an independent party. Signatures are intentionally left out of this version; attestation plus evidence_digest carry verifiability first."
+          description: "Who asserts the receipt. 'publisher-asserted' is self-asserted by the publisher (for example, carried under the publisher-provided extension); 'registry-attested' and 'third-party-attested' are asserted by the registry or an independent party. This value is a claim made by the receipt and is not verifiable from the receipt alone: evidence_digest only lets a consumer check that the evidence matches the receipt, not who produced either. Signatures are intentionally left out of this version. Consumers MUST treat 'registry-attested' and 'third-party-attested' as 'publisher-asserted' unless they have verified the attesting party by other means."
           enum:
             - "publisher-asserted"
             - "registry-attested"

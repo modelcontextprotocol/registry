@@ -423,7 +423,7 @@
       "description": "A scanner-neutral, evidence-scoped security scan receipt. Binds a verdict to the exact scanner, rule set, policy profile, and scanned artifact digest that produced it, so downstream tools can reject stale or unjoinable reports without the registry trusting any single scanner. Capability posture (what authority a server declares or exposes) is intentionally out of scope here and may be modeled as a separate sibling extension; a receipt answers only 'what evidence was checked'.",
       "properties": {
         "attestation": {
-          "description": "Who asserts the receipt. 'publisher-asserted' is self-asserted by the publisher (for example, carried under the publisher-provided extension); 'registry-attested' and 'third-party-attested' are asserted by the registry or an independent party. Signatures are intentionally left out of this version; attestation plus evidence_digest carry verifiability first.",
+          "description": "Who asserts the receipt. 'publisher-asserted' is self-asserted by the publisher (for example, carried under the publisher-provided extension); 'registry-attested' and 'third-party-attested' are asserted by the registry or an independent party. This value is a claim made by the receipt and is not verifiable from the receipt alone: evidence_digest only lets a consumer check that the evidence matches the receipt, not who produced either. Signatures are intentionally left out of this version. Consumers MUST treat 'registry-attested' and 'third-party-attested' as 'publisher-asserted' unless they have verified the attesting party by other means.",
           "enum": [
             "publisher-asserted",
             "registry-attested",
