@@ -1,9 +1,6 @@
 package database
 
-import (
-	"context"
-	"time"
-)
+import "time"
 
 type SweepPolicy struct {
 	MaxHolds     int      `json:"maxHolds"`
@@ -13,6 +10,10 @@ type SweepPolicy struct {
 }
 
 type VerifiedDecision struct {
+	ListingUpdatedAt *time.Time  `json:"listingUpdatedAt,omitempty"`
+	ActionID         int64       `json:"actionId,omitempty"`
+	Rule             string      `json:"rule,omitempty"`
+	Deferred         string      `json:"deferred,omitempty"`
 	ID               int64       `json:"id"`
 	Revision         int64       `json:"revision"`
 	Server           string      `json:"server"`
@@ -25,6 +26,9 @@ type VerifiedDecision struct {
 }
 
 type SweepVerification struct {
+	RunID                      int64              `json:"runId,omitempty"`
+	Controls                   *AutomationPolicy  `json:"controls,omitempty"`
+	Applied                    int                `json:"applied"`
 	PreviewOnly                bool               `json:"previewOnly"`
 	ObservedAt                 time.Time          `json:"observedAt"`
 	Policy                     SweepPolicy        `json:"policy"`
@@ -34,12 +38,4 @@ type SweepVerification struct {
 	AdditionalAffectedVersions [][2]string        `json:"additionalAffectedVersions" nullable:"false"`
 	NewOpenIDs                 []int64            `json:"newOpenIds" nullable:"false"`
 	NeedsAttention             bool               `json:"needsAttention"`
-}
-
-// SaveSweepVerification attaches results only to the same snapshot. A newer
-// sweep or a concurrent completion wins, even if an old request finishes last.
-func (db *PostgreSQL) SaveSweepVerification(ctx context.Context, result *SweepVerification) error {
-	_, err := db.pool.Exec(ctx, `UPDATE sweep_preview SET plan=jsonb_set(plan,'{verification}',$2::jsonb)
- WHERE plan->>'observedAt'=$1 AND NOT (plan ? 'verification')`, result.ObservedAt.Format(time.RFC3339Nano), result)
-	return err
 }

@@ -67,6 +67,7 @@ func RegisterModerationEndpoints(api huma.API, prefix string, mgr *auth.JWTManag
 		return privateResponse(historyPage{rows, count}), nil
 	})
 	registerSweepEndpoints(api, prefix, mgr, store)
+	registerAutomation(api, prefix, mgr, store)
 }
 
 func registerSweepEndpoints(api huma.API, prefix string, mgr *auth.JWTManager, store database.ModerationStore) {

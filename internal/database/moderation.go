@@ -15,7 +15,7 @@ import (
 )
 
 type ModerationStore interface {
-	SaveSweepVerification(context.Context, *SweepVerification) error
+	AutomationStore
 	RecordSweep(context.Context, malware.Submission) error
 	LatestSweepPreview(context.Context) (*SweepPreview, error)
 	NamespaceBlockStore

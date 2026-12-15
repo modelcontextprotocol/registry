@@ -15,6 +15,7 @@ import (
 // SweepPreview is a point-in-time recommendation. It cannot be submitted
 // as a review, listing edit or takedown.
 type SweepPreview struct {
+	PolicyRevision   int64              `json:"policyRevision,omitempty"`
 	Verification     *SweepVerification `json:"verification,omitempty"`
 	ObservedAt       time.Time          `json:"observedAt"`
 	PreviousAt       *time.Time         `json:"previousAt,omitempty"`
@@ -68,6 +69,9 @@ func (db *PostgreSQL) RecordSweep(ctx context.Context, s malware.Submission) err
 			return err
 		}
 		plan := buildPreview(s, prior, open)
+		if err := tx.QueryRow(ctx, "SELECT revision FROM moderation_policy").Scan(&plan.PolicyRevision); err != nil {
+			return err
+		}
 		_, err = tx.Exec(ctx, "UPDATE sweep_preview SET plan=$1", plan)
 		return err
 	})
@@ -82,10 +86,11 @@ type previewRow struct {
 }
 
 const (
-	wouldHold   = "would-hold"
-	wouldRemove = "would-remove-reference"
-	review      = "review"
-	wait        = "wait"
+	wouldDismiss = "would-dismiss"
+	wouldHold    = "would-hold"
+	wouldRemove  = "would-remove-reference"
+	review       = "review"
+	wait         = "wait"
 )
 
 func buildPreview(s malware.Submission, prior *SweepPreview, open []previewRow) SweepPreview {
@@ -132,7 +137,7 @@ func buildPreview(s malware.Submission, prior *SweepPreview, open []previewRow) 
 // Only adjacent complete scans count. Retry bursts and gaps longer than
 // the daily schedule cannot confirm a missing package.
 func priorCandidates(prior *SweepPreview, at time.Time) map[int64]int64 {
-	if prior == nil || !prior.CoverageComplete || at.Sub(prior.ObservedAt) < 6*time.Hour || at.Sub(prior.ObservedAt) > 36*time.Hour {
+	if prior == nil || !prior.CoverageComplete || prior.ExistenceUnknown != 0 || at.Sub(prior.ObservedAt) < 6*time.Hour || at.Sub(prior.ObservedAt) > 36*time.Hour {
 		return nil
 	}
 	revisions := map[int64]int64{}
@@ -148,7 +153,7 @@ func (r previewRow) recommend(observed, complete, repeated bool, matches int) (s
 	f := r.Evidence
 	switch {
 	case r.Listing == nil || !f.ReferencesPackage(r.Listing.Packages):
-		return "would-dismiss", "Listing or package reference is no longer public."
+		return wouldDismiss, "Listing or package reference is no longer public."
 	case f.Reason == malware.ReasonMalware:
 		return "verify-malware", "Confirm the exact affected release against the current advisory."
 	case f.Reason == malware.ReasonUnchecked:

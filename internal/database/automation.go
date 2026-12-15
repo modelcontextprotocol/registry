@@ -1,0 +1,288 @@
+package database
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"reflect"
+	"slices"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/modelcontextprotocol/registry/internal/malware"
+	apiv0 "github.com/modelcontextprotocol/registry/pkg/api/v0"
+	"github.com/modelcontextprotocol/registry/pkg/model"
+)
+
+const automationActor = "registry:signed-sweep"
+
+// Only conflicts detected before the first write can be skipped. Any failure
+// once a write starts aborts the transaction, including all earlier actions.
+var errDeferred = errors.New("automation candidate changed")
+
+// SaveSweepVerification is only called by the signed ingestion path. No stored
+// preview can be replayed as a command. Serialize policy changes and delivery,
+// and commit any actions, reviews, recovery data and verified plan together.
+func (db *PostgreSQL) SaveSweepVerification(ctx context.Context, result *SweepVerification, choose LatestSelector) error {
+	var committed bool
+	err := db.InTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		var plan *SweepPreview
+		if err := tx.QueryRow(ctx, "SELECT plan FROM sweep_preview FOR UPDATE").Scan(&plan); err != nil {
+			return err
+		}
+		if plan == nil || plan.Verification != nil || !plan.ObservedAt.Equal(result.ObservedAt) {
+			return nil
+		}
+		p, err := readPolicy(ctx, tx, true)
+		if err != nil {
+			return err
+		}
+		result.Controls = &p
+		result.PreviewOnly = true
+		result.Applied = 0
+		for i := range result.Decisions {
+			result.Decisions[i].ActionID = 0
+		}
+		plan.Verification = result
+		if err := tx.QueryRow(ctx, "INSERT INTO moderation_runs(observed_at,plan) VALUES($1,$2) RETURNING id", plan.ObservedAt.Format(time.RFC3339Nano), plan).Scan(&result.RunID); err != nil {
+			return err
+		}
+		if err := db.processDecisions(ctx, tx, plan, choose); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "UPDATE moderation_runs SET plan=$1 WHERE id=$2", plan, result.RunID); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, "UPDATE sweep_preview SET plan=$1", plan)
+		committed = err == nil
+		return err
+	})
+	if err == nil && committed && result.NeedsAttention {
+		slog.WarnContext(ctx, "REGISTRY_MODERATION_EXCEPTION", "run", result.RunID, "paused", len(result.Paused), "reviews", result.Counts[review], "applied", result.Applied)
+	}
+	return err
+}
+
+func ruleFor(row SweepDecision, d VerifiedDecision) string {
+	switch {
+	case row.Recommendation == wouldDismiss && d.Recommendation == wouldDismiss && row.Evidence.Reason != malware.ReasonMalware:
+		return RuleDismiss
+	case !row.Observed:
+		return ""
+	case row.Recommendation == "verify-malware" && d.Recommendation == wouldHold && row.Evidence.Reason == malware.ReasonMalware:
+		return RuleMalware
+	case row.Recommendation == wouldHold && d.Recommendation == wouldHold:
+		return RuleBroken
+	case row.Recommendation == wouldRemove && d.Recommendation == wouldRemove:
+		return RuleRemove
+	default:
+		return ""
+	}
+}
+
+func pauseReason(plan *SweepPreview) string {
+	v := plan.Verification
+	switch {
+	case v.Controls.Rules[RulePause]:
+		return "admin pause"
+	case plan.PolicyRevision != v.Controls.Revision || (v.Controls.Revision > 1 && plan.ObservedAt.Before(v.Controls.ChangedAt)):
+		return "policy changed since observation"
+	case !plan.CoverageComplete || plan.ExistenceUnknown != 0 || len(plan.Decisions) != len(v.Decisions):
+		return "incomplete observations"
+	case time.Since(plan.ObservedAt) > 10*time.Minute || time.Until(plan.ObservedAt) > time.Minute:
+		return "expired verification"
+	case len(v.NewOpenIDs) > 0 || len(v.AdditionalAffectedVersions) > 0:
+		return "unverified additional findings"
+	}
+	return ""
+}
+
+// Restrict aggregate impact across consecutive runs, including retries with
+// a new timestamp. Undo does not replenish the budget.
+func withinLimits(ctx context.Context, tx pgx.Tx, v *SweepVerification) (bool, error) {
+	var holds, edits, dismissals int
+	err := tx.QueryRow(ctx, `SELECT count(*) FILTER(WHERE rule IN ('malware','broken')),
+ count(*) FILTER(WHERE rule='remove'),count(*) FILTER(WHERE rule='dismiss')
+ FROM moderation_actions WHERE acted_at>now()-interval '24 hours'`).Scan(&holds, &edits, &dismissals)
+	if err != nil {
+		return false, err
+	}
+	for _, d := range v.Decisions {
+		if !v.Controls.Enabled(d.Rule) {
+			continue
+		}
+		switch d.Rule {
+		case RuleMalware, RuleBroken:
+			holds++
+		case RuleRemove:
+			edits++
+		case RuleDismiss:
+			dismissals++
+		}
+	}
+	return holds <= min(20, v.Policy.MaxHolds) && edits <= min(100, v.Policy.MaxEdits) && dismissals <= 100, nil
+}
+
+func (db *PostgreSQL) processDecisions(ctx context.Context, tx pgx.Tx, plan *SweepPreview, choose LatestSelector) error {
+	v := plan.Verification
+	if reason := pauseReason(plan); reason != "" {
+		v.Paused = append(v.Paused, reason)
+	}
+	if len(v.Paused) > 0 {
+		v.NeedsAttention = true
+		return nil
+	}
+	for i, row := range plan.Decisions {
+		d := &v.Decisions[i]
+		if d.ID != row.ID || d.Revision != row.Revision || d.Server != row.Evidence.Server || d.Version != row.Evidence.Version {
+			return ErrFindingChanged
+		}
+		d.Rule = ruleFor(row, *d)
+		if d.Rule == "" && slices.Contains([]string{wouldHold, wouldRemove, wouldDismiss}, d.Recommendation) {
+			d.Deferred = "Requires individual review"
+			v.NeedsAttention = true
+		}
+	}
+	ok, err := withinLimits(ctx, tx, v)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		v.Paused = append(v.Paused, "24-hour action limit")
+		v.NeedsAttention = true
+		return nil
+	}
+	for i, row := range plan.Decisions {
+		d := &v.Decisions[i]
+		if d.Rule == "" || !v.Controls.Enabled(d.Rule) {
+			continue
+		}
+		err := db.applyVerified(ctx, tx, v.RunID, row, d, choose)
+		if errors.Is(err, errDeferred) {
+			d.Deferred = "Finding or listing changed, or a previous action was reversed"
+			v.NeedsAttention = true
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		v.PreviewOnly = false
+		v.Applied++
+	}
+	return nil
+}
+
+// Lock the open finding first, then the exact server. A restored finding
+// stays manual for this evidence revision even on a later signed run.
+func lockFinding(ctx context.Context, tx pgx.Tx, row SweepDecision) error {
+	var evidence malware.Finding
+	err := tx.QueryRow(ctx, `SELECT evidence FROM sweep_findings f
+ WHERE id=$1 AND revision=$2 AND NOT reviewed AND NOT EXISTS
+ (SELECT 1 FROM moderation_actions a WHERE a.finding_id=f.id AND a.undone_at IS NOT NULL AND a.revision+1=f.revision)
+ FOR UPDATE`, row.ID, row.Revision).Scan(&evidence)
+	if err != nil {
+		return conflictIfMissing(err)
+	}
+	if !reflect.DeepEqual(evidence, row.Evidence) {
+		return ErrFindingChanged
+	}
+	return nil
+}
+
+func (db *PostgreSQL) applyVerified(ctx context.Context, tx pgx.Tx, runID int64, row SweepDecision, d *VerifiedDecision, choose LatestSelector) error {
+	if err := lockFinding(ctx, tx, row); err != nil {
+		if errors.Is(err, ErrFindingChanged) {
+			return errDeferred
+		}
+		return err
+	}
+	if err := db.AcquirePublishLock(ctx, tx, d.Server); err != nil {
+		return err
+	}
+	entry, err := db.GetServerByNameAndVersion(ctx, tx, d.Server, d.Version, false)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	if !matchesLive(row.Evidence, d, entry) {
+		return errDeferred
+	}
+	return db.writeDecision(ctx, tx, runID, d, entry, choose)
+}
+
+func matchesLive(f malware.Finding, d *VerifiedDecision, entry *apiv0.ServerResponse) bool {
+	if d.Rule == RuleDismiss {
+		return entry == nil || !f.ReferencesPackage(entry.Server.Packages)
+	}
+	if entry == nil || entry.Meta.Official == nil || entry.Meta.Official.Status != model.StatusActive || d.ListingUpdatedAt == nil || !entry.Meta.Official.UpdatedAt.Equal(*d.ListingUpdatedAt) {
+		return false
+	}
+	if d.Rule == RuleMalware {
+		return slices.Contains(d.AffectedListings, [2]string{f.Version, f.PackageVersion}) && slices.ContainsFunc(entry.Server.Packages, func(pkg model.Package) bool {
+			return pkg.RegistryType == f.RegistryType && pkg.Identifier == f.Package && pkg.Version == f.PackageVersion
+		})
+	}
+	if !f.ExactBrokenPin(entry.Server.Packages) {
+		return false
+	}
+	if d.Rule == RuleBroken {
+		return len(entry.Server.Remotes) == 0
+	}
+	return d.Rule == RuleRemove && len(entry.Server.Remotes) > 0 && d.RemovalRevision != "" && slices.ContainsFunc(d.HostedStatus, func(code int) bool { return code >= 200 && code < 300 })
+}
+
+func (db *PostgreSQL) writeDecision(ctx context.Context, tx pgx.Tx, runID int64, d *VerifiedDecision, entry *apiv0.ServerResponse, choose LatestSelector) error {
+	var written *time.Time
+	outcome := "dismissed"
+	if d.Rule != RuleDismiss {
+		outcome = "actioned"
+		if err := setAudit(ctx, tx, automationActor, d.Rule, d.Reason); err != nil {
+			return err
+		}
+		var updated *apiv0.ServerResponse
+		var err error
+		if d.Rule == RuleRemove {
+			remaining := entry.Server
+			remaining.Packages = nil
+			updated, err = db.UpdateServer(ctx, tx, d.Server, d.Version, &remaining)
+		} else {
+			updated, err = db.changeHold(ctx, tx, d.Server, d.Version, model.StatusDeleted, &d.Reason, choose)
+		}
+		if err != nil {
+			return err
+		}
+		written = &updated.Meta.Official.UpdatedAt
+	} else {
+		entry = nil
+	}
+	if err := reviewFinding(ctx, tx, d.ID, d.Revision, automationActor, outcome, d.Reason); err != nil {
+		return err
+	}
+	return tx.QueryRow(ctx, `INSERT INTO moderation_actions(run_id,finding_id,revision,rule,previous_listing,written_at)
+ VALUES($1,$2,$3,$4,$5,$6) RETURNING id`, runID, d.ID, d.Revision, d.Rule, entry, written).Scan(&d.ActionID)
+}
+
+func setAudit(ctx context.Context, tx pgx.Tx, actor, rule, reason string) error {
+	action := "status"
+	if rule == RuleRemove {
+		action = "remove-package"
+	}
+	data, err := json.Marshal(ModerationAction{Actor: actor, Action: action, Reason: reason})
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, "SELECT set_config('registry.moderation',$1,true)", string(data))
+	return err
+}
+
+func (db *PostgreSQL) changeHold(ctx context.Context, tx pgx.Tx, name, version string, status model.Status, message *string, choose LatestSelector) (*apiv0.ServerResponse, error) {
+	entry, err := db.SetServerStatus(ctx, tx, name, version, status, message, true)
+	if err != nil {
+		return nil, err
+	}
+	versions, err := db.ListVersionMetadata(ctx, tx, name)
+	if err != nil {
+		return nil, err
+	}
+	return entry, db.SetLatestVersion(ctx, tx, name, choose(versions))
+}

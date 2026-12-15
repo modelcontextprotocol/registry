@@ -218,11 +218,11 @@ func (s *registryServiceImpl) CreateServer(ctx context.Context, req *apiv0.Serve
 	// connection. Inside the transaction, a burst
 	// of publishes each waiting on a third-party registry would occupy connections
 	// while doing no database work, starving the pool and stalling unrelated
-	// requests in pool.Begin. Nothing here reads our own database, so hoisting it
-	// introduces no race; the per-server advisory lock was already taken after
-	// validation, and still is.
+	// requests in pool.Begin. Read the publication policy once before validation. Its connection
+	// is released before contacting upstreams. The per-server advisory lock
+	// still follows validation.
 	if err = timings.run(phaseValidate, &timings.validateMs, func() error {
-		return validators.ValidateWriteRequest(ctx, serverJSON, s.cfg, false)
+		return s.validateWrite(ctx, serverJSON, false)
 	}); err != nil {
 		return nil, err
 	}
@@ -357,11 +357,16 @@ func (s *registryServiceImpl) recalculateLatest(ctx context.Context, tx pgx.Tx, 
 		return fmt.Errorf("failed to load versions for latest recalculation: %w", err)
 	}
 
+	return s.db.SetLatestVersion(ctx, tx, serverName, LatestVersion(versions))
+}
+
+// LatestVersion ranks versions identically for manual and automated holds.
+func LatestVersion(versions []database.VersionMetadata) string {
 	winner := pickLatestVersion(versions, false)
 	if winner == "" {
 		winner = pickLatestVersion(versions, true)
 	}
-	return s.db.SetLatestVersion(ctx, tx, serverName, winner)
+	return winner
 }
 
 func pickLatestVersion(versions []database.VersionMetadata, allowDeleted bool) string {
@@ -381,11 +386,31 @@ func pickLatestVersion(versions []database.VersionMetadata, allowDeleted bool) s
 	return winner.Version
 }
 
+// Evaluate the current admin switch for each publish and edit. An explicit
+// installation-wide off or enforce mode remains authoritative.
+func (s *registryServiceImpl) validateWrite(ctx context.Context, req apiv0.ServerJSON, skip bool) error {
+	cfg := s.cfg
+	if controls, ok := s.db.(interface {
+		AutomationPolicy(context.Context) (database.AutomationPolicy, error)
+	}); ok && !skip && len(req.Packages) > 0 && cfg.EnableRegistryValidation && cfg.MalwareCheckMode == config.MalwareCheckReport {
+		policy, err := controls.AutomationPolicy(ctx)
+		if err != nil {
+			return fmt.Errorf("read publication policy: %w", err)
+		}
+		if policy.Enabled(database.RulePublish) {
+			local := *cfg
+			local.MalwareCheckMode = config.MalwareCheckEnforce
+			cfg = &local
+		}
+	}
+	return validators.ValidateWriteRequest(ctx, req, cfg, skip)
+}
+
 // UpdateServer validates against the version read by the caller before opening a transaction.
 func (s *registryServiceImpl) UpdateServer(ctx context.Context, previous *apiv0.ServerResponse, req *apiv0.ServerJSON, statusChange *StatusChangeRequest) (*apiv0.ServerResponse, error) {
 	meta := previous.Meta.Official
 	skipRegistryValidation := meta.Status == model.StatusDeleted || (statusChange != nil && statusChange.NewStatus == model.StatusDeleted)
-	if err := validators.ValidateWriteRequest(ctx, *req, s.cfg, skipRegistryValidation); err != nil {
+	if err := s.validateWrite(ctx, *req, skipRegistryValidation); err != nil {
 		return nil, err
 	}
 
