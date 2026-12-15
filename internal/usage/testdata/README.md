@@ -37,9 +37,10 @@ The prototype was wrong, or environment-specific, in a few places. So that it co
 | How much of a day to read | sized from the counters, assuming 1 in 10 successful listing records was stored | sized by counting a small sample of the day's records first |
 | An hour in which every fast listing record was thinned out | the listing requests the counters saw in that hour were lost from the estimate | they are carried by the nearest hour that kept such a record |
 
-Three more differences need no correction to the prototype, because the fixtures that would show them are not replayed through it:
+Four more differences need no correction to the prototype, because the fixtures that would show them are not replayed through it:
 
 - A requested page size beginning with `default` is cleaned like any other. The prototype printed it as it was.
+- A `rubygems` package is labelled `RubyGems`. The prototype predates that package type and would have printed it as it was.
 - A request target that cannot be split, or a user agent that is not text, counts as an unknown path or name. The prototype stopped.
 - When the gateway counters answer but hold nothing for the day, the day counts as degraded. When they were recorded and show no registry request, and no access record shows one, there is nothing to collect. The prototype said nothing in either case.
 

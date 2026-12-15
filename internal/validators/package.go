@@ -50,10 +50,12 @@ func ownershipCheckIndices(packages []model.Package) ([]int, int, error) {
 // would stay a dot segment in the URL. The identifier is checked for every
 // registry type, as no type accepts a bare "." or ".." there (MCPB needs an
 // HTTPS URL, OCI an image reference). The version is checked only for those
-// four types: MCPB builds its request from the identifier alone, OCI refuses a
-// version, and the OSV lookup sends the version in a JSON body. NuGet drops
-// build metadata ("+...") from the version before building its URLs, so for
-// NuGet what is left of the version is checked.
+// four types and RubyGems: MCPB builds its request from the identifier alone,
+// OCI refuses a version, and the OSV lookup sends the version in a JSON body.
+// The RubyGems validator appends ".json" to the version, so it never stays a
+// dot segment there, but no gem has such a version either. NuGet drops build
+// metadata ("+...") from the version before building its URLs, so for NuGet
+// what is left of the version is checked.
 func packageDotSegmentFields(pkg model.Package) []string {
 	var fields []string
 	if isDotSegment(pkg.Identifier) {
@@ -63,7 +65,7 @@ func packageDotSegmentFields(pkg model.Package) []string {
 	switch pkg.RegistryType {
 	case model.RegistryTypeNuGet:
 		version, _, _ = strings.Cut(version, "+")
-	case model.RegistryTypeNPM, model.RegistryTypePyPI, model.RegistryTypeCargo:
+	case model.RegistryTypeNPM, model.RegistryTypePyPI, model.RegistryTypeCargo, model.RegistryTypeRubyGems:
 	default:
 		return fields
 	}
@@ -94,6 +96,8 @@ func ValidatePackage(ctx context.Context, pkg model.Package, serverName string) 
 		return registries.ValidateMCPB(ctx, pkg, serverName)
 	case model.RegistryTypeCargo:
 		return registries.ValidateCargo(ctx, pkg, serverName)
+	case model.RegistryTypeRubyGems:
+		return registries.ValidateRubyGems(ctx, pkg, serverName)
 	default:
 		return fmt.Errorf("unsupported registry type: %s", pkg.RegistryType)
 	}

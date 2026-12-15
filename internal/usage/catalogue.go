@@ -78,6 +78,7 @@ func namespaceKind(namespace string) string {
 
 var packageNames = map[string]string{
 	"npm": "npm", "pypi": "PyPI", "oci": "Docker (OCI)", "nuget": "NuGet", "mcpb": "MCPB", "cargo": "Cargo",
+	"rubygems": "RubyGems",
 }
 
 var remoteNames = map[string]string{"streamable-http": "Remote (HTTP)", "sse": "Remote (SSE)"}
