@@ -42,8 +42,9 @@ config:
   # To switch it off set "false"; do not remove the line.
   mcp-registry:usageCollector: "true"
   mcp-registry:usageIdentityPhase: keyless
-  # Daily check of listed packages against OSV malware records; see "Malware sweep" in README.md.
+  # Full registry scans at 03:40, 11:40 and 19:40 UTC.
   mcp-registry:malwareSweep: "true"
+  mcp-registry:malwareSweepIntervalHours: "8"
   # Signed observations and recommendations only. No moderation actions are applied.
   mcp-registry:sweepTrustedHosts: mcp.appwrite.io
   mcp-registry:moderationPreview: "true"

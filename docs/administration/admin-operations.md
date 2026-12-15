@@ -366,7 +366,7 @@ sweep lists both as `REGISTRY_MALWARE_SWEEP_UNCHECKED`.
   `MCP_REGISTRY_MALWARE_CHECK_MODE`. Every match is logged as `REGISTRY_MALWARE_PUBLISH_MATCH`.
   - `report` (the default) lets the request through, logged with `action=allowed`. It is for
     watching the check before relying on it: a wrong match shows up here without having cost a
-    publisher anything, and a missed one shows up in the daily sweep.
+    publisher anything, and a missed one shows up in the next full sweep.
   - `enforce` refuses the request with a `400` that links to the OSV record, logged with
     `action=refused`.
   - `off` does not ask OSV.
@@ -375,14 +375,14 @@ sweep lists both as `REGISTRY_MALWARE_SWEEP_UNCHECKED`.
   which is longer than the lookup, so a publish takes about that much longer.
   If OSV has not answered within 2 seconds the request goes ahead unchecked; a match OSV did
   confirm in that time is still acted on.
-- **Daily**: a sweep re-checks every listed (not deleted) server version, because OSV usually
+- **Every eight hours in hosted production**, the sweep re-checks every public server version because OSV usually
   learns about a malicious release after it was published here. It also asks each package's own
   registry whether the package is still there: a package that has been removed leaves an entry
   that cannot be installed. For each active listing with a pinned PyPI package, it also checks
-  whether the release has any distribution files. The sweep only reports. It
-  never changes an entry; taking one down is a maintainer's decision.
+  whether the release has any distribution files. The registry evaluates signed reports
+  according to the [runtime switches](#runtime-moderation-controls). Preview is the default.
 
-### The daily report
+### Sweep reports
 
 Every sweep ends with one line holding everything a maintainer has to look at, in this order:
 
@@ -394,12 +394,12 @@ Every sweep ends with one line holding everything a maintainer has to look at, i
 | `pinned_release_has_no_files` | An active listing pins a PyPI release with no distribution files. The finding identifies the listing version, the package and the recommended action. |
 
 On the hosted instance the sweep runs as the CronJob `registry-malware-sweep` (see
-[Malware sweep](../../deploy/README.md#malware-sweep)). A day whose report is not empty sends one
-email, with the report's summary in it: marked critical if any entry is malware, and a warning
-otherwise. A day with nothing to review sends none. The warning is also sent when a package
+[Malware sweep](../../deploy/README.md#malware-sweep)). The scheduled starts are 03:40, 11:40 and 19:40 UTC.
+Each nonempty report can trigger an email. Malware matches are critical and other
+findings are warnings. The warning is also sent when a package
 registry left more than a tenth of its packages unanswered, or answered "not found" for more than
 a tenth of them (and at least 50), which is not believed: the report then says
-`"existence_incomplete":true`, and that day's missing packages were not really looked for there.
+`"existence_incomplete":true`, and that run's missing packages were not really looked for there.
 Do not discuss an entry in public channels before it is down.
 
 The report itself is a JSON record, readable without the cluster:
@@ -465,7 +465,7 @@ For an unchecked entry, edit it to name the exact version (see
 [Edit a Specific Server Version](#edit-a-specific-server-version)). An entry that is also reported
 as `missing-package` has no version to name: treat it as an entry whose package is gone.
 
-The sweep reports an entry every day until it is deleted or edited.
+A persistent issue can appear in successive reports. Use the private run history to distinguish repeated observations from new findings.
 
 A publish-time match alerts separately. Find it in the registry's own log, then follow the steps
 for malware above. With `action=refused` nothing was published. With `action=allowed` this check
@@ -478,8 +478,10 @@ kubectl -n default logs -l app=mcp-registry --tail=-1 | grep ' WARN REGISTRY_MAL
 
 ### Running a sweep by hand
 
-The sweep needs no credentials and changes nothing, so it can be run from anywhere. It takes about
-16 minutes: most of that is reading the public listing, and about four are the package registries:
+For a local read-only check, leave `MCP_REGISTRY_SWEEP_SIGNING_KEY` unset.
+Starting the hosted CronJob manually submits a signed observation. A gap shorter
+than six hours cannot confirm a missing package and can delay the next decision.
+Use `automation-runs` to inspect prior checks without submitting a new report.
 
 ```bash
 go run ./cmd/registry -malware-sweep

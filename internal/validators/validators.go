@@ -840,7 +840,7 @@ func validateRegistryPackages(ctx context.Context, req apiv0.ServerJSON, cfg *co
 // goes through, so that the check can be watched before it is relied on.
 //
 // OSV being slow or unreachable never blocks a publish: the check is skipped
-// and logged, and the daily sweep (internal/malware) covers what it missed.
+// and logged, and the scheduled sweep (internal/malware) covers what it missed.
 func ValidateNoKnownMalware(ctx context.Context, req apiv0.ServerJSON, cfg *config.Config) error {
 	enforce := cfg.MalwareCheckMode == config.MalwareCheckEnforce
 	if (!enforce && cfg.MalwareCheckMode != config.MalwareCheckReport) || len(req.Packages) == 0 {

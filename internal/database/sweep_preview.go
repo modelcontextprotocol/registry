@@ -134,8 +134,8 @@ func buildPreview(s malware.Submission, prior *SweepPreview, open []previewRow) 
 	return p
 }
 
-// Only adjacent complete scans count. Retry bursts and gaps longer than
-// the daily schedule cannot confirm a missing package.
+// Only adjacent complete scans count. Retry bursts and gaps over 36 hours
+// cannot confirm a missing package.
 func priorCandidates(prior *SweepPreview, at time.Time) map[int64]int64 {
 	if prior == nil || !prior.CoverageComplete || prior.ExistenceUnknown != 0 || at.Sub(prior.ObservedAt) < 6*time.Hour || at.Sub(prior.ObservedAt) > 36*time.Hour {
 		return nil
