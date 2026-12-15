@@ -1219,6 +1219,23 @@ via `MCP_REGISTRY_SWEEP_SIGNING_KEY`.
 The sweep still has no admin token or database access. The key authenticates
 the report body using HMAC-SHA256. It never travels in the request.
 
+The registry verifies proposals after the import transaction releases its locks.
+It stores the results in the latest preview, without applying moderation actions.
+Verification has a 22-second budget. A timeout pauses the batch and sends
+unresolved checks to review. A repeat delivery may finish an incomplete
+verification but cannot overwrite an existing result or a newer snapshot.
+
+Set `mcp-registry:sweepTrustedHosts` to a comma-separated list of trusted HTTPS
+hostnames for remote checks. The default empty list disables probes. Each probe
+uses HEAD on port 443, pins a public IP address and sends no credentials.
+Redirects, query strings and URL templates are ineligible.
+
+Registry environment settings `MCP_REGISTRY_SWEEP_MANUAL` (comma-separated
+`malware`, `broken`, `remove`, `dismiss`), `MCP_REGISTRY_SWEEP_PAUSED`,
+`MCP_REGISTRY_SWEEP_MAX_HOLDS` and `MCP_REGISTRY_SWEEP_MAX_EDITS` simulate
+manual routing, a pause and lower limits. The ceilings are 20 holds and
+100 edits. All settings are preview only.
+
 Run the staging job once and inspect [the preview](../docs/administration/admin-operations.md#automatic-moderation-preview).
 The job prints its usual log first. It fails on delivery errors, including a
 report over 8 MiB. Check the job logs and use the existing log import to recover

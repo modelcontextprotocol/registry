@@ -15,16 +15,17 @@ import (
 // SweepPreview is a point-in-time recommendation. It cannot be submitted
 // as a review, listing edit or takedown.
 type SweepPreview struct {
-	ObservedAt       time.Time       `json:"observedAt"`
-	PreviousAt       *time.Time      `json:"previousAt,omitempty"`
-	CoverageComplete bool            `json:"coverageComplete"`
-	Versions         int             `json:"versions"`
-	Packages         int             `json:"packages"`
-	ExistenceUnknown int             `json:"existenceUnknown"`
-	Reported         int             `json:"reported"`
-	Paused           []string        `json:"paused" nullable:"false"`
-	Counts           map[string]int  `json:"counts"`
-	Decisions        []SweepDecision `json:"decisions" nullable:"false"`
+	Verification     *SweepVerification `json:"verification,omitempty"`
+	ObservedAt       time.Time          `json:"observedAt"`
+	PreviousAt       *time.Time         `json:"previousAt,omitempty"`
+	CoverageComplete bool               `json:"coverageComplete"`
+	Versions         int                `json:"versions"`
+	Packages         int                `json:"packages"`
+	ExistenceUnknown int                `json:"existenceUnknown"`
+	Reported         int                `json:"reported"`
+	Paused           []string           `json:"paused" nullable:"false"`
+	Counts           map[string]int     `json:"counts"`
+	Decisions        []SweepDecision    `json:"decisions" nullable:"false"`
 }
 
 type SweepDecision struct {

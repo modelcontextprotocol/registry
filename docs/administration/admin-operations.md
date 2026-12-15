@@ -75,8 +75,14 @@ Check `observedAt` and `paused` first. The plan flags incomplete coverage, a rep
 | `review` | Missing evidence, an ambiguous package, or other installation options need inspection. |
 | `wait` | A broken npm or PyPI pin needs a second matching observation in consecutive complete sweeps 6 to 36 hours apart. A listing update resets confirmation. |
 | `would-hold` | The repeatedly broken package is the only installation option. |
-| `would-remove-reference` | Preserve hosted URLs. Verify availability before editing. The preview does not contact publisher-provided URLs. |
+| `would-remove-reference` | Preserve hosted URLs. Verify availability before editing. The initial proposal precedes the trusted host check. |
 | `would-dismiss` | The listing or flagged package reference is no longer public. |
+
+Read the nested `verification` for the registry’s second pass. If this field is absent, verification has not completed for this report. The initial decisions remain visible for comparison. The registry checks explicit current OSV releases across all public versions of each affected server, reconfirms missing projects and pins, validates the remaining listing and checks dismissal eligibility. It compares open revisions again before saving results.
+
+- Inspect `verification.paused` first. The registry adds a pause after 26 hours without a new observation, on an expired verification budget or when a safety limit is exceeded.
+- Check `needsAttention`, `additionalAffectedVersions` and `newOpenIds` for exceptions. A confirmed malware match always requires attention.
+- Hosted checks require a configured trusted host. A zero in `hostedStatus` means the address was ineligible or unreachable. Only a 2xx response supports a removal proposal. The result includes the removal revision for comparison. Always request a fresh preview before a manual edit.
 
 This snapshot never applies changes or closes findings. Subsequent moderator decisions appear in `queue --no-sync`. The next signed sweep replaces the snapshot. Use the existing commands below for a fresh dismissal preview.
 
