@@ -30,12 +30,13 @@ type SweepPreview struct {
 }
 
 type SweepDecision struct {
-	ID             int64           `json:"id"`
-	Revision       int64           `json:"revision"`
-	Evidence       malware.Finding `json:"evidence"`
-	Observed       bool            `json:"observed"`
-	Recommendation string          `json:"recommendation"`
-	Reason         string          `json:"reason"`
+	RequiresApproval bool            `json:"requiresApproval,omitempty"`
+	ID               int64           `json:"id"`
+	Revision         int64           `json:"revision"`
+	Evidence         malware.Finding `json:"evidence"`
+	Observed         bool            `json:"observed"`
+	Recommendation   string          `json:"recommendation"`
+	Reason           string          `json:"reason"`
 }
 
 func (db *PostgreSQL) LatestSweepPreview(ctx context.Context) (*SweepPreview, error) {
@@ -128,10 +129,66 @@ func buildPreview(s malware.Submission, prior *SweepPreview, open []previewRow) 
 		p.Counts[d.Recommendation]++
 		p.Decisions = append(p.Decisions, d)
 	}
-	if p.Counts[wouldHold] > 20 || p.Counts[wouldRemove] > 100 {
+	p.routeLargeGroups(prior)
+	return p
+}
+
+// Count proposals before any rechecks. A flaky upstream must never turn an
+// oversized incident into an apparently safe subset. Keep the same revisions
+// manual if a moderator handles only part of the group between sweeps.
+func (p *SweepPreview) routeLargeGroups(prior *SweepPreview) {
+	manual := map[int64]int64{}
+	if prior != nil {
+		for _, d := range prior.Decisions {
+			if d.RequiresApproval {
+				manual[d.ID] = d.Revision
+			}
+		}
+	}
+	servers := map[string]proposalCounts{}
+	projects := map[[2]string]proposalCounts{}
+	for _, d := range p.Decisions {
+		f := d.Evidence
+		servers[f.Server] = servers[f.Server].add(d.Recommendation)
+		projects[f.Project()] = projects[f.Project()].add(d.Recommendation)
+	}
+	var remaining proposalCounts
+	for i := range p.Decisions {
+		d := &p.Decisions[i]
+		f := d.Evidence
+		rev, pending := manual[d.ID]
+		d.RequiresApproval = pending && rev == d.Revision
+		switch d.Recommendation {
+		case wouldHold, wouldRemove, wouldDismiss:
+			if servers[f.Server].overLimit() || projects[f.Project()].overLimit() {
+				d.RequiresApproval = true
+			}
+		}
+		if !d.RequiresApproval {
+			remaining = remaining.add(d.Recommendation)
+		}
+	}
+	if remaining.overLimit() {
 		p.Paused = append(p.Paused, "proposal limit exceeded")
 	}
-	return p
+}
+
+type proposalCounts struct{ holds, edits, dismissals int }
+
+func (c proposalCounts) add(action string) proposalCounts {
+	switch action {
+	case wouldHold:
+		c.holds++
+	case wouldRemove:
+		c.edits++
+	case wouldDismiss:
+		c.dismissals++
+	}
+	return c
+}
+
+func (c proposalCounts) overLimit() bool {
+	return c.holds > 20 || c.edits > 100 || c.dismissals > 100
 }
 
 // Only adjacent complete scans count. Retry bursts and gaps over 36 hours

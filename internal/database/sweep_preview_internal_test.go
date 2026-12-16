@@ -73,6 +73,13 @@ func TestSweepPreviewEscalations(t *testing.T) {
 func TestSweepPreviewProposalLimits(t *testing.T) {
 	for _, n := range []int{20, 21, 100, 101} {
 		s, rows := previewFixture(n)
+		// Independent projects still hit the aggregate stop.
+		for i := range rows {
+			name := fmt.Sprintf("demo-%d", i)
+			s.Entries[i].Package = name
+			rows[i].Evidence.Package = name
+			rows[i].Listing.Packages[0].Identifier = name
+		}
 		if n >= 100 {
 			for _, r := range rows {
 				r.Listing.Remotes = []model.Transport{{URL: "https://example.com/mcp"}}
@@ -83,6 +90,66 @@ func TestSweepPreviewProposalLimits(t *testing.T) {
 		p := buildPreview(s, &initial, rows)
 		require.Equal(t, n == 21 || n == 101, len(p.Paused) > 0)
 		require.Len(t, p.Decisions, n)
+	}
+}
+
+func TestLargeGroupRequiresApproval(t *testing.T) {
+	for _, tc := range []struct {
+		action string
+		count  int
+	}{{wouldHold, 526}, {wouldRemove, 101}, {wouldDismiss, 101}} {
+		t.Run(tc.action, func(t *testing.T) {
+			s, rows := previewFixture(tc.count + 1)
+			for i := range rows {
+				name := "Example_Pkg"
+				if i%2 == 0 {
+					name = "example-pkg"
+				}
+				if i == tc.count {
+					name = "unrelated"
+				}
+				s.Entries[i].Package = name
+				rows[i].Evidence.Package = name
+				rows[i].Listing.Packages[0].Identifier = name
+				if i == tc.count {
+					continue
+				}
+				switch tc.action {
+				case wouldRemove:
+					rows[i].Listing.Remotes = []model.Transport{{URL: "https://example.com/mcp"}}
+				case wouldDismiss:
+					rows[i].Listing = nil
+				}
+			}
+			first := buildPreview(s, nil, rows)
+			s.ObservedAt = s.ObservedAt.Add(8 * time.Hour)
+			second := buildPreview(s, &first, rows)
+			require.Empty(t, second.Paused)
+			for _, row := range second.Decisions[:tc.count] {
+				require.Equal(t, tc.action, row.Recommendation)
+				require.True(t, row.RequiresApproval)
+				require.Empty(t, ruleFor(row, VerifiedDecision{Recommendation: tc.action}))
+			}
+			require.False(t, second.Decisions[tc.count].RequiresApproval)
+			s.ObservedAt = s.ObservedAt.Add(8 * time.Hour)
+			next := buildPreview(s, &second, rows[:1])
+			require.True(t, next.Decisions[0].RequiresApproval)
+			rows[0].Revision++
+			changed := buildPreview(s, &second, rows[:1])
+			require.False(t, changed.Decisions[0].RequiresApproval)
+		})
+	}
+}
+
+func TestOneServerMultipleProjectsStillRequiresApproval(t *testing.T) {
+	p := SweepPreview{}
+	for i := range 21 {
+		p.Decisions = append(p.Decisions, SweepDecision{ID: int64(i + 1), Revision: 1, Recommendation: wouldHold,
+			Evidence: malware.Finding{Server: "org.example/many", RegistryType: "npm", Package: fmt.Sprintf("demo-%d", i)}})
+	}
+	p.routeLargeGroups(nil)
+	for _, d := range p.Decisions {
+		require.True(t, d.RequiresApproval)
 	}
 }
 

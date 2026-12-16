@@ -67,7 +67,11 @@ Run `./tools/admin/moderation.py summary` with the same credentials as `queue`. 
 
 When [signed delivery](../../deploy/README.md#automatic-moderation-preview) is enabled, each sweep imports its full findings and saves a snapshot of the open queue. Run `./tools/admin/moderation.py automation-preview` as a registry admin to read the latest snapshot. This needs no Cloud Logging access. The endpoint returns 404 before the first delivery.
 
-Check `observedAt` and `paused` first. The plan flags incomplete coverage, a report older than 36 hours, or a batch proposing over 20 holds or 100 reference removals. Each decision includes the finding ID, revision, evidence, whether the latest report included it, and the reason for the recommendation.
+Check `observedAt`, `paused` and each decision's `requiresApproval` flag first. The plan flags incomplete coverage, a report older than 36 hours and excessive proposals. Each decision includes the finding ID, revision, evidence, whether the latest report included it, and the reason for the recommendation.
+
+If one server or package project accounts for more than 20 proposed broken-version holds, 100 reference removals or 100 dismissals, its cleanup proposals require admin approval. PyPI spelling variants count together. The original proposals stay visible, and verification routes them to `review` even if an upstream check fails or the group later shrinks. This restriction follows each open finding revision. Unrelated proposals still face the aggregate limits and all other safety checks.
+
+For these groups, compare the affected versions with current upstream releases and installation options. The registry checks fileless PyPI releases against the install index and release metadata together. This supplemental evidence is for review only. Use the existing admin operations on the exact approved versions and record their finding revisions. There is no automatic approval on a later sweep. Always inspect the audit history before retrying a partially completed set.
 
 | Recommendation | Meaning |
 | --- | --- |
@@ -119,7 +123,7 @@ Before enabling a rule, compare its proposals against independent checks and exe
 
 ### Rehearse moderation rules
 
-Run `python3 tools/admin/verify_preview.py` using the same login to evaluate the latest signed preview against the open queue and current upstream evidence. This local command has no apply mode. Each decision records the exact finding and revision. A nonempty `paused` list stops the entire proposed batch. `needsAttention` flags malware, changed or ambiguous evidence, unrepresented open findings and paused batches.
+Run `python3 tools/admin/verify_preview.py` using the same login to evaluate the latest signed preview against the open queue and current upstream evidence. This local command has no apply mode. Each decision records the exact finding and revision. The rehearsal routes `requiresApproval` entries directly to review and skips their network checks. A nonempty `paused` list stops the entire proposed batch. `needsAttention` flags malware, groups requiring approval, changed or ambiguous evidence, unrepresented open findings and paused batches.
 
 - For malware, check explicit versions in current OSV records and compare every public version of that server. `additionalAffectedVersions` identifies listings outside the proposed holds. An advisory range alone always requires review.
 - For a broken package, recheck upstream metadata and the live listing. A proposed edit also needs a successful package-removal preview. Hosted probes are off by default. Pass `--remote-host` once per trusted hostname for an unauthenticated HTTPS HEAD check. Only public addresses on port 443 are eligible. The check never follows redirects. A 2xx confirms HTTP reachability only. Authentication challenges require review.

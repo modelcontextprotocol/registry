@@ -212,6 +212,10 @@ def rehearse(url, token, plan, queue, args):
             action, reason, detail = "handled", "Already reviewed", {}
         elif current["revision"] != row["revision"] or current["evidence"] != f:
             action, reason, detail = REVIEW, "Evidence changed", {}
+        elif row.get("requiresApproval"):
+            # The signed proposal keeps the exact targets. The rehearsal
+            # must never count them as eligible or spend its budget on them.
+            action, reason, detail = REVIEW, "Oversized group requires admin approval", {}
         else:
             try:
                 action, reason, detail = verify(url, token, row, tuple(args.remote_host), plan["observedAt"])
