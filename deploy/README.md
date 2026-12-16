@@ -1331,10 +1331,20 @@ The script reuses an email channel and updates only its labelled policies:
 
 Each report can match one of the first two alerts. An unresolved finding can
 therefore generate multiple emails per day. Publication and moderation exceptions
-have separate alerts. The log alerts close after half an hour. The freshness
-policy is disabled in staging because its sweeps run on demand. A successful
-manual job also counts toward freshness. Changing the CronJob alone does not
-update Cloud Monitoring.
+have separate alerts. The log alerts close after half an hour. A successful
+manual job also counts toward freshness.
+
+Production sends the hosted registry's malware and moderation alerts. Staging
+uses a [weekly production snapshot](#weekly-staging-database-refresh), so a
+manual release test can rediscover listings already removed in production.
+Read staging results in the Job logs. To disable existing staging policies
+managed by this script, run the following command with Cloud Monitoring access.
+It updates only the enabled flag and preserves restore and infrastructure alerts.
+
+```bash
+python3 tools/admin/configure-malware-alerts.py \
+  --project mcp-registry-staging --cluster mcp-registry-staging
+```
 
 The first two replace an earlier policy that matched each
 `REGISTRY_MALWARE_SWEEP_HIT` line. The script removes that policy, but only
@@ -1345,8 +1355,7 @@ Log metrics are not backfilled, so the freshness policy counts only sweeps that
 finish after it was created. On a new stack, provision the alerts once the
 sweep is switched on and then run a sweep by hand; the policy may alert once in
 between and closes about a quarter of an hour after the sweep finishes. Every
-email's subject starts with the cluster's name, since staging and production
-may send to the same address. Removing the setting does not remove the policies;
+email's subject starts with the cluster's name. Removing the setting does not remove the policies;
 delete them in Cloud Monitoring (label `managed_by: registry-malware-monitoring`).
 
 Alerts that have fired can be read without the email:
