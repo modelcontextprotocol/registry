@@ -66,6 +66,8 @@ func (db *PostgreSQL) SaveSweepVerification(ctx context.Context, result *SweepVe
 
 func ruleFor(row SweepDecision, d VerifiedDecision) string {
 	switch {
+	case row.RequiresApproval:
+		return ""
 	case row.Recommendation == wouldDismiss && d.Recommendation == wouldDismiss && row.Evidence.Reason != malware.ReasonMalware:
 		return RuleDismiss
 	case !row.Observed:

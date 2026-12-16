@@ -1225,8 +1225,13 @@ switches](../docs/administration/admin-operations.md#runtime-moderation-controls
 A fresh signed report can act only on explicitly enabled rules. Wait for all
 replicas to support the controls before enabling any rule. Signed delivery
 continues during an admin pause. The signing key cannot change policy.
-Verification has a 22-second budget. A timeout pauses the batch and sends
-unresolved checks to review. A repeat delivery may finish an incomplete
+Verification has a 22-second budget. The registry checks eligible broken-version
+holds up to four at a time and shares project and release lookups within one
+delivery. A timeout during eligible checks pauses the batch. Oversized cleanup
+groups require admin approval. Their supplemental PyPI checks use up to five
+seconds of the remaining budget, sharing the install index and release metadata
+across versions of each project. These checks cannot trigger automatic changes
+or pause unrelated actions. A repeat delivery may finish an incomplete
 verification but cannot overwrite an existing result or a newer snapshot.
 
 Set `mcp-registry:sweepTrustedHosts` to a comma-separated list of trusted HTTPS

@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/registry/internal/config"
@@ -51,7 +52,8 @@ func verifySweep(ctx context.Context, store database.ModerationStore, registry s
 	if err != nil || plan == nil || plan.Verification != nil || !plan.ObservedAt.Equal(at) {
 		return err
 	}
-	v := sweepVerifier{listings: registry, cfg: cfg, check: malware.NewRechecker(cfg.OSVAPIURL), statuses: map[string]int{}, hosted: validators.HostedStatus,
+	check := malware.NewRechecker(cfg.OSVAPIURL)
+	v := sweepVerifier{listings: registry, cfg: cfg, check: check, statuses: map[string]int{}, hosted: validators.HostedStatus,
 		dismiss: func(ctx context.Context, id, rev int64) (*database.DismissalPreview, error) {
 			return store.SweepDismissal(ctx, id, rev, "", nil)
 		}}
@@ -59,10 +61,7 @@ func verifySweep(ctx context.Context, store database.ModerationStore, registry s
 	// registry times out. Never treat an unanswered check as confirmation.
 	bounded, cancel := context.WithTimeout(ctx, 22*time.Second)
 	defer cancel()
-	results := make([]database.VerifiedDecision, 0, len(plan.Decisions))
-	for _, d := range plan.Decisions {
-		results = append(results, v.verify(bounded, d, at))
-	}
+	results, timedOut := v.verifyAll(bounded, plan, check.ReviewPins)
 	open := map[int64]database.SweepFinding{}
 	var after int64
 	for {
@@ -79,11 +78,57 @@ func verifySweep(ctx context.Context, store database.ModerationStore, registry s
 		}
 	}
 	result := summarizeSweep(plan, results, open, cfg)
-	if bounded.Err() != nil {
+	if timedOut {
 		result.Paused = append(result.Paused, "verification timed out")
 		result.NeedsAttention = true
 	}
 	return store.SaveSweepVerification(ctx, result, service.LatestVersion)
+}
+
+// Keep result positions aligned with the signed decisions. Only hold checks
+// run concurrently. Hosted probes and advisory lookups use serial caches.
+func (v *sweepVerifier) verifyAll(ctx context.Context, plan *database.SweepPreview, reviewPins func(context.Context, []malware.Finding) map[int]bool) ([]database.VerifiedDecision, bool) {
+	results := make([]database.VerifiedDecision, len(plan.Decisions))
+	var holds, manual []int
+	var findings []malware.Finding
+	for i, row := range plan.Decisions {
+		switch {
+		case row.RequiresApproval:
+			manual = append(manual, i)
+			findings = append(findings, row.Evidence)
+		case row.Recommendation == previewHold:
+			holds = append(holds, i)
+		default:
+			results[i] = v.verify(ctx, row, plan.ObservedAt)
+		}
+	}
+	for chunk := range slices.Chunk(holds, 4) {
+		var wg sync.WaitGroup
+		for _, i := range chunk {
+			wg.Go(func() { results[i] = v.verify(ctx, plan.Decisions[i], plan.ObservedAt) })
+		}
+		wg.Wait()
+	}
+	timedOut := ctx.Err() != nil
+	if len(manual) == 0 {
+		return results, timedOut
+	}
+
+	// Supplement manual proposals only after all eligible checks finish.
+	// Unavailable or slow manual evidence cannot authorize any action.
+	extra, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	missing := reviewPins(extra, findings)
+	for j, i := range manual {
+		row := plan.Decisions[i]
+		reason := "Oversized group requires individual verification and approval"
+		if missing[j] && row.Observed {
+			reason = "PyPI index and release metadata confirm missing files. Admin approval required"
+		}
+		results[i] = database.VerifiedDecision{ID: row.ID, Revision: row.Revision, Server: row.Evidence.Server, Version: row.Evidence.Version,
+			Recommendation: previewReview, Reason: reason, Deferred: "Oversized group requires admin approval"}
+	}
+	return results, timedOut
 }
 
 func summarizeSweep(plan *database.SweepPreview, results []database.VerifiedDecision, open map[int64]database.SweepFinding, cfg *config.Config) *database.SweepVerification {

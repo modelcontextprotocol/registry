@@ -94,6 +94,17 @@ class PreviewVerification(unittest.TestCase):
         self.assertTrue(result["needsAttention"])
         self.assertEqual(result["paused"], ["operator pause"])
 
+    def test_manual_group_does_not_consume_unrelated_budget(self):
+        manual = [dict(self.row, id=i+2, requiresApproval=True) for i in range(526)]
+        self.plan["decisions"] = manual + [self.row]
+        self.queue.update({row["id"]: row for row in manual})
+        with patch.object(check, "verify", return_value=(check.HOLD, "confirmed", {})) as verify:
+            result = self.run_plan()
+        verify.assert_called_once()
+        self.assertEqual(result["counts"], {check.REVIEW: 526, check.HOLD: 1})
+        self.assertTrue(result["needsAttention"])
+        self.assertEqual(result["paused"], [])
+
     def test_fileless_pin_and_manual_override(self):
         self.evidence.update(registry_type="pypi", reason="pinned_release_has_no_files")
         self.pkg["registryType"] = "pypi"
