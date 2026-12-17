@@ -36,7 +36,7 @@ func ValidateMCPB(ctx context.Context, pkg model.Package, _ string) error {
 	// Note: version field is optional for MCPB packages
 	// It can be included for clarity or omitted if the version is embedded in the download URL
 
-	err := validateMCPBUrl(pkg.Identifier)
+	err := ValidateMCPBURL(pkg.Identifier)
 	if err != nil {
 		return failuref(model.RegistryTypeMCPB, apiv0.PackageInvalid, "%w", err)
 	}
@@ -98,7 +98,8 @@ func ValidateMCPB(ctx context.Context, pkg model.Package, _ string) error {
 	return nil
 }
 
-func validateMCPBUrl(fullURL string) error {
+// ValidateMCPBURL checks the forge and release path without contacting it.
+func ValidateMCPBURL(fullURL string) error {
 	parsedURL, err := url.Parse(fullURL)
 	if err != nil {
 		return fmt.Errorf("invalid MCPB package URL: %w", err)

@@ -1,0 +1,854 @@
+{
+  "title": "Registry Sweep Coverage",
+  "uid": "registry-sweep-coverage",
+  "description": "Latest signed preview in the selected window. Counts active package references once per listing version. No data means no report was received.",
+  "schemaVersion": 41,
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "refresh": "5m",
+  "timezone": "browser",
+  "panels": [
+    {
+      "id": 1,
+      "title": "Latest signed run",
+      "description": "Run ID for the latest committed observation in this time range.",
+      "type": "stat",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "PD775F2863313E6C7"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "noValue": "No report",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "auto",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "PD775F2863313E6C7"
+          },
+          "expr": "\"REGISTRY_SWEEP_COVERAGE\" | unpack_logfmt | filter ecosystem:in(\"cargo\",\"mcpb\",\"npm\",\"nuget\",\"oci\",\"pypi\") | stats row_max(run,run) as latest | unpack_json from latest | stats max(run) as run",
+          "legendFormat": "{{__name__}}",
+          "queryType": "stats"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "OCI tag changes",
+      "description": "Changed manifest digests since the last baseline. Review these separately from missing images.",
+      "type": "stat",
+      "gridPos": {
+        "x": 6,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "PD775F2863313E6C7"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "noValue": "No report",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "orange"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "auto",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "PD775F2863313E6C7"
+          },
+          "expr": "\"REGISTRY_SWEEP_COVERAGE\" | unpack_logfmt | filter ecosystem:in(\"cargo\",\"mcpb\",\"npm\",\"nuget\",\"oci\",\"pypi\") | stats row_max(run,tag_changes) as latest | unpack_json from latest | stats max(tag_changes) as tag_changes",
+          "legendFormat": "{{__name__}}",
+          "queryType": "stats"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Details omitted",
+      "description": "Count of issues and tag changes beyond the preview detail limits. Totals include these observations.",
+      "type": "stat",
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "PD775F2863313E6C7"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "noValue": "No report",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "orange"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "auto",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "PD775F2863313E6C7"
+          },
+          "expr": "\"REGISTRY_SWEEP_COVERAGE\" | unpack_logfmt | filter ecosystem:in(\"cargo\",\"mcpb\",\"npm\",\"nuget\",\"oci\",\"pypi\") | stats row_max(run,omitted) as latest | unpack_json from latest | stats max(omitted) as omitted",
+          "legendFormat": "{{__name__}}",
+          "queryType": "stats"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Baseline omitted",
+      "description": "1 when the image index did not fit in the signed submission. The last baseline is retained.",
+      "type": "stat",
+      "gridPos": {
+        "x": 18,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "PD775F2863313E6C7"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "noValue": "No report",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "orange"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "auto",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "PD775F2863313E6C7"
+          },
+          "expr": "\"REGISTRY_SWEEP_COVERAGE\" | unpack_logfmt | filter ecosystem:in(\"cargo\",\"mcpb\",\"npm\",\"nuget\",\"oci\",\"pypi\") | stats row_max(run,baseline_omitted) as latest | unpack_json from latest | stats max(baseline_omitted) as baseline_omitted",
+          "legendFormat": "{{__name__}}",
+          "queryType": "stats"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Active references",
+      "description": "Repeated transports within a listing count once.",
+      "type": "bargauge",
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "PD775F2863313E6C7"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "noValue": "No report",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "PD775F2863313E6C7"
+          },
+          "expr": "\"REGISTRY_SWEEP_COVERAGE\" | unpack_logfmt | filter ecosystem:in(\"cargo\",\"mcpb\",\"npm\",\"nuget\",\"oci\",\"pypi\") | stats by (ecosystem) row_max(run,total) as latest | unpack_json from latest | stats by (ecosystem) max(total) as total",
+          "legendFormat": "{{ecosystem}}",
+          "queryType": "stats"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Verified availability",
+      "description": "Release or artifact is present. Integrity sampling and advisory coverage are separate below.",
+      "type": "bargauge",
+      "gridPos": {
+        "x": 8,
+        "y": 4,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "PD775F2863313E6C7"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "noValue": "No report",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "green"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "PD775F2863313E6C7"
+          },
+          "expr": "\"REGISTRY_SWEEP_COVERAGE\" | unpack_logfmt | filter ecosystem:in(\"cargo\",\"mcpb\",\"npm\",\"nuget\",\"oci\",\"pypi\") | stats by (ecosystem) row_max(run,verified) as latest | unpack_json from latest | stats by (ecosystem) max(verified) as verified",
+          "legendFormat": "{{ecosystem}}",
+          "queryType": "stats"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Skipped",
+      "description": "Unsupported sources, ambiguous references or work left outside the budget.",
+      "type": "bargauge",
+      "gridPos": {
+        "x": 16,
+        "y": 4,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "PD775F2863313E6C7"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "noValue": "No report",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "gray"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "PD775F2863313E6C7"
+          },
+          "expr": "\"REGISTRY_SWEEP_COVERAGE\" | unpack_logfmt | filter ecosystem:in(\"cargo\",\"mcpb\",\"npm\",\"nuget\",\"oci\",\"pypi\") | stats by (ecosystem) row_max(run,skipped) as latest | unpack_json from latest | stats by (ecosystem) max(skipped) as skipped",
+          "legendFormat": "{{ecosystem}}",
+          "queryType": "stats"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Inconclusive",
+      "description": "No trustworthy response. Includes rate limits and authorization failures.",
+      "type": "bargauge",
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "PD775F2863313E6C7"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "noValue": "No report",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "orange"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "PD775F2863313E6C7"
+          },
+          "expr": "\"REGISTRY_SWEEP_COVERAGE\" | unpack_logfmt | filter ecosystem:in(\"cargo\",\"mcpb\",\"npm\",\"nuget\",\"oci\",\"pypi\") | stats by (ecosystem) row_max(run,inconclusive) as latest | unpack_json from latest | stats by (ecosystem) max(inconclusive) as inconclusive",
+          "legendFormat": "{{ecosystem}}",
+          "queryType": "stats"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "Awaiting confirmation",
+      "description": "Missing in this observation. A matching adjacent complete observation must be 6 to 36 hours apart.",
+      "type": "bargauge",
+      "gridPos": {
+        "x": 8,
+        "y": 12,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "PD775F2863313E6C7"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "noValue": "No report",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "yellow"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "PD775F2863313E6C7"
+          },
+          "expr": "\"REGISTRY_SWEEP_COVERAGE\" | unpack_logfmt | filter ecosystem:in(\"cargo\",\"mcpb\",\"npm\",\"nuget\",\"oci\",\"pypi\") | stats by (ecosystem) row_max(run,awaiting) as latest | unpack_json from latest | stats by (ecosystem) max(awaiting) as awaiting",
+          "legendFormat": "{{ecosystem}}",
+          "queryType": "stats"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "Confirmed missing",
+      "description": "Repeated missing evidence. Read the admin preview for alternatives. These counts do not trigger enforcement.",
+      "type": "bargauge",
+      "gridPos": {
+        "x": 16,
+        "y": 12,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "PD775F2863313E6C7"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "noValue": "No report",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "red"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "PD775F2863313E6C7"
+          },
+          "expr": "\"REGISTRY_SWEEP_COVERAGE\" | unpack_logfmt | filter ecosystem:in(\"cargo\",\"mcpb\",\"npm\",\"nuget\",\"oci\",\"pypi\") | stats by (ecosystem) row_max(run,confirmed) as latest | unpack_json from latest | stats by (ecosystem) max(confirmed) as confirmed",
+          "legendFormat": "{{ecosystem}}",
+          "queryType": "stats"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "title": "Review",
+      "description": "Security matches, changed ownership, integrity failures or withdrawn releases. See the admin preview.",
+      "type": "bargauge",
+      "gridPos": {
+        "x": 0,
+        "y": 20,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "PD775F2863313E6C7"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "noValue": "No report",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "purple"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "PD775F2863313E6C7"
+          },
+          "expr": "\"REGISTRY_SWEEP_COVERAGE\" | unpack_logfmt | filter ecosystem:in(\"cargo\",\"mcpb\",\"npm\",\"nuget\",\"oci\",\"pypi\") | stats by (ecosystem) row_max(run,review) as latest | unpack_json from latest | stats by (ecosystem) max(review) as review",
+          "legendFormat": "{{ecosystem}}",
+          "queryType": "stats"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "title": "OSV checks",
+      "description": "Active references checked against OSV malware records. OCI and MCPB have no OSV coverage.",
+      "type": "bargauge",
+      "gridPos": {
+        "x": 8,
+        "y": 20,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "PD775F2863313E6C7"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "noValue": "No report",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "PD775F2863313E6C7"
+          },
+          "expr": "\"REGISTRY_SWEEP_COVERAGE\" | unpack_logfmt | filter ecosystem:in(\"cargo\",\"mcpb\",\"npm\",\"nuget\",\"oci\",\"pypi\") | stats by (ecosystem) row_max(run,osv_checked) as latest | unpack_json from latest | stats by (ecosystem) max(osv_checked) as osv_checked",
+          "legendFormat": "{{ecosystem}}",
+          "queryType": "stats"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "title": "Malware matches",
+      "description": "OSV matches also appear under Review.",
+      "type": "bargauge",
+      "gridPos": {
+        "x": 16,
+        "y": 20,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "PD775F2863313E6C7"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "noValue": "No report",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "red"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "PD775F2863313E6C7"
+          },
+          "expr": "\"REGISTRY_SWEEP_COVERAGE\" | unpack_logfmt | filter ecosystem:in(\"cargo\",\"mcpb\",\"npm\",\"nuget\",\"oci\",\"pypi\") | stats by (ecosystem) row_max(run,malware) as latest | unpack_json from latest | stats by (ecosystem) max(malware) as malware",
+          "legendFormat": "{{ecosystem}}",
+          "queryType": "stats"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "title": "Integrity checks completed",
+      "description": "Sampled bundle hashes and OCI ownership checks. Includes mismatches.",
+      "type": "bargauge",
+      "gridPos": {
+        "x": 0,
+        "y": 28,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "PD775F2863313E6C7"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "noValue": "No report",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "green"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "PD775F2863313E6C7"
+          },
+          "expr": "\"REGISTRY_SWEEP_COVERAGE\" | unpack_logfmt | filter ecosystem:in(\"cargo\",\"mcpb\",\"npm\",\"nuget\",\"oci\",\"pypi\") | stats by (ecosystem) row_max(run,integrity_checked) as latest | unpack_json from latest | stats by (ecosystem) max(integrity_checked) as integrity_checked",
+          "legendFormat": "{{ecosystem}}",
+          "queryType": "stats"
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "title": "Integrity checks inconclusive",
+      "description": "Sampled artifacts whose metadata or bytes could not be fully verified.",
+      "type": "bargauge",
+      "gridPos": {
+        "x": 12,
+        "y": 28,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "PD775F2863313E6C7"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "noValue": "No report",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "orange"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "PD775F2863313E6C7"
+          },
+          "expr": "\"REGISTRY_SWEEP_COVERAGE\" | unpack_logfmt | filter ecosystem:in(\"cargo\",\"mcpb\",\"npm\",\"nuget\",\"oci\",\"pypi\") | stats by (ecosystem) row_max(run,integrity_unknown) as latest | unpack_json from latest | stats by (ecosystem) max(integrity_unknown) as integrity_unknown",
+          "legendFormat": "{{ecosystem}}",
+          "queryType": "stats"
+        }
+      ]
+    }
+  ]
+}

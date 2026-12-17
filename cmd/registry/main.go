@@ -224,6 +224,7 @@ func runMalwareSweep() int {
 	result, err := malware.Sweep(ctx, malware.SweepConfig{
 		RegistryURL:        cfg.MalwareSweepRegistryURL,
 		SigningKey:         cfg.SweepSigningKey,
+		CoveragePreview:    cfg.MalwareSweepCoveragePreview,
 		OSV:                malware.NewClient(cfg.OSVAPIURL, malwareSweepOSVTimeout, malwareSweepOSVRetries),
 		CheckPackagesExist: cfg.MalwareSweepMissingPackages,
 		ExistenceTimeout:   malwareSweepExistenceTimeout,

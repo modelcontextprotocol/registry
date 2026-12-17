@@ -68,6 +68,8 @@ type Config struct {
 	// MalwareSweepMissingPackages has the sweep also ask each package's own
 	// registry whether the package still exists.
 	MalwareSweepMissingPackages bool `env:"MALWARE_SWEEP_MISSING_PACKAGES" envDefault:"true"`
+	// Coverage requires a signed full sweep. It cannot change enforcement.
+	MalwareSweepCoveragePreview bool `env:"MALWARE_SWEEP_COVERAGE_PREVIEW" envDefault:"true"`
 
 	GitHubOIDCAudience string `env:"GITHUB_OIDC_AUDIENCE" envDefault:""`
 

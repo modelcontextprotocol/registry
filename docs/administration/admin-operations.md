@@ -63,6 +63,46 @@ Run `./tools/admin/moderation.py summary` with the same credentials as `queue`. 
 
 `openFindings` and `totalOpen` include the backlog from earlier reports. A repeat summary can therefore show an empty queue alongside findings in the latest report.
 
+### Ecosystem coverage dashboard
+
+Open **Registry Sweep Coverage** in Grafana or run these read-only commands after signing in.
+
+```bash
+./tools/admin/moderation.py coverage
+./tools/admin/moderation.py coverage --details
+```
+
+The dashboard uses the latest signed preview in the selected window. Compare its run ID with the CLI.
+A missing report or an older release can leave the dashboard empty. Always check the observation time.
+The CLI reads the latest signed report directly. The admin API returns the same data in `coverage`
+on the sweep preview and archived runs. No coverage command applies changes.
+
+Each row counts active package references across listing versions, including older versions. Repeated transports for the same package on one version count once. A version can use several packages. The existing `coverageComplete` flag describes the original OSV and project sweep. Check these additional counters separately.
+
+| Column | Meaning |
+| --- | --- |
+| Verified | The exact release or artifact was available. This alone says nothing about safety or ownership. |
+| Skipped | An unsupported reference, an ineligible source, or work beyond the time budget. |
+| Unknown | No trustworthy answer, including authentication errors, timeouts, rate limits and incomplete metadata. |
+| Waiting | A missing project, pin, image or bundle awaits confirmation. A large upstream loss stays here for review. |
+| Confirmed | Identical missing evidence for the unchanged listing in consecutive complete observations 6 to 36 hours apart. |
+| Review | A malware match, yanked crate, known unlisted release, digest mismatch or missing or changed ownership label. |
+
+These six columns sum to the active reference count. OSV checks and sampled integrity checks overlap these totals.
+OCI and MCPB have no OSV coverage. Digest changes on mutable image tags appear separately in `tagChanges`.
+Review those changes with the publisher before interpreting them as a compromise.
+
+Use `--details` to see listing versions, package identifiers and evidence. Each entry in `checks` refers to
+the zero-based `issue` index in `issues`. For confirmed missing references the preview suggests holding a sole install
+or reviewing the alternatives. With one package and verified hosting, a supplemental check can suggest removing
+just the reference. Multiple installation options require review. The extra checks also revalidate explicitly named
+Cargo and NuGet malware releases. Inconclusive checks never authorize cleanup. Review omitted counts before assuming
+the displayed examples cover an entire incident.
+
+Coverage observations cannot trigger enforcement, join the shared review queue or supply action IDs.
+Existing OSV and missing-project findings can appear independently in the normal queue.
+Inspect the [deployment settings and limits](../../deploy/README.md#ecosystem-coverage-preview) when coverage drops.
+
 ### Automatic moderation preview
 
 When [signed delivery](../../deploy/README.md#automatic-moderation-preview) is enabled, each sweep imports its full findings and saves a snapshot of the open queue. Run `./tools/admin/moderation.py automation-preview` as a registry admin to read the latest snapshot. This needs no Cloud Logging access. The endpoint returns 404 before the first delivery.
@@ -355,8 +395,7 @@ REGISTRY_TOKEN="$REGISTRY_TOKEN" SERVER_NAME="$SERVER_NAME" ALL_VERSIONS=true \
 ## Malware Checks
 
 The registry checks the npm, PyPI, NuGet and Cargo packages that servers point at against the
-malware records (`MAL-*`) that [OSV.dev](https://osv.dev) publishes. OCI images and MCPB bundles
-are not covered.
+malware records (`MAL-*`) that [OSV.dev](https://osv.dev) publishes. The separate [ecosystem preview](#ecosystem-coverage-dashboard) checks OCI and MCPB availability and samples integrity.
 
 A package matches when a record names exactly the version the server points at, or names no
 versions at all, which is how OSV records a package that is malware in every release. A record

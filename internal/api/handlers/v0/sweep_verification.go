@@ -78,6 +78,9 @@ func verifySweep(ctx context.Context, store database.ModerationStore, registry s
 		}
 	}
 	result := summarizeSweep(plan, results, open, cfg)
+	if plan.Coverage != nil {
+		result.CoverageChecks = v.checkCoverage(bounded, plan, check.ConfirmPreviewAdvisory)
+	}
 	if timedOut {
 		result.Paused = append(result.Paused, "verification timed out")
 		result.NeedsAttention = true
@@ -321,4 +324,57 @@ func (v *sweepVerifier) removal(ctx context.Context, entry *apiv0.ServerResponse
 	default:
 		d.Reason = "Hosted alternative unverified"
 	}
+}
+
+// Only use the remaining verification budget, after processing all existing
+// decisions. A failed check leaves the coverage observation up for review.
+func (v *sweepVerifier) checkCoverage(ctx context.Context, plan *database.SweepPreview, confirm func(context.Context, malware.Finding) bool) []database.CoverageCheck {
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	var checks []database.CoverageCheck
+	advisory := map[[4]string]malware.Finding{}
+	for _, d := range plan.Decisions {
+		f := d.Evidence
+		if d.Observed && f.Reason == malware.ReasonMalware && (f.RegistryType == model.RegistryTypeNuGet || f.RegistryType == model.RegistryTypeCargo) {
+			advisory[[4]string{f.RegistryType, f.Package, f.Server, f.Version}] = f
+		}
+	}
+	budget := 100
+	for i, o := range plan.Coverage.Issues {
+		if ctx.Err() != nil || budget <= 0 {
+			break
+		}
+		f, found := advisory[[4]string{o.RegistryType, o.Identifier, o.Server, o.Version}]
+		security := found && f.PackageVersion == o.Pin && o.Reason == malware.ReasonMalware
+		if !security && o.Recommendation != "review-alternatives" {
+			continue
+		}
+		budget--
+		entry, err := v.listings.GetServerByNameAndVersion(ctx, o.Server, o.Version, false)
+		if err != nil || !matchesObservation(entry, o) {
+			continue
+		}
+		if security {
+			if confirm(ctx, f) {
+				checks = append(checks, database.CoverageCheck{Issue: i, Recommendation: previewHold, Reason: "Explicit malware advisory confirmed for this release"})
+			}
+			continue
+		}
+		if len(entry.Server.Packages) != 1 || len(entry.Server.Remotes) == 0 {
+			continue
+		}
+		d := database.VerifiedDecision{Recommendation: previewReview}
+		v.removal(ctx, entry, &d)
+		checks = append(checks, database.CoverageCheck{Issue: i, Recommendation: d.Recommendation, Reason: d.Reason, HostedProtocols: d.HostedProtocols})
+	}
+	return checks
+}
+
+func matchesObservation(entry *apiv0.ServerResponse, o malware.Observation) bool {
+	if entry == nil || entry.Meta.Official == nil || entry.Meta.Official.Status != model.StatusActive || o.UpdatedAt.IsZero() || !entry.Meta.Official.UpdatedAt.Equal(o.UpdatedAt) || entry.Server.Name != o.Server || entry.Server.Version != o.Version {
+		return false
+	}
+	return slices.ContainsFunc(entry.Server.Packages, func(p model.Package) bool {
+		return p.RegistryType == o.RegistryType && p.Identifier == o.Identifier && p.Version == o.Pin
+	})
 }

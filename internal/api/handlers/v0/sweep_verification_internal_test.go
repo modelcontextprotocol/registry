@@ -104,3 +104,21 @@ func TestRemovalUsesHandshakeEvidencePerTransport(t *testing.T) {
 	require.Equal(t, previewReview, d.Recommendation)
 	require.Equal(t, 2, calls)
 }
+
+func TestCoverageAlternativeRequiresUnchangedListingAndHandshake(t *testing.T) {
+	endpoint := "https://example.com/mcp"
+	now := time.Now().UTC()
+	o := malware.Observation{Server: "com.example/test", Version: "1.0.0", RegistryType: "npm", Identifier: "demo", Pin: "2.0.0", UpdatedAt: now, Reason: "missing-release", Recommendation: "review-alternatives"}
+	entry := &apiv0.ServerResponse{Server: apiv0.ServerJSON{Name: o.Server, Version: o.Version, Schema: model.CurrentSchemaURL, Description: "Example listing", Packages: []model.Package{{RegistryType: o.RegistryType, Identifier: o.Identifier, Version: o.Pin, Transport: model.Transport{Type: model.TransportTypeStdio}}}, Remotes: []model.Transport{{Type: model.TransportTypeStreamableHTTP, URL: endpoint}}}, Meta: apiv0.ResponseMeta{Official: &apiv0.RegistryExtensions{Status: model.StatusActive, UpdatedAt: now}}}
+	key := [2]string{model.TransportTypeStreamableHTTP, endpoint}
+	v := sweepVerifier{cfg: &config.Config{SweepHandshakeURLs: []string{endpoint}}, listings: verificationFixture{entry}, statuses: map[[2]string]validators.HostedResult{key: {Status: 200}}}
+	plan := &database.SweepPreview{Coverage: &malware.Coverage{Issues: []malware.Observation{o}}}
+	require.Equal(t, previewReview, v.checkCoverage(t.Context(), plan, nil)[0].Recommendation)
+	v.statuses[key] = validators.HostedResult{Status: 200, Protocol: "2025-11-25"}
+	checks := v.checkCoverage(t.Context(), plan, nil)
+	require.Equal(t, previewEdit, checks[0].Recommendation)
+	require.Empty(t, plan.Decisions)
+	require.Len(t, entry.Server.Packages, 1)
+	entry.Meta.Official.UpdatedAt = now.Add(time.Hour)
+	require.Empty(t, v.checkCoverage(t.Context(), plan, nil))
+}

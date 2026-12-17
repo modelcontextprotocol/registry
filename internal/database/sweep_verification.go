@@ -33,7 +33,17 @@ type VerifiedDecision struct {
 	RemovalRevision  string      `json:"removalRevision,omitempty"`
 }
 
+// CoverageCheck points to an observation in coverage.issues. No finding ID,
+// action rule or revision can be supplied through this channel.
+type CoverageCheck struct {
+	Issue           int      `json:"issue"`
+	Recommendation  string   `json:"recommendation"`
+	Reason          string   `json:"reason"`
+	HostedProtocols []string `json:"hostedProtocols,omitempty"`
+}
+
 type SweepVerification struct {
+	CoverageChecks             []CoverageCheck    `json:"coverageChecks,omitempty"`
 	RunID                      int64              `json:"runId,omitempty"`
 	Controls                   *AutomationPolicy  `json:"controls,omitempty"`
 	Applied                    int                `json:"applied"`

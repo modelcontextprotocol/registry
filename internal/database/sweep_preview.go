@@ -15,6 +15,7 @@ import (
 // SweepPreview is a point-in-time recommendation. It cannot be submitted
 // as a review, listing edit or takedown.
 type SweepPreview struct {
+	Coverage         *malware.Coverage  `json:"coverage,omitempty"`
 	PolicyRevision   int64              `json:"policyRevision,omitempty"`
 	Verification     *SweepVerification `json:"verification,omitempty"`
 	ObservedAt       time.Time          `json:"observedAt"`
@@ -70,6 +71,16 @@ func (db *PostgreSQL) RecordSweep(ctx context.Context, s malware.Submission) err
 			return err
 		}
 		plan := buildPreview(s, prior, open)
+		if plan.Coverage != nil && !plan.Coverage.DigestsOmitted && s.Complete {
+			var before map[string]string
+			if err := tx.QueryRow(ctx, "SELECT image_digests FROM sweep_preview").Scan(&before); err != nil {
+				return err
+			}
+			plan.Coverage.CompareImages(before, s.ImageDigests)
+			if _, err := tx.Exec(ctx, "UPDATE sweep_preview SET image_digests=$1", s.ImageDigests); err != nil {
+				return err
+			}
+		}
 		if err := tx.QueryRow(ctx, "SELECT revision FROM moderation_policy").Scan(&plan.PolicyRevision); err != nil {
 			return err
 		}
@@ -96,7 +107,7 @@ const (
 
 func buildPreview(s malware.Submission, prior *SweepPreview, open []previewRow) SweepPreview {
 	p := SweepPreview{
-		ObservedAt: s.ObservedAt, Versions: s.Versions, Packages: s.Packages,
+		Coverage: s.Coverage, ObservedAt: s.ObservedAt, Versions: s.Versions, Packages: s.Packages,
 		ExistenceUnknown: s.ExistenceUnknown, Reported: s.ToReview,
 		CoverageComplete: s.Complete && s.CheckedPackages && !s.ExistenceIncomplete && s.Versions > 0 && s.Packages > 0,
 		Counts:           map[string]int{}, Paused: []string{}, Decisions: []SweepDecision{},
@@ -106,6 +117,9 @@ func buildPreview(s malware.Submission, prior *SweepPreview, open []previewRow) 
 	}
 	if prior != nil {
 		p.PreviousAt = &prior.ObservedAt
+	}
+	if p.Coverage != nil && p.CoverageComplete && p.ExistenceUnknown == 0 && prior != nil && prior.CoverageComplete && prior.ExistenceUnknown == 0 {
+		p.Coverage.Compare(prior.Coverage, prior.ObservedAt, p.ObservedAt)
 	}
 	previous := priorCandidates(prior, s.ObservedAt)
 	type target struct{ server, version string }
