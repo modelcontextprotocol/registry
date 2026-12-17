@@ -8,6 +8,7 @@ import (
 	"github.com/modelcontextprotocol/registry/internal/config"
 	"github.com/modelcontextprotocol/registry/internal/database"
 	"github.com/modelcontextprotocol/registry/internal/malware"
+	"github.com/modelcontextprotocol/registry/internal/validators"
 	apiv0 "github.com/modelcontextprotocol/registry/pkg/api/v0"
 	"github.com/modelcontextprotocol/registry/pkg/model"
 	"github.com/stretchr/testify/require"
@@ -33,14 +34,14 @@ func TestVerifyListingOptions(t *testing.T) {
 	row := database.SweepDecision{ID: 1, Revision: 2, Evidence: f, Observed: true, Recommendation: previewHold}
 	entry := &apiv0.ServerResponse{Server: apiv0.ServerJSON{Name: f.Server, Version: f.Version, Schema: model.CurrentSchemaURL, Description: "Example listing", Packages: []model.Package{{RegistryType: "npm", Identifier: "demo", Version: f.PackageVersion, Transport: model.Transport{Type: model.TransportTypeStdio}}}}, Meta: apiv0.ResponseMeta{Official: &apiv0.RegistryExtensions{Status: model.StatusActive, UpdatedAt: now}}}
 	fixture := verificationFixture{entry}
-	v := sweepVerifier{cfg: &config.Config{}, listings: fixture, check: fixture}
+	v := sweepVerifier{cfg: &config.Config{SweepTrustedHosts: []string{"example.com"}}, listings: fixture, check: fixture}
 	require.Equal(t, previewReview, v.verify(ctx, row, now.Add(-time.Hour)).Recommendation)
 	require.Equal(t, previewHold, v.verify(ctx, row, now).Recommendation)
 	entry.Server.Remotes = []model.Transport{{Type: model.TransportTypeStreamableHTTP, URL: "https://example.com/mcp"}}
 	require.Equal(t, previewReview, v.verify(ctx, row, now).Recommendation)
 	row.Recommendation = previewEdit
 	for _, status := range []int{401, 302, 0, 204} {
-		v.statuses = map[string]int{entry.Server.Remotes[0].URL: status}
+		v.statuses = map[[2]string]validators.HostedResult{{model.TransportTypeStreamableHTTP, entry.Server.Remotes[0].URL}: {Status: status}}
 		d := v.verify(ctx, row, now)
 		require.NotEmpty(t, d.RemovalRevision)
 		require.Equal(t, status == 204, d.Recommendation == previewEdit)
@@ -74,4 +75,32 @@ func TestVerifyListingOptions(t *testing.T) {
 	plan.Decisions[0] = row
 	check = summarizeSweep(plan, []database.VerifiedDecision{d}, queue(), &config.Config{})
 	require.Equal(t, 1, check.Counts[previewReview])
+}
+
+func TestRemovalUsesHandshakeEvidencePerTransport(t *testing.T) {
+	endpoint := "https://example.com/mcp"
+	entry := &apiv0.ServerResponse{Server: apiv0.ServerJSON{Name: "com.example/test", Version: "1.0.0", Schema: model.CurrentSchemaURL, Description: "Example listing", Packages: []model.Package{{RegistryType: "npm", Identifier: "demo", Version: "1.0.0", Transport: model.Transport{Type: model.TransportTypeStdio}}}, Remotes: []model.Transport{{Type: model.TransportTypeStreamableHTTP, URL: endpoint}}}}
+	calls := 0
+	v := sweepVerifier{cfg: &config.Config{SweepHandshakeURLs: []string{endpoint}}, statuses: map[[2]string]validators.HostedResult{}, hosted: func(_ context.Context, raw, kind string, _, urls []string) validators.HostedResult {
+		calls++
+		require.Equal(t, endpoint, raw)
+		require.Equal(t, []string{endpoint}, urls)
+		if kind == model.TransportTypeStreamableHTTP {
+			return validators.HostedResult{Status: 200, Protocol: "2025-11-25"}
+		}
+		return validators.HostedResult{}
+	}}
+	for range 2 {
+		d := database.VerifiedDecision{Recommendation: previewReview}
+		v.removal(t.Context(), entry, &d)
+		require.Equal(t, previewEdit, d.Recommendation)
+		require.Equal(t, []string{"2025-11-25"}, d.HostedProtocols)
+		require.Equal(t, []int{200}, d.HostedStatus)
+	}
+	require.Equal(t, 1, calls)
+	entry.Server.Remotes[0].Type = model.TransportTypeSSE
+	d := database.VerifiedDecision{Recommendation: previewReview}
+	v.removal(t.Context(), entry, &d)
+	require.Equal(t, previewReview, d.Recommendation)
+	require.Equal(t, 2, calls)
 }

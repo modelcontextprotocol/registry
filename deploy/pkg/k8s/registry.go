@@ -150,6 +150,9 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 		}
 		deploymentOptions = append(deploymentOptions, pulumi.DependsOn([]pulumi.Resource{signingSecret}))
 		adminEnv = append(adminEnv, sweepSigningEnv())
+		if endpoints := conf.Get("sweepHandshakeURLs"); endpoints != "" {
+			adminEnv = append(adminEnv, &corev1.EnvVarArgs{Name: pulumi.String("MCP_REGISTRY_SWEEP_HANDSHAKE_URLS"), Value: pulumi.String(endpoints)})
+		}
 		if hosts := conf.Get("sweepTrustedHosts"); hosts != "" {
 			adminEnv = append(adminEnv, &corev1.EnvVarArgs{Name: pulumi.String("MCP_REGISTRY_SWEEP_TRUSTED_HOSTS"), Value: pulumi.String(hosts)})
 		}

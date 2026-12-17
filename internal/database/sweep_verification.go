@@ -1,15 +1,23 @@
 package database
 
-import "time"
+import (
+	"net/url"
+	"slices"
+	"time"
+
+	"github.com/modelcontextprotocol/registry/pkg/model"
+)
 
 type SweepPolicy struct {
-	MaxHolds     int      `json:"maxHolds"`
-	MaxEdits     int      `json:"maxEdits"`
-	TrustedHosts []string `json:"trustedHosts" nullable:"false"`
-	Manual       []string `json:"manual" nullable:"false"`
+	HandshakeURLs []string `json:"handshakeURLs,omitempty"`
+	MaxHolds      int      `json:"maxHolds"`
+	MaxEdits      int      `json:"maxEdits"`
+	TrustedHosts  []string `json:"trustedHosts" nullable:"false"`
+	Manual        []string `json:"manual" nullable:"false"`
 }
 
 type VerifiedDecision struct {
+	HostedProtocols  []string    `json:"hostedProtocols,omitempty"`
 	ListingUpdatedAt *time.Time  `json:"listingUpdatedAt,omitempty"`
 	ActionID         int64       `json:"actionId,omitempty"`
 	Rule             string      `json:"rule,omitempty"`
@@ -38,4 +46,30 @@ type SweepVerification struct {
 	AdditionalAffectedVersions [][2]string        `json:"additionalAffectedVersions" nullable:"false"`
 	NewOpenIDs                 []int64            `json:"newOpenIds" nullable:"false"`
 	NeedsAttention             bool               `json:"needsAttention"`
+}
+
+// VerifiedRemote checks evidence against the same remote index at proposal
+// and commit time. An approved MCP URL can never fall back to HEAD alone.
+func (d *VerifiedDecision) VerifiedRemote(remotes []model.Transport, policy SweepPolicy) string {
+	if len(d.HostedStatus) != len(remotes) || (len(d.HostedProtocols) > 0 && len(d.HostedProtocols) != len(remotes)) {
+		return ""
+	}
+	method := ""
+	for i, remote := range remotes {
+		status := d.HostedStatus[i]
+		if status < 200 || status >= 300 {
+			continue
+		}
+		if remote.Type == model.TransportTypeStreamableHTTP && slices.Contains(policy.HandshakeURLs, remote.URL) {
+			if status == 200 && len(d.HostedProtocols) > 0 && d.HostedProtocols[i] != "" {
+				return "mcp"
+			}
+			continue
+		}
+		u, err := url.Parse(remote.URL)
+		if err == nil && slices.Contains(policy.TrustedHosts, u.Hostname()) && (len(d.HostedProtocols) == 0 || d.HostedProtocols[i] == "") {
+			method = "head"
+		}
+	}
+	return method
 }

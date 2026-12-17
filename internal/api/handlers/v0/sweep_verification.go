@@ -41,8 +41,8 @@ type sweepVerifier struct {
 		Missing(context.Context, malware.Finding) bool
 	}
 	dismiss  func(context.Context, int64, int64) (*database.DismissalPreview, error)
-	hosted   func(context.Context, string, []string) int
-	statuses map[string]int
+	hosted   func(context.Context, string, string, []string, []string) validators.HostedResult
+	statuses map[[2]string]validators.HostedResult
 }
 
 // Network checks run after the ingestion transaction releases its locks.
@@ -53,7 +53,7 @@ func verifySweep(ctx context.Context, store database.ModerationStore, registry s
 		return err
 	}
 	check := malware.NewRechecker(cfg.OSVAPIURL)
-	v := sweepVerifier{listings: registry, cfg: cfg, check: check, statuses: map[string]int{}, hosted: validators.HostedStatus,
+	v := sweepVerifier{listings: registry, cfg: cfg, check: check, statuses: map[[2]string]validators.HostedResult{}, hosted: validators.ProbeHosted,
 		dismiss: func(ctx context.Context, id, rev int64) (*database.DismissalPreview, error) {
 			return store.SweepDismissal(ctx, id, rev, "", nil)
 		}}
@@ -133,7 +133,8 @@ func (v *sweepVerifier) verifyAll(ctx context.Context, plan *database.SweepPrevi
 
 func summarizeSweep(plan *database.SweepPreview, results []database.VerifiedDecision, open map[int64]database.SweepFinding, cfg *config.Config) *database.SweepVerification {
 	policy := database.SweepPolicy{
-		MaxHolds: min(cfg.SweepMaxHolds, 20), MaxEdits: min(cfg.SweepMaxEdits, 100),
+		HandshakeURLs: slices.Clone(cfg.SweepHandshakeURLs),
+		MaxHolds:      min(cfg.SweepMaxHolds, 20), MaxEdits: min(cfg.SweepMaxEdits, 100),
 		Manual: append([]string{}, cfg.SweepManual...), TrustedHosts: append([]string{}, cfg.SweepTrustedHosts...),
 	}
 	result := &database.SweepVerification{
@@ -293,16 +294,27 @@ func (v *sweepVerifier) removal(ctx context.Context, entry *apiv0.ServerResponse
 		return
 	}
 	d.RemovalRevision = plan.Revision
-	for _, remote := range entry.Server.Remotes {
-		status, ok := v.statuses[remote.URL]
+	policy := database.SweepPolicy{TrustedHosts: v.cfg.SweepTrustedHosts, HandshakeURLs: v.cfg.SweepHandshakeURLs}
+	for i, remote := range entry.Server.Remotes {
+		key := [2]string{remote.Type, remote.URL}
+		status, ok := v.statuses[key]
 		if !ok {
-			status = v.hosted(ctx, remote.URL, v.cfg.SweepTrustedHosts)
-			v.statuses[remote.URL] = status
+			status = v.hosted(ctx, remote.URL, remote.Type, policy.TrustedHosts, policy.HandshakeURLs)
+			v.statuses[key] = status
 		}
-		d.HostedStatus = append(d.HostedStatus, status)
+		d.HostedStatus = append(d.HostedStatus, status.Status)
+		if status.Protocol != "" {
+			if d.HostedProtocols == nil {
+				d.HostedProtocols = make([]string, len(entry.Server.Remotes))
+			}
+			d.HostedProtocols[i] = status.Protocol
+		}
 	}
+	verified := d.VerifiedRemote(entry.Server.Remotes, policy)
 	switch {
-	case slices.ContainsFunc(d.HostedStatus, func(code int) bool { return code >= 200 && code < 300 }):
+	case verified == "mcp":
+		d.Recommendation, d.Reason = previewEdit, "Removal preserves hosted URLs and MCP initialization and tool discovery succeeded"
+	case verified == "head":
 		d.Recommendation, d.Reason = previewEdit, "Removal preserves hosted URLs and a trusted HTTPS endpoint responded"
 	case slices.Contains(d.HostedStatus, http.StatusUnauthorized):
 		d.Reason = "Hosted alternative requires authentication"

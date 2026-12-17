@@ -47,6 +47,7 @@ config:
   mcp-registry:malwareSweepIntervalHours: "8"
   # Signed observations and recommendations only. No moderation actions are applied.
   mcp-registry:sweepTrustedHosts: mcp.appwrite.io
+  mcp-registry:sweepHandshakeURLs: https://api.gridlinegpu.com/mcp
   mcp-registry:moderationPreview: "true"
   gcp:project: mcp-registry-prod
   mcp-registry:githubClientId: Iv23liUydBbI7Z2Q9bOZ

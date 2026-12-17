@@ -33,7 +33,7 @@ func readyForCleanup(t *testing.T, db *PostgreSQL) (*SweepVerification, []previe
 	plan, err := db.LatestSweepPreview(ctx)
 	require.NoError(t, err)
 	require.Equal(t, map[string]int{wouldHold: 1, wouldRemove: 1, wouldDismiss: 1}, plan.Counts)
-	v := &SweepVerification{PreviewOnly: true, ObservedAt: plan.ObservedAt, Policy: SweepPolicy{MaxHolds: 20, MaxEdits: 100}}
+	v := &SweepVerification{PreviewOnly: true, ObservedAt: plan.ObservedAt, Policy: SweepPolicy{MaxHolds: 20, MaxEdits: 100, TrustedHosts: []string{"example.com"}}}
 	for _, row := range plan.Decisions {
 		v.Decisions = append(v.Decisions, VerifiedDecision{ID: row.ID, Revision: row.Revision, Server: row.Evidence.Server, Version: row.Evidence.Version, ListingUpdatedAt: plan.PreviousAt, Recommendation: row.Recommendation, Reason: row.Reason, HostedStatus: []int{204}, RemovalRevision: "verified"})
 	}
@@ -210,4 +210,26 @@ func TestRollingLimitsIncludeReversals(t *testing.T) {
 	ok, err = withinLimits(ctx, tx, v)
 	require.NoError(t, err)
 	require.True(t, ok)
+}
+
+func TestRemovalRequiresMatchingHandshake(t *testing.T) {
+	for _, verified := range []bool{false, true} {
+		db := NewTestDB(t).(*PostgreSQL)
+		enableCleanup(t, db)
+		v, rows := readyForCleanup(t, db)
+		v.Policy.HandshakeURLs = []string{"https://example.com/mcp"}
+		for i, d := range v.Decisions {
+			if d.Recommendation == wouldRemove {
+				v.Decisions[i].HostedStatus = []int{200}
+				if verified {
+					v.Decisions[i].HostedProtocols = []string{"2025-11-25"}
+				}
+			}
+		}
+		require.NoError(t, db.SaveSweepVerification(t.Context(), v, onlyVersion))
+		hosted, err := db.GetServerByNameAndVersion(t.Context(), nil, rows[1].Evidence.Server, "1.0.0", false)
+		require.NoError(t, err)
+		require.Equal(t, verified, len(hosted.Server.Packages) == 0)
+		require.Equal(t, rows[1].Listing.Remotes, hosted.Server.Remotes)
+	}
 }
