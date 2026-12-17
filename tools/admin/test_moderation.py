@@ -17,6 +17,24 @@ def finding(i, first="2026-12-10T01:00:00Z", reviewed=False):
 
 
 class SweepCommandsTest(unittest.TestCase):
+    def test_coverage_reads_only_signed_preview(self):
+        with self.assertRaisesRegex(ValueError, "no ecosystem preview"):
+            mod.show_coverage({}, False)
+        row = dict(total=3, verified=1, skipped=1, inconclusive=1, awaiting=0, confirmed=0,
+                   review=0, osvChecked=0, integrityChecked=1, integrityUnknown=0, deferred=1, cacheHits=0)
+        plan = {"observedAt": "2026-12-17T19:40:00Z", "coverage": {"ecosystems": {"oci": row},
+                "issues": [], "omitted": 0}, "verification": {"runId": 10, "coverageChecks": []}}
+        for args in (["coverage"], ["coverage", "--details"]):
+            with patch.object(mod, "api", return_value=plan) as api, patch("sys.argv", ["cli"] + args), \
+                 patch.dict("os.environ", REGISTRY_TOKEN="test", REGISTRY_URL=mod.PROD), redirect_stdout(io.StringIO()) as out:
+                mod.main()
+                api.assert_called_once_with(mod.PROD, "test", "sweep-preview")
+                self.assertIn("oci", out.getvalue())
+                if "--details" in args:
+                    self.assertEqual(json.loads(out.getvalue())["ecosystems"]["oci"], row)
+                else:
+                    self.assertIn("Deferred artifact checks 1", out.getvalue())
+
     def test_summary_separates_latest_report_from_backlog(self):
         rows = [finding(1, first="2026-12-11T00:00:00Z"), finding(2), finding(3), finding(4, reviewed=True), finding(5)]
         record = {"timestamp": "2026-12-11T00:00:00.123456789Z",

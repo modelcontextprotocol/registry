@@ -260,6 +260,34 @@ def apply_dismissals(url, token, filename):
 
 
 
+def show_coverage(plan, details):
+    coverage = plan.get("coverage")
+    if not coverage:
+        raise ValueError("This sweep has no ecosystem preview. Check delivery and the sweep image version.")
+    verification = plan.get("verification") or {}
+    if details:
+        print(json.dumps({"observedAt": plan["observedAt"], **coverage,
+                          "checks": verification.get("coverageChecks", [])}, indent=2))
+        return
+    print(f'Ecosystem preview   {plan["observedAt"]}   Run {verification.get("runId", "pending")}')
+    print(f'{"Source":<9}{"Total":>9}{"Verified":>10}{"Skipped":>9}{"Unknown":>9}'
+          f'{"Waiting":>9}{"Confirmed":>11}{"Review":>8}{"OSV":>9}{"Integrity":>11}')
+    fields = ("total", "verified", "skipped", "inconclusive", "awaiting", "confirmed",
+              "review", "osvChecked", "integrityChecked")
+    widths = (9, 10, 9, 9, 9, 11, 8, 9, 11)
+    for name, row in sorted(coverage["ecosystems"].items()):
+        print(f"{name:<9}" + "".join(f"{row[key]:>{width}d}" for key, width in zip(fields, widths)))
+    print(f'Deferred artifact checks {sum(r.get("deferred", 0) for r in coverage["ecosystems"].values())}   '
+          f'Cached integrity checks {sum(r.get("cacheHits", 0) for r in coverage["ecosystems"].values())}')
+    print("OSV and integrity checks overlap availability counts.")
+    print(f'OCI tag changes {len(coverage.get("tagChanges", []))}   '
+          f'Inconclusive integrity checks {sum(r["integrityUnknown"] for r in coverage["ecosystems"].values())}   '
+          f'Details omitted {coverage["omitted"]}')
+    if coverage.get("digestsOmitted"):
+        print("Image digests omitted from this run.")
+    print("Use --details for evidence and proposed actions. This command never applies changes.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -268,6 +296,8 @@ def main():
     queue.add_argument("--no-sync", action="store_true", help="Only read the shared queue")
     queue.add_argument("--all", action="store_true", help="Include reviewed findings")
     commands.add_parser("summary", help="Summarize the latest hosted sweep and current review decisions")
+    coverage = commands.add_parser("coverage", help="Read the signed ecosystem coverage preview")
+    coverage.add_argument("--details", action="store_true", help="Show JSON evidence and preview checks")
     commands.add_parser("automation-preview", help="Read the last automatic sweep plan without syncing or applying it")
     commands.add_parser("automation-policy", help="Read the current policy and revision")
     rule = commands.add_parser("automation-rule", help="Preview one switch, or apply with the reviewed revision")
@@ -333,6 +363,8 @@ def main():
     elif args.command == "automation-undo":
         api(url, token, "automation-undo", {"actionId": args.action_id, "reason": args.reason})
         print(f"Reversed action {args.action_id} and reopened the finding for review.")
+    elif args.command == "coverage":
+        show_coverage(api(url, token, "sweep-preview"), args.details)
     elif args.command == "automation-preview":
         print(json.dumps(api(url, token, "sweep-preview"), indent=2))
     elif args.command == "summary":

@@ -35,13 +35,15 @@ type historyPage struct {
 	VersionsTakenDown int64                      `json:"versionsTakenDown" doc:"Distinct versions placed on a hold since moderation history began, including versions subsequently restored."`
 }
 
+const adminCacheControl = "private, no-store"
+
 type adminResponse[T any] struct {
 	CacheControl string `header:"Cache-Control"`
 	Body         T
 }
 
 func privateResponse[T any](body T) *adminResponse[T] {
-	return &adminResponse[T]{CacheControl: "private, no-store", Body: body}
+	return &adminResponse[T]{CacheControl: adminCacheControl, Body: body}
 }
 
 // RegisterModerationEndpoints exposes the shared history and review queue to global editors.

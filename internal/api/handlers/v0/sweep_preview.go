@@ -44,6 +44,7 @@ func RegisterSweepPreview(api huma.API, prefix string, mgr *auth.JWTManager, sto
 	if len(key) < 32 {
 		return
 	}
+	registerSweepCache(api, prefix, key, store)
 	type submissionInput struct {
 		Signature string `header:"X-Sweep-Signature" required:"true"`
 		RawBody   []byte `contentType:"application/json"`
@@ -69,5 +70,31 @@ func RegisterSweepPreview(api huma.API, prefix string, mgr *auth.JWTManager, sto
 			return nil, huma.Error503ServiceUnavailable("Could not verify sweep preview")
 		}
 		return &struct{}{}, nil
+	})
+}
+
+func registerSweepCache(api huma.API, prefix, key string, store database.ModerationStore) {
+	type input struct {
+		Stamp     string `header:"X-Sweep-At" required:"true"`
+		Signature string `header:"X-Sweep-Signature" required:"true"`
+	}
+	type output struct {
+		CacheControl string `header:"Cache-Control"`
+		Signature    string `header:"X-Sweep-Signature"`
+		Body         *malware.ArtifactCache
+	}
+	op := adminOperation(prefix, http.MethodGet, "sweep-cache", "read-sweep-cache", "Read the rolling sweep cache")
+	op.Security = nil
+	op.Hidden = true
+	huma.Register(api, op, func(ctx context.Context, in *input) (*output, error) {
+		at, err := time.Parse(time.RFC3339Nano, in.Stamp)
+		if err != nil || time.Since(at).Abs() > 5*time.Minute || !hmac.Equal([]byte(in.Signature), []byte(malware.CacheSignature(key, in.Stamp, nil))) {
+			return nil, huma.Error401Unauthorized("Invalid sweep cache signature")
+		}
+		cache, err := store.SweepCache(ctx)
+		if err != nil {
+			return nil, huma.Error503ServiceUnavailable("Could not read sweep cache")
+		}
+		return &output{CacheControl: adminCacheControl, Signature: malware.CacheSignature(key, in.Stamp, cache), Body: cache}, nil
 	})
 }

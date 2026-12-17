@@ -1147,7 +1147,7 @@ To disable discovery entirely set `enableAICatalog: "false"`.
 
 ## Malware sweep
 
-The malware sweep checks every package the registry lists against
+The malware sweep checks supported package references against
 the malware records that [OSV.dev](https://osv.dev) publishes, and asks each
 package's own registry whether the package is still there. It reports the
 server versions that point at malware or at a package that is gone. It reports
@@ -1156,7 +1156,7 @@ its report, is described in
 [Admin Operations](../docs/administration/admin-operations.md#malware-checks);
 this section covers how it is deployed.
 
-Both hosted stacks set `mcp-registry:malwareSweep` to `"true"`. Production runs daily.
+Both hosted stacks set `mcp-registry:malwareSweep` to `"true"`. Production runs every eight hours.
 Staging keeps the CronJob suspended so an operator can start a Job from its template. Removing the setting deletes the CronJob.
 
 ### The publish-time check
@@ -1190,8 +1190,9 @@ For active listings with pinned PyPI packages it reads each project’s install 
 A suspected missing release is checked against fresh project metadata after a one-second delay.
 An empty index and missing release metadata confirm that the pins have no files. The sweep
 reports the recommended action for each affected listing version.
-For the other package checks it starts with a HEAD request, except at npm, where it reads the first kilobyte
-of the abbreviated package record. If a package appears missing, the sweep waits
+Signed hosted sweeps also run the [ecosystem preview](#ecosystem-coverage-preview).
+Without that preview, the other package checks start with HEAD, except at npm,
+where the sweep reads the first kilobyte of the abbreviated package record. If a package appears missing, the sweep waits
 one second and asks again with a GET request. For PyPI it checks the project's
 install index, which can still exist after its last distribution was removed.
 For npm it requests the full package record and accepts a dated unpublish event
@@ -1266,6 +1267,79 @@ missed findings. Log imports never count as a second signed observation.
 Restart registry pods when rotating the secret so they read the new value.
 To stop submissions, turn off `moderationPreview` and deploy. The last preview
 remains available to admins. The staging CronJob remains suspended until started manually.
+
+### Ecosystem coverage preview
+
+Signed full sweeps include a read-only coverage section by default. To stop the additional requests
+set `MCP_REGISTRY_MALWARE_SWEEP_COVERAGE_PREVIEW=false` on the sweep container. Unsigned and OSV-only
+jobs skip these checks. Migration 026 adds the rolling OCI digest baseline to the existing snapshot.
+Migration 027 adds a bounded cache for subsequent jobs. The hidden sweep-cache endpoint requires
+a time-limited signature and returns a signed response. Cache failure falls back to fresh checks.
+No moderation switches or signing keys change. The API archives the counts and exceptions alongside
+the existing plan. Only the rolling snapshot stores the full image map.
+
+- npm, NuGet and Cargo share one release inventory per project across active pins. The sweep reads at most
+  2 MiB of each index. A project that still exists can have a missing release. NuGet compares normalized
+  versions against the flat container. Inline registration metadata can identify unlisted releases.
+  Cargo requires a complete version inventory and flags yanked versions separately. PyPI reuses the install-index checks.
+- OCI checks read public manifests from GHCR, Docker Hub, Quay and MCR. Anonymous scope tokens are
+  restricted to a provider and repository. No login credentials are loaded. A missing tag requires an
+  explicit registry error after an anonymous scope grant. Compare each listed tag with its last successful digest.
+  A timeout or skipped sample preserves that baseline. Removing the tag from the listing clears it.
+  For up to 128 images per sweep, verify manifest and configuration digests and compare the server label.
+  Multi-platform images sample Linux/amd64. No image layers are fetched.
+- MCPB checks use only validated GitHub and GitLab release paths. Sample up to 32 bundles per sweep,
+  stream at most 16 MiB plus one overflow byte each and compare the SHA-256 with the published hash.
+  The sweep never saves or executes a bundle. A single anonymous redirect to a fixed provider CDN is allowed.
+- Both artifact groups run concurrently with project checks under the same 12-minute budget. Each has
+  12 workers and 10-second request timeouts. Signed sweep pods set a 512 MiB Go runtime memory target
+  under the 768 MiB container limit. Each eight-hour slot selects up to 2,000 images and 2,000 bundles.
+  References updated within 24 hours and artifacts with previous issues get priority. Older references
+  receive half the batch when available. Deferred entries retain their last image baseline.
+  Each selected artifact gets a live availability check when the provider and time budget allow.
+  A matching image digest and expected owner, or a matching bundle URL, declared hash and strong ETag,
+  can reuse a previous successful integrity check. Keep at most 4,096 hashed proofs for seven days.
+  Cache hits never refresh the expiry. The job saves no credentials, labels or artifact bytes in this cache.
+  Authentication failures, unsupported redirects and ambiguous responses cannot establish absence.
+- Confirmed missing evidence requires a second matching, unchanged observation. Confirmation pauses for an ecosystem
+  when over 10% of attempted checks in either sweep are inconclusive, or over 10% and at least 50 appear missing.
+  Supplemental hosted and advisory checks use up to six seconds of the existing verification budget after the
+  normal decisions. Only the first 100 eligible references receive those supplemental checks.
+  Coverage never enters the enforcement transaction as an action.
+- Per-run detail is capped at 1,500 issues or 1 MiB and 1,500 image changes. If an 8 MiB delivery would overflow,
+  omit the cache first, then the digest index and optional preview. Existing signed findings take priority.
+
+#### Sweep traffic controls
+
+The regular OSV and package checks still cover the full inventory. Each provider has an independent
+request budget shared across its workers, token endpoints and allowed CDNs. Defaults in requests per
+second are npm 48, PyPI 12, NuGet 8, Cargo 1, OSV 8, GitHub 8, GitLab 8, GHCR 8, Docker 6, Quay 6 and MCR 6.
+These are client settings. Actual provider limits may be lower. A throttle halves the sending rate
+up to five times. Eight successful responses after a cooldown recover one step. Retries use exponential
+backoff with jitter and respect Retry-After seconds or dates. The package and OSV workers can wait until
+the sweep deadline. Shared artifact workers defer waits longer than five seconds to serve other providers.
+Each job starts with fresh limits. Docker manifest GETs have a separate budget of 40 attempts per run.
+
+Set the optional Pulumi string `mcp-registry:malwareSweepLimits` to a JSON object or pass it directly as
+`MCP_REGISTRY_MALWARE_SWEEP_LIMITS` to the sweep process. The following example changes only sweep traffic.
+
+```json
+{"requestsPerSecond":{"npm":36,"github":6,"ghcr":6},"artifactBatch":1500,"cacheHours":72,"dockerManifests":30}
+```
+
+Rates are integers from 1 through 100 except for Cargo, which stays at 1. The batch range is 1–20,000
+per artifact type. Cache hours range from 0 to 168 and Docker manifest GETs from 0 to 80.
+Zero disables reuse or manifest GETs respectively. Invalid settings stop the job before network access.
+These settings leave the schedule and moderation controls unchanged.
+
+Grafana provisions **Registry Sweep Coverage** from `pkg/k8s/dashboards/registry-sweep-coverage.json`.
+VictoriaLogs receives one aggregate `REGISTRY_SWEEP_COVERAGE` event per ecosystem after the verified snapshot commits.
+Traffic panels read `REGISTRY_SWEEP_TRAFFIC` from the last job in the selected window, including failed jobs.
+Compare requests, throttle responses, retries and deferred requests by provider. A deferred HTTP request
+may affect multiple references. The artifact panels count references deferred by rotation, cooldown or timeout
+and successful cache hits separately.
+Use the [admin coverage command](../docs/administration/admin-operations.md#ecosystem-coverage-dashboard) to inspect
+the evidence. Signed coverage panels require a completed signed sweep in that environment.
 
 ### Scheduled full scans
 

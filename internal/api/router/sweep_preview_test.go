@@ -99,3 +99,58 @@ func TestSweepSubmissionDisabledByDefault(t *testing.T) {
 	s := malware.Submission{Report: malware.Report{Registry: server.URL}}
 	require.ErrorContains(t, s.Send(context.Background(), "unused"), "404")
 }
+
+func TestSignedCoverageStaysPrivateAndReadOnly(t *testing.T) {
+	key := strings.Repeat("c", 32)
+	mux, admin := parityWithSigningKey(t, false, key, "")
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	counts := map[string]*malware.Counts{}
+	for _, kind := range []string{"npm", "nuget", "cargo", "pypi", "oci", "mcpb"} {
+		counts[kind] = &malware.Counts{}
+	}
+	counts["oci"] = &malware.Counts{Total: 1, Verified: 1}
+	counts["npm"] = &malware.Counts{Total: 1, Awaiting: 1, OSVChecked: 1}
+	proof := strings.Repeat("b", 64)
+	cache := &malware.ArtifactCache{Verified: map[string]int64{proof: time.Now().Unix()}, Priority: map[string]bool{}}
+	s := malware.Submission{Cache: cache, ObservedAt: time.Now().UTC().Add(-time.Minute), CheckedPackages: true,
+		Report:       malware.Report{Registry: srv.URL, Event: malware.ReportMarker, Complete: true, Versions: 2, Packages: 1},
+		ImageDigests: map[string]string{"ghcr.io/test/image:stable": "sha256:" + strings.Repeat("a", 64)},
+		Coverage:     &malware.Coverage{Ecosystems: counts, Issues: []malware.Observation{{Server: "io.example/demo", Version: "1.0", RegistryType: "npm", Identifier: "demo", Pin: "1.0.0", Reason: "missing-release", Recommendation: "wait"}}}}
+	const base = "/v0.1/admin/"
+	require.NoError(t, s.Send(t.Context(), key))
+	require.NoError(t, s.Send(t.Context(), key))
+	require.Equal(t, http.StatusUnauthorized, sendJSON(t, mux, http.MethodGet, base+"sweep-preview", key, nil).Code)
+	for _, path := range []string{"sweep-preview", "automation-runs?limit=1"} {
+		res := sendJSON(t, mux, http.MethodGet, base+path, admin, nil)
+		require.Equal(t, http.StatusOK, res.Code)
+		body := res.Body.String()
+		require.Contains(t, body, "missing-release")
+		require.Contains(t, body, `"previewOnly":true`)
+		require.Contains(t, body, `"applied":0`)
+		require.NotContains(t, body, proof)
+		require.NotContains(t, body, "imageDigests")
+		require.NotContains(t, body, "ghcr.io/test/image")
+	}
+	require.NotContains(t, sendJSON(t, mux, http.MethodGet, base+"sweep-findings", admin, nil).Body.String(), "io.example/demo")
+	for _, tc := range []struct {
+		age    time.Duration
+		secret string
+		status int
+	}{
+		{time.Hour, key, http.StatusUnauthorized}, {0, "wrong-key", http.StatusUnauthorized}, {0, key, http.StatusOK},
+	} {
+		stamp := time.Now().UTC().Add(-tc.age).Format(time.RFC3339Nano)
+		req := httptest.NewRequest(http.MethodGet, base+"sweep-cache", nil)
+		req.Header.Set("X-Sweep-At", stamp)
+		req.Header.Set(malware.SweepSignatureHeader, malware.CacheSignature(tc.secret, stamp, nil))
+		res := httptest.NewRecorder()
+		mux.ServeHTTP(res, req)
+		require.Equal(t, tc.status, res.Code)
+		if res.Code == http.StatusOK {
+			require.Contains(t, res.Body.String(), proof)
+			require.NotContains(t, res.Body.String(), "io.example/demo")
+			require.Equal(t, malware.CacheSignature(key, stamp, cache), res.Header().Get(malware.SweepSignatureHeader))
+		}
+	}
+}

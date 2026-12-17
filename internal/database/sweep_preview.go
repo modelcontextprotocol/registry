@@ -15,6 +15,7 @@ import (
 // SweepPreview is a point-in-time recommendation. It cannot be submitted
 // as a review, listing edit or takedown.
 type SweepPreview struct {
+	Coverage         *malware.Coverage  `json:"coverage,omitempty"`
 	PolicyRevision   int64              `json:"policyRevision,omitempty"`
 	Verification     *SweepVerification `json:"verification,omitempty"`
 	ObservedAt       time.Time          `json:"observedAt"`
@@ -45,10 +46,18 @@ func (db *PostgreSQL) LatestSweepPreview(ctx context.Context) (*SweepPreview, er
 	return plan, err
 }
 
+func (db *PostgreSQL) SweepCache(ctx context.Context) (*malware.ArtifactCache, error) {
+	var cache malware.ArtifactCache
+	err := db.pool.QueryRow(ctx, "SELECT COALESCE(artifact_cache,'{}'::jsonb) FROM sweep_preview").Scan(&cache)
+	return &cache, err
+}
+
 func (db *PostgreSQL) RecordSweep(ctx context.Context, s malware.Submission) error {
 	return db.InTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		var prior *SweepPreview
-		if err := tx.QueryRow(ctx, "SELECT plan FROM sweep_preview FOR UPDATE").Scan(&prior); err != nil {
+		updateImages := s.Coverage != nil && !s.Coverage.DigestsOmitted && s.Complete
+		var before map[string]string
+		if err := tx.QueryRow(ctx, "SELECT plan, CASE WHEN $1 THEN image_digests END FROM sweep_preview FOR UPDATE", updateImages).Scan(&prior, &before); err != nil {
 			return err
 		}
 		if prior != nil && !s.ObservedAt.After(prior.ObservedAt) {
@@ -73,7 +82,12 @@ func (db *PostgreSQL) RecordSweep(ctx context.Context, s malware.Submission) err
 		if err := tx.QueryRow(ctx, "SELECT revision FROM moderation_policy").Scan(&plan.PolicyRevision); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, "UPDATE sweep_preview SET plan=$1", plan)
+		if updateImages {
+			plan.Coverage.CompareImages(before, s.ImageDigests)
+		}
+		_, err = tx.Exec(ctx, `UPDATE sweep_preview SET plan=$1,
+            image_digests=CASE WHEN $2 THEN $3 ELSE image_digests END,
+            artifact_cache=COALESCE($4::jsonb,artifact_cache)`, plan, updateImages, s.ImageDigests, s.Cache)
 		return err
 	})
 }
@@ -96,7 +110,7 @@ const (
 
 func buildPreview(s malware.Submission, prior *SweepPreview, open []previewRow) SweepPreview {
 	p := SweepPreview{
-		ObservedAt: s.ObservedAt, Versions: s.Versions, Packages: s.Packages,
+		Coverage: s.Coverage, ObservedAt: s.ObservedAt, Versions: s.Versions, Packages: s.Packages,
 		ExistenceUnknown: s.ExistenceUnknown, Reported: s.ToReview,
 		CoverageComplete: s.Complete && s.CheckedPackages && !s.ExistenceIncomplete && s.Versions > 0 && s.Packages > 0,
 		Counts:           map[string]int{}, Paused: []string{}, Decisions: []SweepDecision{},
@@ -106,6 +120,9 @@ func buildPreview(s malware.Submission, prior *SweepPreview, open []previewRow) 
 	}
 	if prior != nil {
 		p.PreviousAt = &prior.ObservedAt
+	}
+	if p.Coverage != nil && p.CoverageComplete && p.ExistenceUnknown == 0 && prior != nil && prior.CoverageComplete && prior.ExistenceUnknown == 0 {
+		p.Coverage.Compare(prior.Coverage, prior.ObservedAt, p.ObservedAt)
 	}
 	previous := priorCandidates(prior, s.ObservedAt)
 	type target struct{ server, version string }

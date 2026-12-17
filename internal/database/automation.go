@@ -25,6 +25,7 @@ var errDeferred = errors.New("automation candidate changed")
 // preview can be replayed as a command. Serialize policy changes and delivery,
 // and commit any actions, reviews, recovery data and verified plan together.
 func (db *PostgreSQL) SaveSweepVerification(ctx context.Context, result *SweepVerification, choose LatestSelector) error {
+	var coverage *malware.Coverage
 	var committed bool
 	err := db.InTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		var plan *SweepPreview
@@ -55,9 +56,13 @@ func (db *PostgreSQL) SaveSweepVerification(ctx context.Context, result *SweepVe
 			return err
 		}
 		_, err = tx.Exec(ctx, "UPDATE sweep_preview SET plan=$1", plan)
+		coverage = plan.Coverage
 		committed = err == nil
 		return err
 	})
+	if err == nil && committed && coverage != nil {
+		logCoverage(ctx, result.RunID, coverage)
+	}
 	if err == nil && committed && result.NeedsAttention {
 		slog.WarnContext(ctx, "REGISTRY_MODERATION_EXCEPTION", "run", result.RunID, "paused", len(result.Paused), "reviews", result.Counts[review], "applied", result.Applied)
 	}
@@ -287,4 +292,24 @@ func (db *PostgreSQL) changeHold(ctx context.Context, tx pgx.Tx, name, version s
 		return nil, err
 	}
 	return entry, db.SetLatestVersion(ctx, tx, name, choose(versions))
+}
+
+func logCoverage(ctx context.Context, run int64, c *malware.Coverage) {
+	omitted := 0
+	if c.DigestsOmitted {
+		omitted = 1
+	}
+	for kind, n := range c.Ecosystems {
+		if n == nil {
+			continue
+		}
+		// Fixed fields only. Keep URLs, identifiers and hashes out of log labels.
+		slog.InfoContext(ctx, "REGISTRY_SWEEP_COVERAGE", "run", run, "ecosystem", kind,
+			"total", n.Total, "verified", n.Verified, "skipped", n.Skipped,
+			"inconclusive", n.Inconclusive, "awaiting", n.Awaiting, "confirmed", n.Confirmed,
+			"deferred", n.Deferred, "cache_hits", n.CacheHits,
+			"review", n.Review, "osv_checked", n.OSVChecked, "malware", n.Malware,
+			"integrity_checked", n.IntegrityChecked, "integrity_unknown", n.IntegrityUnknown,
+			"omitted", c.Omitted, "tag_changes", len(c.TagChanges), "baseline_omitted", omitted)
+	}
 }
