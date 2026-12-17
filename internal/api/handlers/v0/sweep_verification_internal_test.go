@@ -122,3 +122,19 @@ func TestCoverageAlternativeRequiresUnchangedListingAndHandshake(t *testing.T) {
 	entry.Meta.Official.UpdatedAt = now.Add(time.Hour)
 	require.Empty(t, v.checkCoverage(t.Context(), plan, nil))
 }
+
+func TestCoverageAdvisoriesKeepDistinctPins(t *testing.T) {
+	now := time.Now().UTC()
+	entry := &apiv0.ServerResponse{Server: apiv0.ServerJSON{Name: "com.example/test", Version: "1.0.0"}, Meta: apiv0.ResponseMeta{Official: &apiv0.RegistryExtensions{Status: model.StatusActive, UpdatedAt: now}}}
+	plan := &database.SweepPreview{Coverage: &malware.Coverage{}}
+	for _, pin := range []string{"1.0.0", "2.0.0"} {
+		entry.Server.Packages = append(entry.Server.Packages, model.Package{RegistryType: "cargo", Identifier: "demo", Version: pin})
+		f := malware.Finding{Reason: malware.ReasonMalware, RegistryType: "cargo", Package: "demo", PackageVersion: pin, Server: entry.Server.Name, Version: entry.Server.Version}
+		plan.Decisions = append(plan.Decisions, database.SweepDecision{Observed: true, Evidence: f})
+		plan.Coverage.Issues = append(plan.Coverage.Issues, malware.Observation{Server: f.Server, Version: f.Version, UpdatedAt: now, Reason: f.Reason, RegistryType: f.RegistryType, Identifier: f.Package, Pin: pin})
+	}
+	v := sweepVerifier{listings: verificationFixture{entry}}
+	checks := v.checkCoverage(t.Context(), plan, func(_ context.Context, f malware.Finding) bool { return f.PackageVersion == "1.0.0" })
+	require.Len(t, checks, 1)
+	require.Zero(t, checks[0].Issue)
+}

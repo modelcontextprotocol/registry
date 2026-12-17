@@ -49,7 +49,9 @@ func (db *PostgreSQL) LatestSweepPreview(ctx context.Context) (*SweepPreview, er
 func (db *PostgreSQL) RecordSweep(ctx context.Context, s malware.Submission) error {
 	return db.InTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		var prior *SweepPreview
-		if err := tx.QueryRow(ctx, "SELECT plan FROM sweep_preview FOR UPDATE").Scan(&prior); err != nil {
+		updateImages := s.Coverage != nil && !s.Coverage.DigestsOmitted && s.Complete
+		var before map[string]string
+		if err := tx.QueryRow(ctx, "SELECT plan, CASE WHEN $1 THEN image_digests END FROM sweep_preview FOR UPDATE", updateImages).Scan(&prior, &before); err != nil {
 			return err
 		}
 		if prior != nil && !s.ObservedAt.After(prior.ObservedAt) {
@@ -71,20 +73,15 @@ func (db *PostgreSQL) RecordSweep(ctx context.Context, s malware.Submission) err
 			return err
 		}
 		plan := buildPreview(s, prior, open)
-		if plan.Coverage != nil && !plan.Coverage.DigestsOmitted && s.Complete {
-			var before map[string]string
-			if err := tx.QueryRow(ctx, "SELECT image_digests FROM sweep_preview").Scan(&before); err != nil {
-				return err
-			}
-			plan.Coverage.CompareImages(before, s.ImageDigests)
-			if _, err := tx.Exec(ctx, "UPDATE sweep_preview SET image_digests=$1", s.ImageDigests); err != nil {
-				return err
-			}
-		}
 		if err := tx.QueryRow(ctx, "SELECT revision FROM moderation_policy").Scan(&plan.PolicyRevision); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, "UPDATE sweep_preview SET plan=$1", plan)
+		if updateImages {
+			plan.Coverage.CompareImages(before, s.ImageDigests)
+			_, err = tx.Exec(ctx, "UPDATE sweep_preview SET plan=$1, image_digests=$2", plan, s.ImageDigests)
+		} else {
+			_, err = tx.Exec(ctx, "UPDATE sweep_preview SET plan=$1", plan)
+		}
 		return err
 	})
 }

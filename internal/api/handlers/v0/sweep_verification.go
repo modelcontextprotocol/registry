@@ -332,11 +332,11 @@ func (v *sweepVerifier) checkCoverage(ctx context.Context, plan *database.SweepP
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	var checks []database.CoverageCheck
-	advisory := map[[4]string]malware.Finding{}
+	advisory := map[[5]string]malware.Finding{}
 	for _, d := range plan.Decisions {
 		f := d.Evidence
 		if d.Observed && f.Reason == malware.ReasonMalware && (f.RegistryType == model.RegistryTypeNuGet || f.RegistryType == model.RegistryTypeCargo) {
-			advisory[[4]string{f.RegistryType, f.Package, f.Server, f.Version}] = f
+			advisory[[5]string{f.RegistryType, f.Package, f.PackageVersion, f.Server, f.Version}] = f
 		}
 	}
 	budget := 100
@@ -344,8 +344,8 @@ func (v *sweepVerifier) checkCoverage(ctx context.Context, plan *database.SweepP
 		if ctx.Err() != nil || budget <= 0 {
 			break
 		}
-		f, found := advisory[[4]string{o.RegistryType, o.Identifier, o.Server, o.Version}]
-		security := found && f.PackageVersion == o.Pin && o.Reason == malware.ReasonMalware
+		f, found := advisory[[5]string{o.RegistryType, o.Identifier, o.Pin, o.Server, o.Version}]
+		security := found && o.Reason == malware.ReasonMalware
 		if !security && o.Recommendation != "review-alternatives" {
 			continue
 		}

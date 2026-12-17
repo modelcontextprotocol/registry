@@ -1282,7 +1282,8 @@ the existing plan. Only the rolling snapshot stores the full image map.
   Cargo requires a complete version inventory and flags yanked versions separately. PyPI reuses the install-index checks.
 - OCI checks read public manifests from GHCR, Docker Hub, Quay and MCR. Anonymous scope tokens are
   restricted to a provider and repository. No login credentials are loaded. A missing tag requires an
-  explicit registry error after an anonymous scope grant. Store digests to compare tags across adjacent observations.
+  explicit registry error after an anonymous scope grant. Compare each listed tag with its last successful digest.
+  A timeout or skipped sample preserves that baseline. Removing the tag from the listing clears it.
   For up to 128 images per sweep, verify manifest and configuration digests and compare the server label.
   Multi-platform images sample Linux/amd64. No image layers are fetched.
 - MCPB checks use only validated GitHub and GitLab release paths. Sample up to 32 bundles per sweep,
@@ -1291,13 +1292,14 @@ the existing plan. Only the rolling snapshot stores the full image map.
 - Both artifact groups run concurrently with project checks under the same 12-minute budget. Each has
   12 workers and 10-second request timeouts. Signed sweep pods set a 512 MiB Go runtime memory target
   under the 768 MiB container limit. New or updated references get first priority for 24 hours.
-  Samples rotate in eight-hour slots, reserving at least half the sample budget for older references.
+  Samples rotate in eight-hour slots, reserving half the sample budget for older references when available.
   Rate-limited artifact hosts stop receiving new requests until the next sweep. Other hosts continue.
   Authentication failures, unsupported redirects and ambiguous responses cannot establish absence.
-- Confirmed missing evidence requires a second matching, unchanged observation. If at least 50 references and
-  more than 10% of an ecosystem appear missing, confirmation stops. Supplemental hosted and advisory checks use
-  up to six seconds of the existing verification budget after the normal decisions. Only the first 100 eligible
-  references receive those supplemental checks. Coverage never enters the enforcement transaction as an action.
+- Confirmed missing evidence requires a second matching, unchanged observation. Confirmation pauses for an ecosystem
+  when over 10% of attempted checks in either sweep are inconclusive, or over 10% and at least 50 appear missing.
+  Supplemental hosted and advisory checks use up to six seconds of the existing verification budget after the
+  normal decisions. Only the first 100 eligible references receive those supplemental checks.
+  Coverage never enters the enforcement transaction as an action.
 - Per-run detail is capped at 1,500 issues or 1 MiB and 1,500 image changes. If an 8 MiB delivery would overflow,
   omit the digest index first, then the optional preview. Existing signed findings take priority.
 
