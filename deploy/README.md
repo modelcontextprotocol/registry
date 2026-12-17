@@ -1234,10 +1234,24 @@ across versions of each project. These checks cannot trigger automatic changes
 or pause unrelated actions. A repeat delivery may finish an incomplete
 verification but cannot overwrite an existing result or a newer snapshot.
 
-Set `mcp-registry:sweepTrustedHosts` to a comma-separated list of trusted HTTPS
-hostnames for remote checks. The default empty list disables probes. Each probe
-uses HEAD on port 443, pins a public IP address and sends no credentials.
-Redirects, query strings and URL templates are ineligible.
+Hosted checks default to off. Both settings take comma-separated values.
+
+- `mcp-registry:sweepTrustedHosts` permits HTTPS HEAD on the listed hostnames.
+- `mcp-registry:sweepHandshakeURLs` permits MCP discovery POSTs at exact
+  Streamable HTTP URLs. Use public endpoints without secrets. For example,
+  `https://api.gridlinegpu.com/mcp` grants no access to other paths on the host.
+  The registry reads this setting from `MCP_REGISTRY_SWEEP_HANDSHAKE_URLS`.
+
+An exact handshake takes precedence over HEAD. It requires successful initialization,
+an accepted initialized notification and a nonempty tool list with object input
+schemas. The registry never calls a tool. It records the negotiated protocol on
+success. Unsupported versions, authentication challenges and inconclusive results
+require review unless another verified alternative remains.
+
+Each probe has six seconds within the sweep budget. Requests use port 443, pin
+one public IP and send no credentials, cookies or listing headers. Redirects,
+query strings, fragments and URL templates are ineligible. JSON and SSE responses
+are limited to 1 MiB per RPC. Session IDs stay in memory for the handshake.
 
 Registry environment settings `MCP_REGISTRY_SWEEP_MANUAL` (comma-separated
 `malware`, `broken`, `remove`, `dismiss`), `MCP_REGISTRY_SWEEP_PAUSED`,

@@ -86,7 +86,7 @@ Read the nested `verification` for the registry’s second pass. If this field i
 
 - Inspect `verification.paused` first. The registry adds a pause after 26 hours without a new observation, on an expired verification budget or when a safety limit is exceeded.
 - Check `needsAttention`, `additionalAffectedVersions` and `newOpenIds` for exceptions. A confirmed malware match always requires attention.
-- Hosted checks require a configured trusted host. A zero in `hostedStatus` means the address was ineligible or unreachable. Only a 2xx response supports a removal proposal. The result includes the removal revision for comparison. Always request a fresh preview before a manual edit.
+- Hosted checks require an approved hostname for HEAD or an exact approved Streamable HTTP URL for MCP discovery. `hostedStatus` follows the order of the remaining remotes. A zero means the probe was ineligible or inconclusive. For MCP, a successful result also includes the negotiated version at the corresponding index in `hostedProtocols`. Always request a fresh preview before a manual edit.
 
 Reading a snapshot never applies changes. New installations start in preview mode. An enabled rule can act only during fresh signed delivery. Check `verification.applied` and individual `actionId` fields to distinguish actual changes from proposals. Subsequent moderator decisions appear in `queue --no-sync`.
 
@@ -107,7 +107,7 @@ All three commands above are read-only. The last prints the current revision and
 | `pause` | Suspend all runtime rules while keeping their settings and continuing signed verification. Use `automation-rule pause on` with the reviewed revision and reason to stop, then `pause off` to resume. |
 | `malware` | Hold only an observed active listing with a current advisory naming the exact public package release. Additional affected versions pause the batch. Stale malware findings require manual review. |
 | `broken` | Hold an unchanged active version whose sole install option is still unavailable after two matching complete observations and a fresh upstream check. |
-| `remove` | Remove the single broken package after validating the remaining listing and obtaining a trusted 2xx. Preserve every hosted URL. |
+| `remove` | Remove the single broken package after validating the remaining listing and verifying a hosted alternative through an approved HEAD check or MCP handshake. Preserve every hosted URL and header. |
 | `dismiss` | Close a non-malware finding only if the listing or reference is still absent under the publication lock. |
 | `publish` | In registry validation mode with the deployment set to report, refuse publishes and edits matching the existing OSV malware check. Explicit deployment modes `off` and `enforce` remain authoritative. An unavailable OSV service still falls back to daily scanning. |
 
@@ -126,7 +126,8 @@ Before enabling a rule, compare its proposals against independent checks and exe
 Run `python3 tools/admin/verify_preview.py` using the same login to evaluate the latest signed preview against the open queue and current upstream evidence. This local command has no apply mode. Each decision records the exact finding and revision. The rehearsal routes `requiresApproval` entries directly to review and skips their network checks. A nonempty `paused` list stops the entire proposed batch. `needsAttention` flags malware, groups requiring approval, changed or ambiguous evidence, unrepresented open findings and paused batches.
 
 - For malware, check explicit versions in current OSV records and compare every public version of that server. `additionalAffectedVersions` identifies listings outside the proposed holds. An advisory range alone always requires review.
-- For a broken package, recheck upstream metadata and the live listing. A proposed edit also needs a successful package-removal preview. Hosted probes are off by default. Pass `--remote-host` once per trusted hostname for an unauthenticated HTTPS HEAD check. Only public addresses on port 443 are eligible. The check never follows redirects. A 2xx confirms HTTP reachability only. Authentication challenges require review.
+- For a broken package, recheck upstream metadata and the live listing. A proposed edit also needs a successful package-removal preview. Hosted probes are off by default. Pass `--remote-host` once per trusted hostname for an unauthenticated HTTPS HEAD check. A 2xx confirms HTTP reachability only.
+- Pass `--handshake-url https://api.gridlinegpu.com/mcp` to verify that exact Streamable HTTP endpoint even when it rejects HEAD. The verifier sends `initialize`, `notifications/initialized` and `tools/list` following the [MCP transport specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports). A successful handshake confirms tool discovery. It does not establish permission to invoke a tool. The verifier never sends listing credentials or calls tools. Both probe types require a public HTTPS address on port 443 and reject redirects. An inconclusive handshake cannot fall back to HEAD.
 - For a dismissal, recheck eligibility against the saved finding revision. Skip items that a moderator has already closed.
 
 Use `--manual malware`, `--manual broken`, `--manual remove` or `--manual dismiss` to send individual rules to review. Try smaller batch limits with `--max-holds` and `--max-edits`, or simulate a stop with `--pause`. These settings affect one rehearsal only. Keep the output private because it contains moderation evidence.
