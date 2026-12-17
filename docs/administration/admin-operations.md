@@ -72,7 +72,9 @@ Open **Registry Sweep Coverage** in Grafana or run these read-only commands afte
 ./tools/admin/moderation.py coverage --details
 ```
 
-The dashboard uses the latest signed preview in the selected window. Compare its run ID with the CLI.
+Coverage panels use the latest signed preview in the selected window. Compare its run ID with the CLI.
+Provider traffic panels show the most recent job, even when it could not deliver a signed report.
+Look for throttled responses, retries and deferred requests before interpreting a sudden drop in coverage.
 A missing report or an older release can leave the dashboard empty. Always check the observation time.
 The CLI reads the latest signed report directly. The admin API returns the same data in `coverage`
 on the sweep preview and archived runs. No coverage command applies changes.
@@ -82,13 +84,17 @@ Each row counts active package references across listing versions, including old
 | Column | Meaning |
 | --- | --- |
 | Verified | The exact release or artifact was available. This alone says nothing about safety or ownership. |
-| Skipped | An unsupported reference, an ineligible source, or work beyond the time budget. |
+| Skipped | An unsupported reference, an ineligible source, or work outside the current batch or time budget. |
 | Unknown | No trustworthy answer, including authentication errors, timeouts, rate limits and incomplete metadata. |
 | Waiting | A missing project, pin, image or bundle awaits confirmation. A large upstream loss stays here for review. |
 | Confirmed | Identical missing evidence for the unchanged listing in consecutive complete observations 6 to 36 hours apart. |
 | Review | A malware match, yanked crate, known unlisted release, digest mismatch or missing or changed ownership label. |
 
 These six columns sum to the active reference count. OSV checks and sampled integrity checks overlap these totals.
+Deferred artifact checks are included in skipped or unknown. A cached integrity check still needs a fresh
+availability response. Cached checks are counted separately from newly verified hashes and labels.
+Every eight hours the sweep rotates through older images and bundles, prioritizing recent publications
+and previously flagged artifacts. A missing observation during rotation cannot confirm a previous issue.
 OCI and MCPB have no OSV coverage. Digest changes on mutable image tags appear separately in `tagChanges`.
 Review those changes with the publisher before interpreting them as a compromise.
 

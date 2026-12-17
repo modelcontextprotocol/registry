@@ -277,6 +277,8 @@ def show_coverage(plan, details):
     widths = (9, 10, 9, 9, 9, 11, 8, 9, 11)
     for name, row in sorted(coverage["ecosystems"].items()):
         print(f"{name:<9}" + "".join(f"{row[key]:>{width}d}" for key, width in zip(fields, widths)))
+    print(f'Deferred artifact checks {sum(r.get("deferred", 0) for r in coverage["ecosystems"].values())}   '
+          f'Cached integrity checks {sum(r.get("cacheHits", 0) for r in coverage["ecosystems"].values())}')
     print("OSV and integrity checks overlap availability counts.")
     print(f'OCI tag changes {len(coverage.get("tagChanges", []))}   '
           f'Inconclusive integrity checks {sum(r["integrityUnknown"] for r in coverage["ecosystems"].values())}   '

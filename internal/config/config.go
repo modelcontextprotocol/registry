@@ -67,7 +67,8 @@ type Config struct {
 	MalwareSweepRegistryURL string   `env:"MALWARE_SWEEP_REGISTRY_URL" envDefault:"https://registry.modelcontextprotocol.io"`
 	// MalwareSweepMissingPackages has the sweep also ask each package's own
 	// registry whether the package still exists.
-	MalwareSweepMissingPackages bool `env:"MALWARE_SWEEP_MISSING_PACKAGES" envDefault:"true"`
+	MalwareSweepMissingPackages bool   `env:"MALWARE_SWEEP_MISSING_PACKAGES" envDefault:"true"`
+	MalwareSweepLimits          string `env:"MALWARE_SWEEP_LIMITS"`
 	// Coverage requires a signed full sweep. It cannot change enforcement.
 	MalwareSweepCoveragePreview bool `env:"MALWARE_SWEEP_COVERAGE_PREVIEW" envDefault:"true"`
 

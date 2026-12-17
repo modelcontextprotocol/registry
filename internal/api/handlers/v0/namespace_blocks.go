@@ -53,7 +53,7 @@ func RegisterNamespaceBlockEndpoints(api huma.API, prefix string, manager *auth.
 		if err != nil {
 			return nil, huma.Error503ServiceUnavailable("Could not read namespace blocks")
 		}
-		out := &namespaceBlockList{CacheControl: "private, no-store"}
+		out := &namespaceBlockList{CacheControl: adminCacheControl}
 		out.Body.Namespaces = names
 		return out, nil
 	}

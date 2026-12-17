@@ -1,7 +1,7 @@
 {
   "title": "Registry Sweep Coverage",
   "uid": "registry-sweep-coverage",
-  "description": "Latest signed preview in the selected window. Counts active package references once per listing version. No data means no report was received.",
+  "description": "Signed coverage counts active references once per listing version. Traffic panels show the latest sweep job, including jobs that failed before delivery.",
   "schemaVersion": 41,
   "time": {
     "from": "now-24h",
@@ -846,6 +846,342 @@
           },
           "expr": "\"REGISTRY_SWEEP_COVERAGE\" | unpack_logfmt | filter ecosystem:in(\"cargo\",\"mcpb\",\"npm\",\"nuget\",\"oci\",\"pypi\") | stats by (ecosystem) row_max(run,integrity_unknown) as latest | unpack_json from latest | stats by (ecosystem) max(integrity_unknown) as integrity_unknown",
           "legendFormat": "{{ecosystem}}",
+          "queryType": "stats"
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "title": "Deferred artifact checks",
+      "description": "References waiting for another sweep because of rotation, the time budget or a cooldown. Included in skipped or inconclusive.",
+      "type": "bargauge",
+      "gridPos": {
+        "x": 0,
+        "y": 36,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "PD775F2863313E6C7"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "noValue": "No report",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "orange"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "PD775F2863313E6C7"
+          },
+          "expr": "\"REGISTRY_SWEEP_COVERAGE\" | unpack_logfmt | filter ecosystem:in(\"cargo\",\"mcpb\",\"npm\",\"nuget\",\"oci\",\"pypi\") | stats by (ecosystem) row_max(run,deferred) as latest | unpack_json from latest | stats by (ecosystem) max(deferred) as deferred",
+          "legendFormat": "{{ecosystem}}",
+          "queryType": "stats"
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "title": "Cached integrity checks",
+      "description": "A fresh availability check matched a previously verified digest or strong ETag. Excluded from fresh integrity samples.",
+      "type": "bargauge",
+      "gridPos": {
+        "x": 12,
+        "y": 36,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "PD775F2863313E6C7"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "noValue": "No report",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "PD775F2863313E6C7"
+          },
+          "expr": "\"REGISTRY_SWEEP_COVERAGE\" | unpack_logfmt | filter ecosystem:in(\"cargo\",\"mcpb\",\"npm\",\"nuget\",\"oci\",\"pypi\") | stats by (ecosystem) row_max(run,cache_hits) as latest | unpack_json from latest | stats by (ecosystem) max(cache_hits) as cache_hits",
+          "legendFormat": "{{ecosystem}}",
+          "queryType": "stats"
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "title": "Requests sent",
+      "description": "Outbound requests per provider in the latest sweep job. Includes retries and CDN requests.",
+      "type": "bargauge",
+      "gridPos": {
+        "x": 0,
+        "y": 44,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "PD775F2863313E6C7"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "noValue": "No report",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "PD775F2863313E6C7"
+          },
+          "expr": "\"REGISTRY_SWEEP_TRAFFIC\" | unpack_logfmt | filter provider:in(\"cargo\",\"npm\",\"nuget\",\"pypi\",\"osv\",\"github\",\"gitlab\",\"docker\",\"ghcr\",\"quay\",\"mcr\") | stats by (provider) row_max(sweep,requests) as latest | unpack_json from latest | stats by (provider) max(requests) as requests",
+          "legendFormat": "{{provider}}",
+          "queryType": "stats"
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "title": "Throttled responses",
+      "description": "HTTP 429 and explicit provider cooldown signals in the latest job.",
+      "type": "bargauge",
+      "gridPos": {
+        "x": 12,
+        "y": 44,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "PD775F2863313E6C7"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "noValue": "No report",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "red"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "PD775F2863313E6C7"
+          },
+          "expr": "\"REGISTRY_SWEEP_TRAFFIC\" | unpack_logfmt | filter provider:in(\"cargo\",\"npm\",\"nuget\",\"pypi\",\"osv\",\"github\",\"gitlab\",\"docker\",\"ghcr\",\"quay\",\"mcr\") | stats by (provider) row_max(sweep,throttled) as latest | unpack_json from latest | stats by (provider) max(throttled) as throttled",
+          "legendFormat": "{{provider}}",
+          "queryType": "stats"
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "title": "Retry requests sent",
+      "description": "Additional requests actually sent after a transient failure.",
+      "type": "bargauge",
+      "gridPos": {
+        "x": 0,
+        "y": 52,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "PD775F2863313E6C7"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "noValue": "No report",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "orange"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "PD775F2863313E6C7"
+          },
+          "expr": "\"REGISTRY_SWEEP_TRAFFIC\" | unpack_logfmt | filter provider:in(\"cargo\",\"npm\",\"nuget\",\"pypi\",\"osv\",\"github\",\"gitlab\",\"docker\",\"ghcr\",\"quay\",\"mcr\") | stats by (provider) row_max(sweep,retries) as latest | unpack_json from latest | stats by (provider) max(retries) as retries",
+          "legendFormat": "{{provider}}",
+          "queryType": "stats"
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "title": "Requests deferred by cooldown",
+      "description": "Requests withheld by rate controls. Counts requests, including supplemental checks, separately from rotated references.",
+      "type": "bargauge",
+      "gridPos": {
+        "x": 12,
+        "y": 52,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "PD775F2863313E6C7"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "noValue": "No report",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "orange"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "PD775F2863313E6C7"
+          },
+          "expr": "\"REGISTRY_SWEEP_TRAFFIC\" | unpack_logfmt | filter provider:in(\"cargo\",\"npm\",\"nuget\",\"pypi\",\"osv\",\"github\",\"gitlab\",\"docker\",\"ghcr\",\"quay\",\"mcr\") | stats by (provider) row_max(sweep,deferred) as latest | unpack_json from latest | stats by (provider) max(deferred) as deferred",
+          "legendFormat": "{{provider}}",
           "queryType": "stats"
         }
       ]

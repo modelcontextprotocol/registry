@@ -307,6 +307,7 @@ func logCoverage(ctx context.Context, run int64, c *malware.Coverage) {
 		slog.InfoContext(ctx, "REGISTRY_SWEEP_COVERAGE", "run", run, "ecosystem", kind,
 			"total", n.Total, "verified", n.Verified, "skipped", n.Skipped,
 			"inconclusive", n.Inconclusive, "awaiting", n.Awaiting, "confirmed", n.Confirmed,
+			"deferred", n.Deferred, "cache_hits", n.CacheHits,
 			"review", n.Review, "osv_checked", n.OSVChecked, "malware", n.Malware,
 			"integrity_checked", n.IntegrityChecked, "integrity_unknown", n.IntegrityUnknown,
 			"omitted", c.Omitted, "tag_changes", len(c.TagChanges), "baseline_omitted", omitted)

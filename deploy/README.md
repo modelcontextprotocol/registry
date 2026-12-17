@@ -1273,6 +1273,8 @@ remains available to admins. The staging CronJob remains suspended until started
 Signed full sweeps include a read-only coverage section by default. To stop the additional requests
 set `MCP_REGISTRY_MALWARE_SWEEP_COVERAGE_PREVIEW=false` on the sweep container. Unsigned and OSV-only
 jobs skip these checks. Migration 026 adds the rolling OCI digest baseline to the existing snapshot.
+Migration 027 adds a bounded cache for subsequent jobs. The hidden sweep-cache endpoint requires
+a time-limited signature and returns a signed response. Cache failure falls back to fresh checks.
 No moderation switches or signing keys change. The API archives the counts and exceptions alongside
 the existing plan. Only the rolling snapshot stores the full image map.
 
@@ -1291,9 +1293,13 @@ the existing plan. Only the rolling snapshot stores the full image map.
   The sweep never saves or executes a bundle. A single anonymous redirect to a fixed provider CDN is allowed.
 - Both artifact groups run concurrently with project checks under the same 12-minute budget. Each has
   12 workers and 10-second request timeouts. Signed sweep pods set a 512 MiB Go runtime memory target
-  under the 768 MiB container limit. New or updated references get first priority for 24 hours.
-  Samples rotate in eight-hour slots, reserving half the sample budget for older references when available.
-  Rate-limited artifact hosts stop receiving new requests until the next sweep. Other hosts continue.
+  under the 768 MiB container limit. Each eight-hour slot selects up to 2,000 images and 2,000 bundles.
+  References updated within 24 hours and artifacts with previous issues get priority. Older references
+  receive half the batch when available. Deferred entries retain their last image baseline.
+  Each selected artifact gets a live availability check when the provider and time budget allow.
+  A matching image digest and expected owner, or a matching bundle URL, declared hash and strong ETag,
+  can reuse a previous successful integrity check. Keep at most 4,096 hashed proofs for seven days.
+  Cache hits never refresh the expiry. The job saves no credentials, labels or artifact bytes in this cache.
   Authentication failures, unsupported redirects and ambiguous responses cannot establish absence.
 - Confirmed missing evidence requires a second matching, unchanged observation. Confirmation pauses for an ecosystem
   when over 10% of attempted checks in either sweep are inconclusive, or over 10% and at least 50 appear missing.
@@ -1301,12 +1307,39 @@ the existing plan. Only the rolling snapshot stores the full image map.
   normal decisions. Only the first 100 eligible references receive those supplemental checks.
   Coverage never enters the enforcement transaction as an action.
 - Per-run detail is capped at 1,500 issues or 1 MiB and 1,500 image changes. If an 8 MiB delivery would overflow,
-  omit the digest index first, then the optional preview. Existing signed findings take priority.
+  omit the cache first, then the digest index and optional preview. Existing signed findings take priority.
+
+#### Sweep traffic controls
+
+The regular OSV and package checks still cover the full inventory. Each provider has an independent
+request budget shared across its workers, token endpoints and allowed CDNs. Defaults in requests per
+second are npm 48, PyPI 12, NuGet 8, Cargo 1, OSV 8, GitHub 8, GitLab 8, GHCR 8, Docker 6, Quay 6 and MCR 6.
+These are client settings. Actual provider limits may be lower. A throttle halves the sending rate
+up to five times. Eight successful responses after a cooldown recover one step. Retries use exponential
+backoff with jitter and respect Retry-After seconds or dates. The package and OSV workers can wait until
+the sweep deadline. Shared artifact workers defer waits longer than five seconds to serve other providers.
+Each job starts with fresh limits. Docker manifest GETs have a separate budget of 40 attempts per run.
+
+Set the optional Pulumi string `mcp-registry:malwareSweepLimits` to a JSON object or pass it directly as
+`MCP_REGISTRY_MALWARE_SWEEP_LIMITS` to the sweep process. The following example changes only sweep traffic.
+
+```json
+{"requestsPerSecond":{"npm":36,"github":6,"ghcr":6},"artifactBatch":1500,"cacheHours":72,"dockerManifests":30}
+```
+
+Rates are integers from 1 through 100 except for Cargo, which stays at 1. The batch range is 1–20,000
+per artifact type. Cache hours range from 0 to 168 and Docker manifest GETs from 0 to 80.
+Zero disables reuse or manifest GETs respectively. Invalid settings stop the job before network access.
+These settings leave the schedule and moderation controls unchanged.
 
 Grafana provisions **Registry Sweep Coverage** from `pkg/k8s/dashboards/registry-sweep-coverage.json`.
 VictoriaLogs receives one aggregate `REGISTRY_SWEEP_COVERAGE` event per ecosystem after the verified snapshot commits.
+Traffic panels read `REGISTRY_SWEEP_TRAFFIC` from the last job in the selected window, including failed jobs.
+Compare requests, throttle responses, retries and deferred requests by provider. A deferred HTTP request
+may affect multiple references. The artifact panels count references deferred by rotation, cooldown or timeout
+and successful cache hits separately.
 Use the [admin coverage command](../docs/administration/admin-operations.md#ecosystem-coverage-dashboard) to inspect
-the evidence. Each hosting environment needs its own completed signed sweep before data appears.
+the evidence. Signed coverage panels require a completed signed sweep in that environment.
 
 ### Scheduled full scans
 

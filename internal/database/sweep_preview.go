@@ -46,6 +46,12 @@ func (db *PostgreSQL) LatestSweepPreview(ctx context.Context) (*SweepPreview, er
 	return plan, err
 }
 
+func (db *PostgreSQL) SweepCache(ctx context.Context) (*malware.ArtifactCache, error) {
+	var cache malware.ArtifactCache
+	err := db.pool.QueryRow(ctx, "SELECT COALESCE(artifact_cache,'{}'::jsonb) FROM sweep_preview").Scan(&cache)
+	return &cache, err
+}
+
 func (db *PostgreSQL) RecordSweep(ctx context.Context, s malware.Submission) error {
 	return db.InTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		var prior *SweepPreview
@@ -78,10 +84,10 @@ func (db *PostgreSQL) RecordSweep(ctx context.Context, s malware.Submission) err
 		}
 		if updateImages {
 			plan.Coverage.CompareImages(before, s.ImageDigests)
-			_, err = tx.Exec(ctx, "UPDATE sweep_preview SET plan=$1, image_digests=$2", plan, s.ImageDigests)
-		} else {
-			_, err = tx.Exec(ctx, "UPDATE sweep_preview SET plan=$1", plan)
 		}
+		_, err = tx.Exec(ctx, `UPDATE sweep_preview SET plan=$1,
+            image_digests=CASE WHEN $2 THEN $3 ELSE image_digests END,
+            artifact_cache=COALESCE($4::jsonb,artifact_cache)`, plan, updateImages, s.ImageDigests, s.Cache)
 		return err
 	})
 }
