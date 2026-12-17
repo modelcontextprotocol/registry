@@ -1289,7 +1289,8 @@ the existing plan. Only the rolling snapshot stores the full image map.
   stream at most 16 MiB plus one overflow byte each and compare the SHA-256 with the published hash.
   The sweep never saves or executes a bundle. A single anonymous redirect to a fixed provider CDN is allowed.
 - Both artifact groups run concurrently with project checks under the same 12-minute budget. Each has
-  12 workers and 10-second request timeouts. New or updated references get first priority for 24 hours.
+  12 workers and 10-second request timeouts. Signed sweep pods set a 512 MiB Go runtime memory target
+  under the 768 MiB container limit. New or updated references get first priority for 24 hours.
   Samples rotate in eight-hour slots, reserving at least half the sample budget for older references.
   Rate-limited artifact hosts stop receiving new requests until the next sweep. Other hosts continue.
   Authentication failures, unsupported redirects and ambiguous responses cannot establish absence.
