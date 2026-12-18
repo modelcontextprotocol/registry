@@ -170,6 +170,48 @@
       ],
       "description": "Transport protocol configuration for local/package context"
     },
+    "MoneyMovement": {
+      "description": "Optional publisher declaration of whether the server's tools can move money: create a payment, transfer, refund, card charge or crypto transfer. A server.json without this object MUST be read as grade unknown, never as none. This object describes money movement only; other side effects are described by tool annotations such as readOnlyHint and destructiveHint, and neither one summarizes the other.",
+      "properties": {
+        "grade": {
+          "description": "The strongest money action the server can take without a human signature. 'none': no tool can move money (tools may still have other side effects). 'link': a tool returns a checkout, invoice or payment link that a person pays. 'proposes': a tool prepares a payment, for example an unsigned transaction, that a person signs. 'settles': a tool moves money itself, using a key or stored credential. 'unknown': the publisher does not say. keyHolder and limitEnforcedBy describe what happens once someone signs.",
+          "enum": [
+            "none",
+            "link",
+            "proposes",
+            "settles",
+            "unknown"
+          ],
+          "example": "proposes",
+          "type": "string"
+        },
+        "keyHolder": {
+          "description": "Who holds the key or credential that authorizes payments at this grade. 'user': the person signs in their own wallet or account. 'agent': the calling agent holds the key or credential. 'server': the server holds it, for example a stored card or a payment API key. Omit when grade is none or unknown.",
+          "enum": [
+            "user",
+            "agent",
+            "server"
+          ],
+          "example": "user",
+          "type": "string"
+        },
+        "limitEnforcedBy": {
+          "description": "What enforces spending limits on those payments. 'none': nothing limits them. 'client': the MCP client or agent runtime. 'server': the server or its payment provider. 'chain': a smart contract or on-chain grant, for example a per-payment cap, daily cap, allowed recipients or expiry. Omit when grade is none or unknown, or when the publisher does not know.",
+          "enum": [
+            "none",
+            "client",
+            "server",
+            "chain"
+          ],
+          "example": "chain",
+          "type": "string"
+        }
+      },
+      "required": [
+        "grade"
+      ],
+      "type": "object"
+    },
     "NamedArgument": {
       "allOf": [
         {
@@ -444,6 +486,10 @@
             "$ref": "#/definitions/Icon"
           },
           "type": "array"
+        },
+        "moneyMovement": {
+          "$ref": "#/definitions/MoneyMovement",
+          "description": "Optional declaration of whether the server's tools can move money. When absent, clients and downstream registries MUST treat the server as unknown, never as none."
         },
         "name": {
           "description": "Server name in reverse-DNS format. Must contain exactly one forward slash separating namespace from server name.",

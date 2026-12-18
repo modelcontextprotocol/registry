@@ -112,3 +112,13 @@ type Icon struct {
 	Sizes    []string `json:"sizes,omitempty" doc:"Optional array of strings that specify sizes at which the icon can be used. Each string should be in WxH format (e.g., '48x48', '96x96') or 'any' for scalable formats like SVG. If not provided, the client should assume that the icon can be used at any size." items.pattern:"^(\\d+x\\d+|any)$"`
 	Theme    *string  `json:"theme,omitempty" enum:"light,dark" doc:"Optional specifier for the theme this icon is designed for. 'light' indicates the icon is designed to be used with a light background, and 'dark' indicates the icon is designed to be used with a dark background. If not provided, the client should assume the icon can be used with any theme."`
 }
+
+// MoneyMovement is an optional publisher declaration of whether a server's
+// tools can move money. A server.json without it is read as grade "unknown",
+// never as "none". It describes money movement only; other side effects are
+// described by tool annotations such as readOnlyHint and destructiveHint.
+type MoneyMovement struct {
+	Grade           string  `json:"grade" required:"true" enum:"none,link,proposes,settles,unknown" doc:"The strongest money action the server can take without a human signature. 'none': no tool can move money (tools may still have other side effects). 'link': a tool returns a checkout, invoice or payment link that a person pays. 'proposes': a tool prepares a payment, for example an unsigned transaction, that a person signs. 'settles': a tool moves money itself, using a key or stored credential. 'unknown': the publisher does not say. keyHolder and limitEnforcedBy describe what happens once someone signs." example:"proposes"`
+	KeyHolder       *string `json:"keyHolder,omitempty" enum:"user,agent,server" doc:"Who holds the key or credential that authorizes payments at this grade. 'user': the person signs in their own wallet or account. 'agent': the calling agent holds the key or credential. 'server': the server holds it, for example a stored card or a payment API key. Omit when grade is none or unknown." example:"user"`
+	LimitEnforcedBy *string `json:"limitEnforcedBy,omitempty" enum:"none,client,server,chain" doc:"What enforces spending limits on those payments. 'none': nothing limits them. 'client': the MCP client or agent runtime. 'server': the server or its payment provider. 'chain': a smart contract or on-chain grant, for example a per-payment cap, daily cap, allowed recipients or expiry. Omit when grade is none or unknown, or when the publisher does not know." example:"chain"`
+}
