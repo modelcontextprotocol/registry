@@ -1130,7 +1130,7 @@ func (db *PostgreSQL) UnmarkAsLatest(ctx context.Context, tx pgx.Tx, serverName 
 
 	executor := db.getExecutor(tx)
 
-	query := `UPDATE servers SET is_latest = false WHERE server_name = $1 AND is_latest = true`
+	query := `UPDATE servers SET is_latest = false, updated_at = NOW() WHERE server_name = $1 AND is_latest = true`
 
 	_, err := executor.Exec(ctx, query, serverName)
 	if err != nil {
@@ -1154,7 +1154,7 @@ func (db *PostgreSQL) SetLatestVersion(ctx context.Context, tx pgx.Tx, serverNam
 	executor := db.getExecutor(tx)
 
 	if _, err := executor.Exec(ctx,
-		`UPDATE servers SET is_latest = false WHERE server_name = $1 AND is_latest = true AND version <> $2`,
+		`UPDATE servers SET is_latest = false, updated_at = NOW() WHERE server_name = $1 AND is_latest = true AND version <> $2`,
 		serverName, version,
 	); err != nil {
 		return fmt.Errorf("failed to clear previous latest version: %w", err)
@@ -1165,7 +1165,7 @@ func (db *PostgreSQL) SetLatestVersion(ctx context.Context, tx pgx.Tx, serverNam
 	}
 
 	if _, err := executor.Exec(ctx,
-		`UPDATE servers SET is_latest = true WHERE server_name = $1 AND version = $2 AND is_latest = false`,
+		`UPDATE servers SET is_latest = true, updated_at = NOW() WHERE server_name = $1 AND version = $2 AND is_latest = false`,
 		serverName, version,
 	); err != nil {
 		return fmt.Errorf("failed to set latest version: %w", err)
