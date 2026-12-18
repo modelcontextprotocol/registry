@@ -1235,24 +1235,32 @@ across versions of each project. These checks cannot trigger automatic changes
 or pause unrelated actions. A repeat delivery may finish an incomplete
 verification but cannot overwrite an existing result or a newer snapshot.
 
-Hosted checks default to off. Both settings take comma-separated values.
+The signed sweep checks hosted alternatives automatically when the ecosystem
+preview finds a missing package or release on an active listing. It considers
+the first four remotes per listing and probes each eligible Streamable HTTP URL
+once per run. It starts at most two handshakes per second, serially, with limits
+of 64 per host and 128 overall. A 429 or 5xx stops further probes of that host.
+Probe order changes every eight hours. The job logs aggregate counts under
+`REGISTRY_SWEEP_HOSTED`. It allows up to two minutes
+for discovery and reserves the final 15 seconds of its deadline for reporting.
+Unvisited endpoints remain unverified.
 
-- `mcp-registry:sweepTrustedHosts` permits HTTPS HEAD on the listed hostnames.
-- `mcp-registry:sweepHandshakeURLs` permits MCP discovery POSTs at exact
-  Streamable HTTP URLs. Use public endpoints without secrets. For example,
-  `https://api.gridlinegpu.com/mcp` grants no access to other paths on the host.
-  The registry reads this setting from `MCP_REGISTRY_SWEEP_HANDSHAKE_URLS`.
+Discovery requires successful initialization, an accepted initialized notification
+and a nonempty tool list with object input schemas. The sweep never calls a tool.
+Each handshake has six seconds. Only HTTPS URLs with DNS names on port 443 are
+eligible. The sweep rejects mixed public and private DNS answers, pins one public
+IP for all requests, verifies TLS for the original hostname and sends no credentials,
+cookies or listing headers. Redirects, query strings, percent escapes, fragments
+and URL templates are ineligible. JSON and SSE responses are limited to 1 MiB per RPC.
+Session IDs stay in memory for the handshake.
 
-An exact handshake takes precedence over HEAD. It requires successful initialization,
-an accepted initialized notification and a nonempty tool list with object input
-schemas. The registry never calls a tool. It records the negotiated protocol on
-success. Unsupported versions, authentication challenges and inconclusive results
-require review unless another verified alternative remains.
-
-Each probe has six seconds within the sweep budget. Requests use port 443, pin
-one public IP and send no credentials, cookies or listing headers. Redirects,
-query strings, fragments and URL templates are ineligible. JSON and SSE responses
-are limited to 1 MiB per RPC. Session IDs stay in memory for the handshake.
+The signed report carries at most 4,096 status and protocol results keyed by a
+hash of the listing name, version, update time, remote position, transport and URL.
+The registry matches the proof to the current listing during verification and
+again under the publication lock for any enabled reference removal. A missing
+proof, an old report without proofs, an authentication challenge or an incomplete
+handshake leaves the endpoint unverified. A successful HEAD alone cannot justify
+an edit. No hostname or URL configuration is required.
 
 Registry environment settings `MCP_REGISTRY_SWEEP_MANUAL` (comma-separated
 `malware`, `broken`, `remove`, `dismiss`), `MCP_REGISTRY_SWEEP_PAUSED`,
@@ -1303,11 +1311,11 @@ the existing plan. Only the rolling snapshot stores the full image map.
   Authentication failures, unsupported redirects and ambiguous responses cannot establish absence.
 - Confirmed missing evidence requires a second matching, unchanged observation. Confirmation pauses for an ecosystem
   when over 10% of attempted checks in either sweep are inconclusive, or over 10% and at least 50 appear missing.
-  Supplemental hosted and advisory checks use up to six seconds of the existing verification budget after the
-  normal decisions. Only the first 100 eligible references receive those supplemental checks.
+  Supplemental listing and advisory checks use up to six seconds of the existing verification budget after the
+  normal decisions. The registry checks up to 100 entries and rotates through eligible bundle groups.
   Coverage never enters the enforcement transaction as an action.
 - Per-run detail is capped at 1,500 issues or 1 MiB and 1,500 image changes. If an 8 MiB delivery would overflow,
-  omit the cache first, then the digest index and optional preview. Existing signed findings take priority.
+  omit hosted proofs first, then the cache, digest index and optional preview. Existing signed findings take priority.
 
 #### Sweep traffic controls
 
@@ -1338,7 +1346,7 @@ including control downloads. A rate limit, forbidden response or ten or fewer
 remaining requests stops further metadata calls. The sweep rotates lookups, groups
 tags by repository and gives sibling artifacts priority in the next batch.
 The listing preview shares the existing six-second, 100-check supplemental budget
-and the exact hosted handshake allowlist. See [Preview MCPB cleanup](../docs/administration/admin-operations.md#preview-mcpb-cleanup).
+and uses the current signed handshake results. See [Preview MCPB cleanup](../docs/administration/admin-operations.md#preview-mcpb-cleanup).
 
 Grafana provisions **Registry Sweep Coverage** from `pkg/k8s/dashboards/registry-sweep-coverage.json`.
 VictoriaLogs receives one aggregate `REGISTRY_SWEEP_COVERAGE` event per ecosystem after the verified snapshot commits.

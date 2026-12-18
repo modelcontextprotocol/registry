@@ -21,6 +21,7 @@ import (
 	"github.com/modelcontextprotocol/registry/internal/malware"
 	"github.com/modelcontextprotocol/registry/internal/service"
 	"github.com/modelcontextprotocol/registry/internal/telemetry"
+	"github.com/modelcontextprotocol/registry/internal/validators"
 )
 
 // Version info for the MCP Registry application
@@ -225,6 +226,7 @@ func runMalwareSweep() int {
 		RegistryURL:        cfg.MalwareSweepRegistryURL,
 		SigningKey:         cfg.SweepSigningKey,
 		CoveragePreview:    cfg.MalwareSweepCoveragePreview,
+		ProbeHosted:        validators.ProbeHosted,
 		Limits:             cfg.MalwareSweepLimits,
 		OSV:                malware.NewClient(cfg.OSVAPIURL, malwareSweepOSVTimeout, malwareSweepOSVRetries),
 		CheckPackagesExist: cfg.MalwareSweepMissingPackages,

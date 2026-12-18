@@ -2,7 +2,6 @@ package v0
 
 import (
 	"context"
-	"slices"
 	"time"
 
 	"github.com/modelcontextprotocol/registry/internal/database"
@@ -41,12 +40,12 @@ func (v *sweepVerifier) checkBundles(ctx context.Context, plan *database.SweepPr
 		if err != nil || !matchesObservation(entry, plan.Coverage.Issues[ids[0]]) {
 			continue
 		}
-		checks = append(checks, v.bundlePreview(ctx, entry, plan.Coverage, ids))
+		checks = append(checks, v.bundlePreview(entry, plan.Coverage, ids))
 	}
 	return checks
 }
 
-func (v *sweepVerifier) bundlePreview(ctx context.Context, entry *apiv0.ServerResponse, c *malware.Coverage, ids []int) database.CoverageCheck {
+func (v *sweepVerifier) bundlePreview(entry *apiv0.ServerResponse, c *malware.Coverage, ids []int) database.CoverageCheck {
 	out := database.CoverageCheck{Issue: ids[0], BundleIssues: ids, Recommendation: previewReview, Reason: "Unverified alternative or changed listing"}
 	remaining := entry.Server
 	remaining.Packages = nil
@@ -74,10 +73,8 @@ func (v *sweepVerifier) bundlePreview(ctx context.Context, entry *apiv0.ServerRe
 		out.Recommendation, out.Reason = previewHold, "All installation options are confirmed missing bundles"
 		return out
 	}
-	d := database.VerifiedDecision{}
-	hosted := v.probeRemotes(ctx, remaining.Remotes, &d)
-	out.HostedProtocols = slices.Clone(d.HostedProtocols)
-	if len(out.VerifiedPackages) == 0 && hosted != "mcp" {
+	_, out.HostedProtocols = database.HostedResults(entry, v.hosted)
+	if len(out.VerifiedPackages) == 0 && len(out.HostedProtocols) == 0 {
 		return out
 	}
 	if !validators.ValidateSubmission(&remaining, validators.ValidationSchemaVersionAndSemantic.WithConfig(v.cfg)).Valid {

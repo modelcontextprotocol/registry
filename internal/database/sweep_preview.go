@@ -15,19 +15,20 @@ import (
 // SweepPreview is a point-in-time recommendation. It cannot be submitted
 // as a review, listing edit or takedown.
 type SweepPreview struct {
-	Coverage         *malware.Coverage  `json:"coverage,omitempty"`
-	PolicyRevision   int64              `json:"policyRevision,omitempty"`
-	Verification     *SweepVerification `json:"verification,omitempty"`
-	ObservedAt       time.Time          `json:"observedAt"`
-	PreviousAt       *time.Time         `json:"previousAt,omitempty"`
-	CoverageComplete bool               `json:"coverageComplete"`
-	Versions         int                `json:"versions"`
-	Packages         int                `json:"packages"`
-	ExistenceUnknown int                `json:"existenceUnknown"`
-	Reported         int                `json:"reported"`
-	Paused           []string           `json:"paused" nullable:"false"`
-	Counts           map[string]int     `json:"counts"`
-	Decisions        []SweepDecision    `json:"decisions" nullable:"false"`
+	Hosted           malware.HostedEvidence `json:"hosted,omitempty"`
+	Coverage         *malware.Coverage      `json:"coverage,omitempty"`
+	PolicyRevision   int64                  `json:"policyRevision,omitempty"`
+	Verification     *SweepVerification     `json:"verification,omitempty"`
+	ObservedAt       time.Time              `json:"observedAt"`
+	PreviousAt       *time.Time             `json:"previousAt,omitempty"`
+	CoverageComplete bool                   `json:"coverageComplete"`
+	Versions         int                    `json:"versions"`
+	Packages         int                    `json:"packages"`
+	ExistenceUnknown int                    `json:"existenceUnknown"`
+	Reported         int                    `json:"reported"`
+	Paused           []string               `json:"paused" nullable:"false"`
+	Counts           map[string]int         `json:"counts"`
+	Decisions        []SweepDecision        `json:"decisions" nullable:"false"`
 }
 
 type SweepDecision struct {
@@ -110,7 +111,7 @@ const (
 
 func buildPreview(s malware.Submission, prior *SweepPreview, open []previewRow) SweepPreview {
 	p := SweepPreview{
-		Coverage: s.Coverage, ObservedAt: s.ObservedAt, Versions: s.Versions, Packages: s.Packages,
+		Hosted: s.Hosted, Coverage: s.Coverage, ObservedAt: s.ObservedAt, Versions: s.Versions, Packages: s.Packages,
 		ExistenceUnknown: s.ExistenceUnknown, Reported: s.ToReview,
 		CoverageComplete: s.Complete && s.CheckedPackages && !s.ExistenceIncomplete && s.Versions > 0 && s.Packages > 0,
 		Counts:           map[string]int{}, Paused: []string{}, Decisions: []SweepDecision{},

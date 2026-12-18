@@ -123,7 +123,7 @@ observations 6 to 36 hours apart. Earlier HEAD-only snapshots cannot qualify.
 
 The preview re-reads the active listing and verifies its revision. It suggests a hold
 only when every listed installation option is a confirmed missing bundle. For an edit
-it validates the remaining listing and requires a verified package or an approved MCP
+it validates the remaining listing and requires a verified package or a successful MCP
 handshake with tool discovery. A sibling bundle needs a matching hash and an image
 needs a matching ownership label. An unverified option stays in place. The package
 indexes and protocol positions refer to the original listing, starting at zero.
@@ -151,14 +151,15 @@ For these groups, compare the affected versions with current upstream releases a
 | `review` | Missing evidence, an ambiguous package, or other installation options need inspection. |
 | `wait` | A broken npm or PyPI pin needs a second matching observation in consecutive complete sweeps 6 to 36 hours apart. A listing update resets confirmation. |
 | `would-hold` | The repeatedly broken package is the only installation option. |
-| `would-remove-reference` | Preserve hosted URLs. Verify availability before editing. The initial proposal precedes the trusted host check. |
+| `would-remove-reference` | Preserve hosted URLs. Check the verified decision for evidence that discovery succeeded. |
 | `would-dismiss` | The listing or flagged package reference is no longer public. |
 
 Read the nested `verification` for the registry’s second pass. If this field is absent, verification has not completed for this report. The initial decisions remain visible for comparison. The registry checks explicit current OSV releases across all public versions of each affected server, reconfirms missing projects and pins, validates the remaining listing and checks dismissal eligibility. It compares open revisions again before saving results.
 
 - Inspect `verification.paused` first. The registry adds a pause after 26 hours without a new observation, on an expired verification budget or when a safety limit is exceeded.
 - Check `needsAttention`, `additionalAffectedVersions` and `newOpenIds` for exceptions. A confirmed malware match always requires attention.
-- Hosted checks require an approved hostname for HEAD or an exact approved Streamable HTTP URL for MCP discovery. `hostedStatus` follows the order of the remaining remotes. A zero means the probe was ineligible or inconclusive. For MCP, a successful result also includes the negotiated version at the corresponding index in `hostedProtocols`. Always request a fresh preview before a manual edit.
+- The signed sweep automatically checks eligible public Streamable HTTP alternatives for missing packages and releases. It sends `initialize`, `notifications/initialized` and `tools/list` without listing headers or credentials. It never calls tools. A successful result confirms tool discovery for the exact URL and listing revision in that sweep.
+- `hostedStatus` follows the order of the remaining remotes. A zero means the probe was skipped or inconclusive. A successful handshake includes the negotiated version at the same index in `hostedProtocols`. HTTP reachability alone is insufficient. If no verified alternative remains, review the listing. Always request a fresh preview before a manual edit.
 
 Reading a snapshot never applies changes. New installations start in preview mode. An enabled rule can act only during fresh signed delivery. Check `verification.applied` and individual `actionId` fields to distinguish actual changes from proposals. Subsequent moderator decisions appear in `queue --no-sync`.
 
@@ -179,7 +180,7 @@ All three commands above are read-only. The last prints the current revision and
 | `pause` | Suspend all runtime rules while keeping their settings and continuing signed verification. Use `automation-rule pause on` with the reviewed revision and reason to stop, then `pause off` to resume. |
 | `malware` | Hold only an observed active listing with a current advisory naming the exact public package release. Additional affected versions pause the batch. Stale malware findings require manual review. |
 | `broken` | Hold an unchanged active version whose sole install option is still unavailable after two matching complete observations and a fresh upstream check. |
-| `remove` | Remove the single broken package after validating the remaining listing and verifying a hosted alternative through an approved HEAD check or MCP handshake. Preserve every hosted URL and header. |
+| `remove` | Remove the single broken package after validating the remaining listing and verifying a hosted alternative through a matching signed MCP handshake with tool discovery. Preserve every hosted URL and header. |
 | `dismiss` | Close a non-malware finding only if the listing or reference is still absent under the publication lock. |
 | `publish` | In registry validation mode with the deployment set to report, refuse publishes and edits matching the existing OSV malware check. Explicit deployment modes `off` and `enforce` remain authoritative. An unavailable OSV service still falls back to daily scanning. |
 
@@ -198,8 +199,7 @@ Before enabling a rule, compare its proposals against independent checks and exe
 Run `python3 tools/admin/verify_preview.py` using the same login to evaluate the latest signed preview against the open queue and current upstream evidence. This local command has no apply mode. Each decision records the exact finding and revision. The rehearsal routes `requiresApproval` entries directly to review and skips their network checks. A nonempty `paused` list stops the entire proposed batch. `needsAttention` flags malware, groups requiring approval, changed or ambiguous evidence, unrepresented open findings and paused batches.
 
 - For malware, check explicit versions in current OSV records and compare every public version of that server. `additionalAffectedVersions` identifies listings outside the proposed holds. An advisory range alone always requires review.
-- For a broken package, recheck upstream metadata and the live listing. A proposed edit also needs a successful package-removal preview. Hosted probes are off by default. Pass `--remote-host` once per trusted hostname for an unauthenticated HTTPS HEAD check. A 2xx confirms HTTP reachability only.
-- Pass `--handshake-url https://api.gridlinegpu.com/mcp` to verify that exact Streamable HTTP endpoint even when it rejects HEAD. The verifier sends `initialize`, `notifications/initialized` and `tools/list` following the [MCP transport specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports). A successful handshake confirms tool discovery. It does not establish permission to invoke a tool. The verifier never sends listing credentials or calls tools. Both probe types require a public HTTPS address on port 443 and reject redirects. An inconclusive handshake cannot fall back to HEAD.
+- For a broken package, recheck upstream metadata and the live listing. A proposed edit also needs a successful package-removal preview. The rehearsal uses the signed snapshot’s handshake evidence for the current listing revision. It never contacts listed endpoints. Earlier snapshots without this evidence leave hosted alternatives unverified.
 - For a dismissal, recheck eligibility against the saved finding revision. Skip items that a moderator has already closed.
 
 Use `--manual malware`, `--manual broken`, `--manual remove` or `--manual dismiss` to send individual rules to review. Try smaller batch limits with `--max-holds` and `--max-edits`, or simulate a stop with `--pause`. These settings affect one rehearsal only. Keep the output private because it contains moderation evidence.

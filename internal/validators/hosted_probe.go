@@ -5,61 +5,70 @@ import (
 	"crypto/tls"
 	"net"
 	"net/http"
-	"net/url"
+	"net/netip"
 	"slices"
-	"strings"
 	"time"
 
-	"github.com/modelcontextprotocol/registry/pkg/model"
+	"github.com/modelcontextprotocol/registry/internal/malware"
 )
 
-// HostedResult records only the HTTP outcome and the negotiated version of
-// a completed handshake. Never persist session IDs, tool data or response text.
-type HostedResult struct {
-	Status   int
-	Protocol string
-}
+type HostedResult = malware.HostedResult
 
-// ProbeHosted sends JSON-RPC only to explicitly approved Streamable HTTP
-// URLs. A hostname alone authorizes HEAD only. Never copy listing headers.
-func ProbeHosted(ctx context.Context, raw, kind string, hosts, endpoints []string) HostedResult {
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.User != nil || u.Hostname() == "" || (u.Port() != "" && u.Port() != "443") || strings.ContainsAny(raw, "?#{}") || !isValidRemoteURL(raw, false) {
-		return HostedResult{}
-	}
-	handshake := kind == model.TransportTypeStreamableHTTP && slices.Contains(endpoints, raw)
-	if !handshake && !slices.Contains(hosts, u.Hostname()) {
-		return HostedResult{}
-	}
+// ProbeHosted performs discovery only. It never uses the sweep's signing
+// client, ambient proxy configuration, listing headers, cookies or redirects.
+func ProbeHosted(ctx context.Context, raw string) HostedResult {
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", u.Hostname())
-	if err != nil || len(ips) == 0 || slices.ContainsFunc(ips, isDisallowedRemoteIP) {
+	transport := hostedTransport(ctx, raw, net.DefaultResolver.LookupNetIP, (&net.Dialer{}).DialContext)
+	if transport == nil {
 		return HostedResult{}
 	}
-	target := net.JoinHostPort(ips[0].String(), "443")
-	transport := &http.Transport{DisableCompression: true, MaxResponseHeaderBytes: 32 << 10, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
-		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, network, target)
-		}}
 	defer transport.CloseIdleConnections()
-	// RoundTrip never follows redirects or consults cookies or proxy settings.
-	if handshake {
-		return probeMCP(ctx, transport, raw)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodHead, raw, nil)
-	if err != nil {
-		return HostedResult{}
-	}
-	resp, err := transport.RoundTrip(req)
-	if err != nil {
-		return HostedResult{}
-	}
-	defer resp.Body.Close()
-	return HostedResult{Status: resp.StatusCode}
+	return probeMCP(ctx, transport, raw)
 }
 
-// HostedStatus checks HTTP reachability without performing a handshake.
-func HostedStatus(ctx context.Context, raw string, trusted []string) int {
-	return ProbeHosted(ctx, raw, "", trusted, nil).Status
+var hostedIPv6Unicast = netip.MustParsePrefix("2000::/3")
+
+var hostedReserved = []netip.Prefix{
+	netip.MustParsePrefix("168.63.129.16/32"), // Azure platform virtual address
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("2001::/23"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("3fff::/20"),
+}
+
+func unsafeHostedIP(ip netip.Addr) bool {
+	if isDisallowedRemoteIP(ip) {
+		return true
+	}
+	ip = ip.Unmap()
+	if !ip.IsGlobalUnicast() || ip.Is6() && !hostedIPv6Unicast.Contains(ip) {
+		return true
+	}
+	return slices.ContainsFunc(hostedReserved, func(p netip.Prefix) bool { return p.Contains(ip) })
+}
+
+func hostedTransport(ctx context.Context, raw string, lookup func(context.Context, string, string) ([]netip.Addr, error), dial func(context.Context, string, string) (net.Conn, error)) *http.Transport {
+	host := malware.HostedHost(raw)
+	if host == "" || !isValidRemoteURL(raw, false) {
+		return nil
+	}
+	// Avoid cluster search domains. Reject mixed answers and pin every RPC
+	// to the same IP, retaining the original hostname for TLS verification.
+	ips, err := lookup(ctx, "ip", host+".")
+	if err != nil || len(ips) == 0 || slices.ContainsFunc(ips, unsafeHostedIP) {
+		return nil
+	}
+	target := net.JoinHostPort(ips[0].Unmap().String(), "443")
+	return &http.Transport{
+		DisableCompression:     true,
+		MaxResponseHeaderBytes: 32 << 10,
+		TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12},
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return dial(ctx, network, target)
+		},
+	}
 }

@@ -28,14 +28,16 @@ func readyForCleanup(t *testing.T, db *PostgreSQL) (*SweepVerification, []previe
 		require.NoError(t, err)
 	}
 	require.NoError(t, db.RecordSweep(ctx, s))
+	listing := rows[1].Listing
+	s.Hosted = malware.HostedEvidence{malware.HostedKey(listing.Name, listing.Version, s.ObservedAt, 0, listing.Remotes[0]): {Status: 200, Protocol: "2025-11-25"}}
 	s.ObservedAt = time.Now().UTC()
 	require.NoError(t, db.RecordSweep(ctx, s))
 	plan, err := db.LatestSweepPreview(ctx)
 	require.NoError(t, err)
 	require.Equal(t, map[string]int{wouldHold: 1, wouldRemove: 1, wouldDismiss: 1}, plan.Counts)
-	v := &SweepVerification{PreviewOnly: true, ObservedAt: plan.ObservedAt, Policy: SweepPolicy{MaxHolds: 20, MaxEdits: 100, TrustedHosts: []string{"example.com"}}}
+	v := &SweepVerification{PreviewOnly: true, ObservedAt: plan.ObservedAt, Policy: SweepPolicy{MaxHolds: 20, MaxEdits: 100}}
 	for _, row := range plan.Decisions {
-		v.Decisions = append(v.Decisions, VerifiedDecision{ID: row.ID, Revision: row.Revision, Server: row.Evidence.Server, Version: row.Evidence.Version, ListingUpdatedAt: plan.PreviousAt, Recommendation: row.Recommendation, Reason: row.Reason, HostedStatus: []int{204}, RemovalRevision: "verified"})
+		v.Decisions = append(v.Decisions, VerifiedDecision{ID: row.ID, Revision: row.Revision, Server: row.Evidence.Server, Version: row.Evidence.Version, ListingUpdatedAt: plan.PreviousAt, Recommendation: row.Recommendation, Reason: row.Reason, HostedStatus: []int{200}, HostedProtocols: []string{"2025-11-25"}, RemovalRevision: "verified"})
 	}
 	return v, rows
 }
@@ -217,13 +219,9 @@ func TestRemovalRequiresMatchingHandshake(t *testing.T) {
 		db := NewTestDB(t).(*PostgreSQL)
 		enableCleanup(t, db)
 		v, rows := readyForCleanup(t, db)
-		v.Policy.HandshakeURLs = []string{"https://example.com/mcp"}
 		for i, d := range v.Decisions {
-			if d.Recommendation == wouldRemove {
-				v.Decisions[i].HostedStatus = []int{200}
-				if verified {
-					v.Decisions[i].HostedProtocols = []string{"2025-11-25"}
-				}
+			if d.Recommendation == wouldRemove && !verified {
+				v.Decisions[i].HostedProtocols = []string{"2025-06-18"}
 			}
 		}
 		require.NoError(t, db.SaveSweepVerification(t.Context(), v, onlyVersion))
@@ -232,4 +230,17 @@ func TestRemovalRequiresMatchingHandshake(t *testing.T) {
 		require.Equal(t, verified, len(hosted.Server.Packages) == 0)
 		require.Equal(t, rows[1].Listing.Remotes, hosted.Server.Remotes)
 	}
+}
+
+func TestHostedEvidenceAloneDoesNotEnableCleanup(t *testing.T) {
+	db := NewTestDB(t).(*PostgreSQL)
+	ctx := t.Context()
+	v, rows := readyForCleanup(t, db)
+	require.NoError(t, db.SaveSweepVerification(ctx, v, onlyVersion))
+	require.Zero(t, v.Applied)
+	require.True(t, v.PreviewOnly)
+	entry, err := db.GetServerByNameAndVersion(ctx, nil, rows[1].Evidence.Server, "1.0.0", false)
+	require.NoError(t, err)
+	require.Len(t, entry.Server.Packages, 1)
+	require.Equal(t, rows[1].Listing.Remotes, entry.Server.Remotes)
 }

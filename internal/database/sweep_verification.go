@@ -1,19 +1,17 @@
 package database
 
 import (
-	"net/url"
-	"slices"
 	"time"
 
+	"github.com/modelcontextprotocol/registry/internal/malware"
+	apiv0 "github.com/modelcontextprotocol/registry/pkg/api/v0"
 	"github.com/modelcontextprotocol/registry/pkg/model"
 )
 
 type SweepPolicy struct {
-	HandshakeURLs []string `json:"handshakeURLs,omitempty"`
-	MaxHolds      int      `json:"maxHolds"`
-	MaxEdits      int      `json:"maxEdits"`
-	TrustedHosts  []string `json:"trustedHosts" nullable:"false"`
-	Manual        []string `json:"manual" nullable:"false"`
+	MaxHolds int      `json:"maxHolds"`
+	MaxEdits int      `json:"maxEdits"`
+	Manual   []string `json:"manual" nullable:"false"`
 }
 
 type VerifiedDecision struct {
@@ -60,28 +58,28 @@ type SweepVerification struct {
 	NeedsAttention             bool               `json:"needsAttention"`
 }
 
-// VerifiedRemote checks evidence against the same remote index at proposal
-// and commit time. An approved MCP URL can never fall back to HEAD alone.
-func (d *VerifiedDecision) VerifiedRemote(remotes []model.Transport, policy SweepPolicy) string {
-	if len(d.HostedStatus) != len(remotes) || (len(d.HostedProtocols) > 0 && len(d.HostedProtocols) != len(remotes)) {
-		return ""
+// HostedResults reconstructs the ordered evidence for this exact listing.
+// Old sweeps without proofs and listings edited since the scan fail closed.
+func HostedResults(entry *apiv0.ServerResponse, evidence malware.HostedEvidence) ([]int, []string) {
+	remotes := entry.Server.Remotes
+	status := make([]int, len(remotes))
+	var protocols []string
+	meta := entry.Meta.Official
+	if meta == nil || meta.Status != model.StatusActive || meta.UpdatedAt.IsZero() {
+		return status, nil
 	}
-	method := ""
 	for i, remote := range remotes {
-		status := d.HostedStatus[i]
-		if status < 200 || status >= 300 {
+		if remote.Type != model.TransportTypeStreamableHTTP || malware.HostedHost(remote.URL) == "" {
 			continue
 		}
-		if remote.Type == model.TransportTypeStreamableHTTP && slices.Contains(policy.HandshakeURLs, remote.URL) {
-			if status == 200 && len(d.HostedProtocols) > 0 && d.HostedProtocols[i] != "" {
-				return "mcp"
+		r := evidence[malware.HostedKey(entry.Server.Name, entry.Server.Version, meta.UpdatedAt, i, remote)]
+		status[i] = r.Status
+		if r.Verified() {
+			if protocols == nil {
+				protocols = make([]string, len(remotes))
 			}
-			continue
-		}
-		u, err := url.Parse(remote.URL)
-		if err == nil && slices.Contains(policy.TrustedHosts, u.Hostname()) && (len(d.HostedProtocols) == 0 || d.HostedProtocols[i] == "") {
-			method = "head"
+			protocols[i] = r.Protocol
 		}
 	}
-	return method
+	return status, protocols
 }

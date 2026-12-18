@@ -1,10 +1,7 @@
 import datetime as dt
-from email.message import Message
-import io
-import json
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import verify_preview as check
 
@@ -12,7 +9,7 @@ import verify_preview as check
 class PreviewVerification(unittest.TestCase):
     def setUp(self):
         self.now = dt.datetime.now(dt.timezone.utc).isoformat()
-        self.args = SimpleNamespace(handshake_url=[], remote_host=["trusted.example"], max_holds=20, max_edits=100, pause=False, manual=[])
+        self.args = SimpleNamespace(max_holds=20, max_edits=100, pause=False, manual=[])
         self.evidence = dict(registry_type="npm", package="demo", package_version="1.0.0",
                              server="com.example/demo", version="1", reason="missing-package")
         self.row = dict(id=1, revision=2, evidence=self.evidence, observed=True,
@@ -56,25 +53,25 @@ class PreviewVerification(unittest.TestCase):
         with patch.object(check, "public_json", side_effect=TimeoutError()):
             self.assertTrue(self.run_plan()["needsAttention"])
 
-    def test_removal_preview_requires_preserved_and_reachable_remote(self):
+    def test_removal_preview_requires_matching_signed_handshake(self):
         self.row["recommendation"] = check.EDIT
-        self.server["remotes"] = [{"url": "https://trusted.example/mcp"}]
-        for status in (200, 401, 405, None):
+        remote = {"type": "streamable-http", "url": "https://example.com/mcp"}
+        self.server["remotes"] = [remote]
+        official = self.current["_meta"]["io.modelcontextprotocol.registry/official"]
+        official["updatedAt"] = "2026-01-01T00:00:00.123400+00:00"
+        key = "8e3d8cb25900473efd98efeaf745a10d78c4c0b5142089f12275ce80ca501f49"
+        for result, action in [({}, check.REVIEW), ({"status": 200}, check.REVIEW),
+                               ({"status": 401}, check.REVIEW), ({"status": 200, "protocol": "bad"}, check.REVIEW),
+                               ({"status": 200, "protocol": "2025-11-25"}, check.EDIT)]:
+            self.plan["hosted"] = {key: result}
             with patch.object(check, "public_json", side_effect=[(404, {}), (404, {}), (200, self.current)]), \
-                 patch.object(check, "hosted_status", return_value=status), \
                  patch.object(check, "api", return_value={"revision": "abc", "remaining":
                               {"remotes": self.server["remotes"]}}) as api:
-                self.assertEqual(self.run_plan()["counts"], {check.EDIT if status == 200 else check.REVIEW: 1})
+                self.assertEqual(self.run_plan()["counts"], {action: 1})
                 self.assertEqual(api.call_args.args[2], "package-removal")
                 self.assertEqual(set(api.call_args.args[3]), {"server", "version", "package"})
-
-    def test_never_connect_to_private_or_unapproved_hosts(self):
-        with patch.object(check.socket, "getaddrinfo", return_value=[(0, 0, 0, "", ("127.0.0.1", 443))]), \
-             patch.object(check.socket, "create_connection") as connect:
-            for url in ["https://trusted.example/mcp", "https://other.example/mcp", "http://trusted.example",
-                        "https://trusted.example:8080/", "https://user@trusted.example", "https://trusted.example/?token"]:
-                self.assertFalse(check.hosted_status(url, ("trusted.example",)))
-            connect.assert_not_called()
+        changed = dict(remote, url=remote["url"] + "/other")
+        self.assertEqual((0, ""), check.hosted_result(self.plan["hosted"], self.server, official["updatedAt"], 0, changed))
 
     def test_recheck_dismissal_without_apply_and_respect_revisions(self):
         self.row["recommendation"] = check.CLOSE
@@ -125,64 +122,3 @@ class PreviewVerification(unittest.TestCase):
         self.plan["decisions"] = []
         self.queue = {}
         self.assertCountEqual(self.run_plan()["paused"], ["incomplete coverage", "late sweep"])
-
-    def test_exact_handshake_approval(self):
-        url = "https://trusted.example/mcp"
-        self.row["recommendation"] = check.EDIT
-        self.server["remotes"] = [{"type": "streamable-http", "url": url}]
-        self.args.handshake_url = [url]
-        for result, action in [((200, "2025-11-25"), check.EDIT), ((401, ""), check.REVIEW), ((0, ""), check.REVIEW)]:
-            with patch.object(check, "public_json", side_effect=[(404, {}), (404, {}), (200, self.current)]), \
-                 patch.object(check, "hosted_status") as head, \
-                 patch.object(check, "handshake_status", return_value=result) as handshake, \
-                 patch.object(check, "api", return_value={"revision": "abc", "remaining": {"remotes": self.server["remotes"]}}):
-                decision = self.run_plan()["decisions"][0]
-                self.assertEqual(action, decision["recommendation"])
-                if action == check.EDIT:
-                    self.assertEqual(decision["hostedProtocols"], ["2025-11-25"])
-                handshake.assert_called_once_with(url, (url,))
-                head.assert_not_called()
-
-    def test_handshake_does_not_contact_other_paths_or_private_hosts(self):
-        url = "https://trusted.example/mcp"
-        with patch.object(check.socket, "getaddrinfo", return_value=[(0, 0, 0, "", ("127.0.0.1", 443))]), \
-             patch.object(check, "connect") as connect:
-            for endpoint in [url + "?key=x", url + "#fragment", url, "https://user@trusted.example/mcp"]:
-                self.assertEqual((0, ""), check.handshake_status(endpoint, (endpoint,)))
-            self.assertEqual((0, ""), check.handshake_status(url + "/other", (url,)))
-            connect.assert_not_called()
-
-    def test_session_and_streamed_tool_list(self):
-        url = "https://stream.example/mcp"
-        init = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
-                "serverInfo": {"name": "example", "version": "1"}}
-        tools = [{"name": "example", "inputSchema": {"type": "object"}}]
-        responses = [
-            (200, "application/json", json.dumps({"jsonrpc": "2.0", "id": 1, "result": init})),
-            (202, "", ""),
-            (200, "text/event-stream", "data:\n\n: ping\n\ndata: " +
-             json.dumps({"jsonrpc": "2.0", "id": 2, "result": {"tools": tools}}) + "\n\n"),
-        ]
-        clients = []
-        for status, media, body in responses:
-            response = io.BytesIO(body.encode())
-            response.headers = Message()
-            response.getheader = response.headers.get
-            response.headers["Content-Type"] = media
-            response.status = status
-            if not clients:
-                response.headers["Mcp-Session-Id"] = "test-session"
-            client = Mock()
-            client.getresponse.return_value = response
-            clients.append(client)
-        with patch.object(check, "public_target", return_value=(check.urllib.parse.urlsplit(url), "192.0.2.1")), \
-             patch.object(check, "connect", side_effect=clients):
-            self.assertEqual((200, "2025-06-18"), check.handshake_status(url, (url,)))
-        for client, method in zip(clients, ["initialize", "notifications/initialized", "tools/list"]):
-            call = client.request.call_args
-            self.assertEqual(call.args, ("POST", "/mcp"))
-            self.assertEqual(json.loads(call.kwargs["body"])["method"], method)
-            self.assertNotIn("Authorization", call.kwargs["headers"])
-            if method != "initialize":
-                self.assertEqual(call.kwargs["headers"]["Mcp-Session-Id"], "test-session")
-                self.assertEqual(call.kwargs["headers"]["MCP-Protocol-Version"], "2025-06-18")

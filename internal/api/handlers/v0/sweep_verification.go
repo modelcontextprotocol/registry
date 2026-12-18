@@ -40,9 +40,8 @@ type sweepVerifier struct {
 		ExplicitVersions(context.Context, malware.Finding) map[string]bool
 		Missing(context.Context, malware.Finding) bool
 	}
-	dismiss  func(context.Context, int64, int64) (*database.DismissalPreview, error)
-	hosted   func(context.Context, string, string, []string, []string) validators.HostedResult
-	statuses map[[2]string]validators.HostedResult
+	dismiss func(context.Context, int64, int64) (*database.DismissalPreview, error)
+	hosted  malware.HostedEvidence
 }
 
 // Network checks run after the ingestion transaction releases its locks.
@@ -53,7 +52,7 @@ func verifySweep(ctx context.Context, store database.ModerationStore, registry s
 		return err
 	}
 	check := malware.NewRechecker(cfg.OSVAPIURL)
-	v := sweepVerifier{listings: registry, cfg: cfg, check: check, statuses: map[[2]string]validators.HostedResult{}, hosted: validators.ProbeHosted,
+	v := sweepVerifier{listings: registry, cfg: cfg, check: check, hosted: plan.Hosted,
 		dismiss: func(ctx context.Context, id, rev int64) (*database.DismissalPreview, error) {
 			return store.SweepDismissal(ctx, id, rev, "", nil)
 		}}
@@ -89,7 +88,7 @@ func verifySweep(ctx context.Context, store database.ModerationStore, registry s
 }
 
 // Keep result positions aligned with the signed decisions. Only hold checks
-// run concurrently. Hosted probes and advisory lookups use serial caches.
+// run concurrently. Hosted results come from the signed sweep.
 func (v *sweepVerifier) verifyAll(ctx context.Context, plan *database.SweepPreview, reviewPins func(context.Context, []malware.Finding) map[int]bool) ([]database.VerifiedDecision, bool) {
 	results := make([]database.VerifiedDecision, len(plan.Decisions))
 	var holds, manual []int
@@ -136,9 +135,8 @@ func (v *sweepVerifier) verifyAll(ctx context.Context, plan *database.SweepPrevi
 
 func summarizeSweep(plan *database.SweepPreview, results []database.VerifiedDecision, open map[int64]database.SweepFinding, cfg *config.Config) *database.SweepVerification {
 	policy := database.SweepPolicy{
-		HandshakeURLs: slices.Clone(cfg.SweepHandshakeURLs),
-		MaxHolds:      min(cfg.SweepMaxHolds, 20), MaxEdits: min(cfg.SweepMaxEdits, 100),
-		Manual: append([]string{}, cfg.SweepManual...), TrustedHosts: append([]string{}, cfg.SweepTrustedHosts...),
+		MaxHolds: min(cfg.SweepMaxHolds, 20), MaxEdits: min(cfg.SweepMaxEdits, 100),
+		Manual: append([]string{}, cfg.SweepManual...),
 	}
 	result := &database.SweepVerification{
 		PreviewOnly: true, ObservedAt: plan.ObservedAt, Paused: append([]string{}, plan.Paused...), Policy: policy,
@@ -285,10 +283,10 @@ func (v *sweepVerifier) broken(ctx context.Context, row database.SweepDecision, 
 		d.Reason = "Installation options changed"
 		return
 	}
-	v.removal(ctx, entry, d)
+	v.removal(entry, d)
 }
 
-func (v *sweepVerifier) removal(ctx context.Context, entry *apiv0.ServerResponse, d *database.VerifiedDecision) {
+func (v *sweepVerifier) removal(entry *apiv0.ServerResponse, d *database.VerifiedDecision) {
 	pkg := entry.Server.Packages[0]
 	plan, err := planRemoval(entry, packageReference{pkg.RegistryType, pkg.Identifier, pkg.Version, pkg.RegistryBaseURL})
 	if err != nil || len(plan.Remaining.Packages) != 0 || !reflect.DeepEqual(plan.Remaining.Remotes, entry.Server.Remotes) ||
@@ -297,12 +295,10 @@ func (v *sweepVerifier) removal(ctx context.Context, entry *apiv0.ServerResponse
 		return
 	}
 	d.RemovalRevision = plan.Revision
-	verified := v.probeRemotes(ctx, entry.Server.Remotes, d)
+	d.HostedStatus, d.HostedProtocols = database.HostedResults(entry, v.hosted)
 	switch {
-	case verified == "mcp":
+	case len(d.HostedProtocols) > 0:
 		d.Recommendation, d.Reason = previewEdit, "Removal preserves hosted URLs and MCP initialization and tool discovery succeeded"
-	case verified == "head":
-		d.Recommendation, d.Reason = previewEdit, "Removal preserves hosted URLs and a trusted HTTPS endpoint responded"
 	case slices.Contains(d.HostedStatus, http.StatusUnauthorized):
 		d.Reason = "Hosted alternative requires authentication"
 	default:
@@ -348,7 +344,7 @@ func (v *sweepVerifier) checkCoverage(ctx context.Context, plan *database.SweepP
 			continue
 		}
 		d := database.VerifiedDecision{Recommendation: previewReview}
-		v.removal(ctx, entry, &d)
+		v.removal(entry, &d)
 		checks = append(checks, database.CoverageCheck{Issue: i, Recommendation: d.Recommendation, Reason: d.Reason, HostedProtocols: d.HostedProtocols})
 	}
 	return append(checks, v.checkBundles(ctx, plan, budget)...)
@@ -361,24 +357,4 @@ func matchesObservation(entry *apiv0.ServerResponse, o malware.Observation) bool
 	return slices.ContainsFunc(entry.Server.Packages, func(p model.Package) bool {
 		return p.RegistryType == o.RegistryType && p.Identifier == o.Identifier && p.Version == o.Pin
 	})
-}
-
-func (v *sweepVerifier) probeRemotes(ctx context.Context, remotes []model.Transport, d *database.VerifiedDecision) string {
-	policy := database.SweepPolicy{TrustedHosts: v.cfg.SweepTrustedHosts, HandshakeURLs: v.cfg.SweepHandshakeURLs}
-	for i, remote := range remotes {
-		key := [2]string{remote.Type, remote.URL}
-		status, ok := v.statuses[key]
-		if !ok {
-			status = v.hosted(ctx, remote.URL, remote.Type, policy.TrustedHosts, policy.HandshakeURLs)
-			v.statuses[key] = status
-		}
-		d.HostedStatus = append(d.HostedStatus, status.Status)
-		if status.Protocol != "" {
-			if d.HostedProtocols == nil {
-				d.HostedProtocols = make([]string, len(remotes))
-			}
-			d.HostedProtocols[i] = status.Protocol
-		}
-	}
-	return d.VerifiedRemote(remotes, policy)
 }
