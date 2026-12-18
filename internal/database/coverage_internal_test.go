@@ -23,9 +23,17 @@ func TestCoverageNeverEntersModeration(t *testing.T) {
 			ImageDigests: map[string]string{ref: "sha256:" + strings.Repeat(hash, 64)},
 			Coverage: &malware.Coverage{Ecosystems: map[string]*malware.Counts{"npm": {Total: 1, Awaiting: 1}},
 				Issues: []malware.Observation{{Server: "io.test/demo", Version: "1.0", RegistryType: "npm", Identifier: "demo", Pin: "2.0.0", Reason: "missing-release", OnlyOption: true, UpdatedAt: now.Add(-24 * time.Hour), Recommendation: "wait"}}}}
+		s.Coverage.GitHub = &malware.BundleHealth{Repositories: 3, Missing: 1, Controls: 2}
+		s.Coverage.Ecosystems["mcpb"] = &malware.Counts{Total: 3, Verified: 2, Awaiting: 1}
+		s.Coverage.Issues = append(s.Coverage.Issues, malware.Observation{Server: "io.test/bundle", Version: "1.0", RegistryType: "mcpb",
+			Identifier: "https://github.com/acme/demo/releases/download/v1/test.mcpb", BundleEvidence: "release-unavailable",
+			Reason: "missing-release", OnlyOption: true, UpdatedAt: now.Add(-24 * time.Hour), Recommendation: "wait"})
 		require.NoError(t, db.RecordSweep(ctx, s))
 		require.NoError(t, db.RecordSweep(ctx, s))
 		v := &SweepVerification{ObservedAt: observed}
+		if i == 1 {
+			v.CoverageChecks = []CoverageCheck{{Issue: 1, BundleIssues: []int{1}, Recommendation: wouldHold}}
+		}
 		require.NoError(t, db.SaveSweepVerification(ctx, v, onlyVersion))
 		plan, err := db.LatestSweepPreview(ctx)
 		require.NoError(t, err)
@@ -33,6 +41,8 @@ func TestCoverageNeverEntersModeration(t *testing.T) {
 		require.Equal(t, i, plan.Coverage.Ecosystems["npm"].Confirmed)
 		if i == 1 {
 			require.Equal(t, "would-hold", plan.Coverage.Issues[0].Recommendation)
+			require.Equal(t, "review-alternatives", plan.Coverage.Issues[1].Recommendation)
+			require.Equal(t, v.CoverageChecks, plan.Verification.CoverageChecks)
 		}
 		require.Empty(t, plan.Decisions)
 		require.Empty(t, plan.Verification.Decisions)

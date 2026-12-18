@@ -297,23 +297,7 @@ func (v *sweepVerifier) removal(ctx context.Context, entry *apiv0.ServerResponse
 		return
 	}
 	d.RemovalRevision = plan.Revision
-	policy := database.SweepPolicy{TrustedHosts: v.cfg.SweepTrustedHosts, HandshakeURLs: v.cfg.SweepHandshakeURLs}
-	for i, remote := range entry.Server.Remotes {
-		key := [2]string{remote.Type, remote.URL}
-		status, ok := v.statuses[key]
-		if !ok {
-			status = v.hosted(ctx, remote.URL, remote.Type, policy.TrustedHosts, policy.HandshakeURLs)
-			v.statuses[key] = status
-		}
-		d.HostedStatus = append(d.HostedStatus, status.Status)
-		if status.Protocol != "" {
-			if d.HostedProtocols == nil {
-				d.HostedProtocols = make([]string, len(entry.Server.Remotes))
-			}
-			d.HostedProtocols[i] = status.Protocol
-		}
-	}
-	verified := d.VerifiedRemote(entry.Server.Remotes, policy)
+	verified := v.probeRemotes(ctx, entry.Server.Remotes, d)
 	switch {
 	case verified == "mcp":
 		d.Recommendation, d.Reason = previewEdit, "Removal preserves hosted URLs and MCP initialization and tool discovery succeeded"
@@ -346,7 +330,7 @@ func (v *sweepVerifier) checkCoverage(ctx context.Context, plan *database.SweepP
 		}
 		f, found := advisory[[5]string{o.RegistryType, o.Identifier, o.Pin, o.Server, o.Version}]
 		security := found && o.Reason == malware.ReasonMalware
-		if !security && o.Recommendation != "review-alternatives" {
+		if o.RegistryType == model.RegistryTypeMCPB || !security && o.Recommendation != "review-alternatives" {
 			continue
 		}
 		budget--
@@ -367,7 +351,7 @@ func (v *sweepVerifier) checkCoverage(ctx context.Context, plan *database.SweepP
 		v.removal(ctx, entry, &d)
 		checks = append(checks, database.CoverageCheck{Issue: i, Recommendation: d.Recommendation, Reason: d.Reason, HostedProtocols: d.HostedProtocols})
 	}
-	return checks
+	return append(checks, v.checkBundles(ctx, plan, budget)...)
 }
 
 func matchesObservation(entry *apiv0.ServerResponse, o malware.Observation) bool {
@@ -377,4 +361,24 @@ func matchesObservation(entry *apiv0.ServerResponse, o malware.Observation) bool
 	return slices.ContainsFunc(entry.Server.Packages, func(p model.Package) bool {
 		return p.RegistryType == o.RegistryType && p.Identifier == o.Identifier && p.Version == o.Pin
 	})
+}
+
+func (v *sweepVerifier) probeRemotes(ctx context.Context, remotes []model.Transport, d *database.VerifiedDecision) string {
+	policy := database.SweepPolicy{TrustedHosts: v.cfg.SweepTrustedHosts, HandshakeURLs: v.cfg.SweepHandshakeURLs}
+	for i, remote := range remotes {
+		key := [2]string{remote.Type, remote.URL}
+		status, ok := v.statuses[key]
+		if !ok {
+			status = v.hosted(ctx, remote.URL, remote.Type, policy.TrustedHosts, policy.HandshakeURLs)
+			v.statuses[key] = status
+		}
+		d.HostedStatus = append(d.HostedStatus, status.Status)
+		if status.Protocol != "" {
+			if d.HostedProtocols == nil {
+				d.HostedProtocols = make([]string, len(remotes))
+			}
+			d.HostedProtocols[i] = status.Protocol
+		}
+	}
+	return d.VerifiedRemote(remotes, policy)
 }

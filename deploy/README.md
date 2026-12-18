@@ -1332,6 +1332,14 @@ per artifact type. Cache hours range from 0 to 168 and Docker manifest GETs from
 Zero disables reuse or manifest GETs respectively. Invalid settings stop the job before network access.
 These settings leave the schedule and moderation controls unchanged.
 
+MCPB rechecks share the forge rate limit. For GitHub, each sweep budgets at most
+32 anonymous metadata requests to `api.github.com`, subject to a 45-second deadline
+including control downloads. A rate limit, forbidden response or ten or fewer
+remaining requests stops further metadata calls. The sweep rotates lookups, groups
+tags by repository and gives sibling artifacts priority in the next batch.
+The listing preview shares the existing six-second, 100-check supplemental budget
+and the exact hosted handshake allowlist. See [Preview MCPB cleanup](../docs/administration/admin-operations.md#preview-mcpb-cleanup).
+
 Grafana provisions **Registry Sweep Coverage** from `pkg/k8s/dashboards/registry-sweep-coverage.json`.
 VictoriaLogs receives one aggregate `REGISTRY_SWEEP_COVERAGE` event per ecosystem after the verified snapshot commits.
 Traffic panels read `REGISTRY_SWEEP_TRAFFIC` from the last job in the selected window, including failed jobs.

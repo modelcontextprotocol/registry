@@ -138,3 +138,35 @@ func TestCoverageAdvisoriesKeepDistinctPins(t *testing.T) {
 	require.Len(t, checks, 1)
 	require.Zero(t, checks[0].Issue)
 }
+
+func TestBundlePreviewGroupsSiblingsAndPreservesOptions(t *testing.T) {
+	now := time.Now()
+	entry := &apiv0.ServerResponse{Server: apiv0.ServerJSON{Name: "com.example/test", Version: "1.0.0", Schema: model.CurrentSchemaURL, Description: "Example listing"}, Meta: apiv0.ResponseMeta{Official: &apiv0.RegistryExtensions{Status: model.StatusActive, UpdatedAt: now}}}
+	plan := &database.SweepPreview{Coverage: &malware.Coverage{}, ObservedAt: now}
+	for _, file := range []string{"mac", "linux"} {
+		id := "https://github.com/acme/demo/releases/download/v1/" + file + ".mcpb"
+		entry.Server.Packages = append(entry.Server.Packages, model.Package{RegistryType: "mcpb", Identifier: id})
+		plan.Coverage.Issues = append(plan.Coverage.Issues, malware.Observation{Server: entry.Server.Name, Version: entry.Server.Version, UpdatedAt: now, Identifier: id, RegistryType: "mcpb", Reason: "missing-release", Recommendation: "review-alternatives"})
+	}
+	v := sweepVerifier{cfg: &config.Config{}, listings: verificationFixture{entry}, statuses: map[[2]string]validators.HostedResult{}}
+	checks := v.checkCoverage(t.Context(), plan, nil)
+	require.Len(t, checks, 1)
+	require.Equal(t, []int{0, 1}, checks[0].BundleIssues)
+	require.Equal(t, previewHold, checks[0].Recommendation)
+	plan.Coverage.Issues[1].Recommendation = previewWait
+	require.Equal(t, previewReview, v.checkCoverage(t.Context(), plan, nil)[0].Recommendation)
+	plan.Coverage.Issues[1].Recommendation = "review-alternatives"
+	const endpoint = "https://example.com/mcp"
+	entry.Server.Remotes = []model.Transport{{Type: model.TransportTypeStreamableHTTP, URL: endpoint}}
+	v.cfg.SweepHandshakeURLs = []string{endpoint}
+	key := [2]string{model.TransportTypeStreamableHTTP, endpoint}
+	v.statuses[key] = validators.HostedResult{Status: 401}
+	require.Equal(t, previewReview, v.checkCoverage(t.Context(), plan, nil)[0].Recommendation)
+	v.statuses[key] = validators.HostedResult{Status: 200, Protocol: "2025-11-25"}
+	require.Equal(t, previewEdit, v.checkCoverage(t.Context(), plan, nil)[0].Recommendation)
+	require.Len(t, entry.Server.Packages, 2)
+	require.Len(t, entry.Server.Remotes, 1)
+	require.Empty(t, plan.Decisions)
+	entry.Meta.Official.UpdatedAt = now.Add(time.Hour)
+	require.Empty(t, v.checkCoverage(t.Context(), plan, nil))
+}
