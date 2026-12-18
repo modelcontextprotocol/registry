@@ -260,6 +260,50 @@ def apply_dismissals(url, token, filename):
 
 
 
+def bundle_preview(plan):
+    """Group signed coverage by version. This has no apply or import path."""
+    coverage = plan.get("coverage")
+    if not coverage:
+        raise ValueError("This sweep has no ecosystem preview")
+    verification = plan.get("verification") or {}
+    checks = {c["issue"]: c for c in verification.get("coverageChecks", []) if c.get("bundleIssues")}
+    versions = {}
+    for i, issue in enumerate(coverage.get("issues", [])):
+        if issue["registryType"] != "mcpb" or issue["reason"] != "missing-release":
+            continue
+        key = (issue["server"], issue["version"])
+        row = versions.setdefault(key, {"server": key[0], "version": key[1], "updatedAt": issue["updatedAt"],
+                                       "recommendation": "wait", "references": []})
+        row["references"].append({"issue": i, "url": issue["identifier"], "pin": issue.get("pin"),
+                                  "evidence": issue.get("bundleEvidence"), "status": issue["recommendation"]})
+        if i in checks:
+            check = checks[i]
+            row.update(recommendation=check["recommendation"], reason=check["reason"],
+                       checkedIssues=check["bundleIssues"], verifiedPackages=check.get("verifiedPackages", []),
+                       hostedProtocols=check.get("hostedProtocols", []))
+
+    counts = {}
+    for row in versions.values():
+        confirmed = [ref for ref in row["references"] if ref["status"] in ("review-alternatives", "would-hold")]
+        if confirmed and not row.get("checkedIssues"):
+            row.update(recommendation="review", reason="No current listing check available")
+        action = row["recommendation"]
+        if action == "would-remove-reference":
+            row["remove"] = [ref for ref in confirmed if ref["issue"] in row["checkedIssues"]]
+        counts[action] = counts.get(action, 0) + 1
+    policy = verification.get("policy", {})
+    warnings = sorted(set(plan.get("paused", [])) | set(verification.get("paused", [])))
+    if coverage["omitted"] or not plan.get("coverageComplete") or plan.get("existenceUnknown"):
+        warnings.append("Incomplete evidence")
+    for action, limit in (("would-hold", "maxHolds"), ("would-remove-reference", "maxEdits")):
+        if counts.get(action, 0) > policy.get(limit, 0):
+            warnings.append(f"{action} exceeds {limit}")
+    return {"previewOnly": True, "observedAt": plan["observedAt"], "runId": verification.get("runId"),
+            "github": coverage.get("github"), "warnings": warnings, "counts": counts,
+            "limits": {key: policy.get(key) for key in ("maxHolds", "maxEdits")},
+            "versions": list(versions.values())}
+
+
 def show_coverage(plan, details):
     coverage = plan.get("coverage")
     if not coverage:
@@ -298,6 +342,7 @@ def main():
     commands.add_parser("summary", help="Summarize the latest hosted sweep and current review decisions")
     coverage = commands.add_parser("coverage", help="Read the signed ecosystem coverage preview")
     coverage.add_argument("--details", action="store_true", help="Show JSON evidence and preview checks")
+    commands.add_parser("bundle-preview", help="Preview MCPB cleanup by listing version without applying changes")
     commands.add_parser("automation-preview", help="Read the last automatic sweep plan without syncing or applying it")
     commands.add_parser("automation-policy", help="Read the current policy and revision")
     rule = commands.add_parser("automation-rule", help="Preview one switch, or apply with the reviewed revision")
@@ -365,6 +410,8 @@ def main():
         print(f"Reversed action {args.action_id} and reopened the finding for review.")
     elif args.command == "coverage":
         show_coverage(api(url, token, "sweep-preview"), args.details)
+    elif args.command == "bundle-preview":
+        print(json.dumps(bundle_preview(api(url, token, "sweep-preview")), indent=2))
     elif args.command == "automation-preview":
         print(json.dumps(api(url, token, "sweep-preview"), indent=2))
     elif args.command == "summary":

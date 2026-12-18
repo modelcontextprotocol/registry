@@ -101,9 +101,35 @@ Review those changes with the publisher before interpreting them as a compromise
 Use `--details` to see listing versions, package identifiers and evidence. Each entry in `checks` refers to
 the zero-based `issue` index in `issues`. For confirmed missing references the preview suggests holding a sole install
 or reviewing the alternatives. With one package and verified hosting, a supplemental check can suggest removing
-just the reference. Multiple installation options require review. The extra checks also revalidate explicitly named
+just the reference. The MCPB preview groups multiple installation options by listing version. The extra checks also revalidate explicitly named
 Cargo and NuGet malware releases. Inconclusive checks never authorize cleanup. Review omitted counts before assuming
 the displayed examples cover an entire incident.
+
+### Preview MCPB cleanup
+
+Run `python3 tools/admin/moderation.py bundle-preview` with the same admin credentials as
+`coverage`. The command reads the latest signed preview once. It has no apply mode.
+It groups missing bundles by server and version, lists the affected URLs and pins, and
+shows the exact proposed removals. Check the observation time, warnings, policy limits
+and listing revisions before reviewing any group.
+
+A GitHub bundle must fail both HEAD and GET at the original URL. The sweep counts
+distinct repositories to detect widespread outages. It also checks downloads from two
+other healthy repositories and looks up the affected repository or release in the
+GitHub API. A 404 can mean a private repository. It establishes public unavailability
+only. A conflicting asset record, low API quota, missing controls or incomplete checks
+cannot produce a confirmed proposal. Confirmation requires two matching complete
+observations 6 to 36 hours apart. Earlier HEAD-only snapshots cannot qualify.
+
+The preview re-reads the active listing and verifies its revision. It suggests a hold
+only when every listed installation option is a confirmed missing bundle. For an edit
+it validates the remaining listing and requires a verified package or an approved MCP
+handshake with tool discovery. A sibling bundle needs a matching hash and an image
+needs a matching ownership label. An unverified option stays in place. The package
+indexes and protocol positions refer to the original listing, starting at zero.
+Unconfirmed rows wait. Confirmed rows outside the remaining verification budget
+or without a verified alternative stay in review. Recheck the live listing before
+making any change.
 
 Coverage observations cannot trigger enforcement, join the shared review queue or supply action IDs.
 Existing OSV and missing-project findings can appear independently in the normal queue.

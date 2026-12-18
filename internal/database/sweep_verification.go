@@ -36,10 +36,12 @@ type VerifiedDecision struct {
 // CoverageCheck points to an observation in coverage.issues. No finding ID,
 // action rule or revision can be supplied through this channel.
 type CoverageCheck struct {
-	Issue           int      `json:"issue"`
-	Recommendation  string   `json:"recommendation"`
-	Reason          string   `json:"reason"`
-	HostedProtocols []string `json:"hostedProtocols,omitempty"`
+	BundleIssues     []int    `json:"bundleIssues,omitempty"`
+	VerifiedPackages []int    `json:"verifiedPackages,omitempty"`
+	Issue            int      `json:"issue"`
+	Recommendation   string   `json:"recommendation"`
+	Reason           string   `json:"reason"`
+	HostedProtocols  []string `json:"hostedProtocols,omitempty"`
 }
 
 type SweepVerification struct {
