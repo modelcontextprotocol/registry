@@ -184,6 +184,10 @@ func deployVictoriaLogs(ctx *pulumi.Context, cluster *providers.ProviderInfo, ns
 	return nil
 }
 
+// Only forward complete CRI records containing the sweep's fixed aggregate fields.
+// Other job output may contain individual findings or package identifiers.
+const sweepTrafficRecord = `^[0-9T:.-]+Z (stdout|stderr) F [0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} INFO REGISTRY_SWEEP_TRAFFIC sweep=[0-9]+ provider=(cargo|npm|nuget|pypi|osv|github|gitlab|docker|ghcr|quay|mcr) requests=[0-9]+ throttled=[0-9]+ retries=[0-9]+ deferred=[0-9]+$`
+
 // deployOtelCollectorDaemonSet deploys OpenTelemetry Collector using Helm chart
 func deployOtelCollectorDaemonSet(ctx *pulumi.Context, cluster *providers.ProviderInfo, ns *corev1.Namespace, environment string) error {
 	// Deploy OpenTelemetry Collector using Helm chart
@@ -248,6 +252,19 @@ func deployOtelCollectorDaemonSet(ctx *pulumi.Context, cluster *providers.Provid
 			},
 			"config": pulumi.Map{
 				"receivers": pulumi.Map{
+					"filelog/sweep": pulumi.Map{
+						"include":           pulumi.StringArray{pulumi.String("/var/log/pods/default_registry-malware-sweep-*/malware-sweep/*.log")},
+						"start_at":          pulumi.String("beginning"),
+						"include_file_path": pulumi.Bool(true),
+						"operators": pulumi.Array{
+							pulumi.Map{
+								"type": pulumi.String("filter"),
+								"expr": pulumi.String("not (body matches '" + sweepTrafficRecord + "')"),
+							},
+							// Preserve the original timestamp when reading retained job logs.
+							pulumi.Map{"type": pulumi.String("container")},
+						},
+					},
 					"filelog": pulumi.Map{
 						"include":           pulumi.StringArray{pulumi.String("/var/log/pods/default_mcp-registry*/*/*.log")},
 						"exclude":           pulumi.StringArray{pulumi.String("/var/log/pods/*/*-collector-*/*.log")},
@@ -377,7 +394,7 @@ func deployOtelCollectorDaemonSet(ctx *pulumi.Context, cluster *providers.Provid
 				"service": pulumi.Map{
 					"pipelines": pulumi.Map{
 						"logs": pulumi.Map{
-							"receivers":  pulumi.StringArray{pulumi.String("filelog"), pulumi.String("k8s_events")},
+							"receivers":  pulumi.StringArray{pulumi.String("filelog"), pulumi.String("filelog/sweep"), pulumi.String("k8s_events")},
 							"processors": pulumi.StringArray{pulumi.String("k8sattributes"), pulumi.String("batch")},
 							"exporters":  pulumi.StringArray{pulumi.String("otlphttp/victorialogs")},
 						},

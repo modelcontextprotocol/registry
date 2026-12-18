@@ -1335,6 +1335,10 @@ These settings leave the schedule and moderation controls unchanged.
 Grafana provisions **Registry Sweep Coverage** from `pkg/k8s/dashboards/registry-sweep-coverage.json`.
 VictoriaLogs receives one aggregate `REGISTRY_SWEEP_COVERAGE` event per ecosystem after the verified snapshot commits.
 Traffic panels read `REGISTRY_SWEEP_TRAFFIC` from the last job in the selected window, including failed jobs.
+The collector forwards only complete traffic summaries from the sweep container. Keep its allowlist in
+`pkg/k8s/monitoring.go` in sync with the provider names and fields in `internal/malware/traffic.go`.
+Collector restarts can replay retained summaries with their original timestamps. The panels select the
+latest sweep per provider, so replayed records do not inflate the counts.
 Compare requests, throttle responses, retries and deferred requests by provider. A deferred HTTP request
 may affect multiple references. The artifact panels count references deferred by rotation, cooldown or timeout
 and successful cache hits separately.
