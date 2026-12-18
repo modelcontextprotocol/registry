@@ -1,19 +1,15 @@
 #!/usr/bin/env python3
 """Rehearse the moderation policy against a signed snapshot. No apply mode."""
 import argparse
-import contextlib
 from collections import Counter
 import datetime as dt
 import functools
 import http.client
-import ipaddress
+import hashlib
 import json
 import os
 import re
-import socket
-import ssl
 import sys
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -94,131 +90,19 @@ def exact_reference(server, f):
     return None
 
 
-def public_target(url):
-    u = urllib.parse.urlsplit(url)
-    if (u.scheme != "https" or not u.hostname or u.port not in (443, None)
-            or u.username is not None or any(c in url for c in "?#{}\\")
-            or any(ord(c) < 33 for c in url)):
-        raise ValueError("Ineligible remote URL")
-    addresses = [ipaddress.ip_address(a[4][0]) for a in socket.getaddrinfo(u.hostname, 443, type=socket.SOCK_STREAM)]
-    if not addresses or any(not a.is_global or a.is_multicast or a.is_reserved for a in addresses):
-        raise ValueError("Ineligible remote address")
-    return u, str(addresses[0])
-
-
-def connect(target, timeout):
-    u, ip = target
-    context = ssl.create_default_context()
-    context.minimum_version = ssl.TLSVersion.TLSv1_2
-    conn = http.client.HTTPSConnection(u.hostname, timeout=timeout, context=context)
-    with socket.create_connection((ip, 443), timeout=timeout) as sock:
-        conn.sock = context.wrap_socket(sock, server_hostname=u.hostname)
-    return conn
-
-
-@functools.lru_cache(maxsize=128)
-def hosted_status(url, allowed):
-    try:
-        if urllib.parse.urlsplit(url).hostname not in allowed:
-            return 0
-        target = public_target(url)
-        with contextlib.closing(connect(target, 6)) as conn:
-            conn.request("HEAD", target[0].path or "/")
-            return conn.getresponse().status
-    except NETWORK_ERRORS:
-        return 0
-
-
-def rpc_result(response, request_id):
-    media = response.getheader("Content-Type", "").partition(";")[0].strip().lower()
-    limit = 1 << 20
-    if media == "application/json":
-        data = response.read(limit + 1)
-        if len(data) > limit:
-            raise ValueError("Oversized response")
-        message = json.loads(data)
-    elif media == "text/event-stream":
-        data = bytearray()
-        while True:
-            line = response.readline(limit + 1)
-            limit -= len(line)
-            if not line or limit < 0:
-                raise ValueError("Missing or oversized response")
-            line = line.rstrip(b"\r\n")
-            if line.startswith(b"data:"):
-                data.extend(line[5:] + b"\n")
-            if line:
-                continue
-            if not data.strip():
-                data.clear()
-                continue
-            message = json.loads(data)
-            if (message.get("jsonrpc") == "2.0" and message.get("method", "").startswith("notifications/")
-                    and not {"id", "result", "error"}.intersection(message)):
-                data.clear()
-                continue
-            break
-    else:
-        raise ValueError("Unexpected content type")
-    if (message["jsonrpc"] != "2.0" or type(message["id"]) is not int or message["id"] != request_id
-            or "error" in message or "method" in message or not isinstance(message["result"], dict)):
-        raise ValueError("Invalid JSON-RPC response")
-    return message["result"]
-
-
-@functools.lru_cache(maxsize=128)
-def handshake_status(url, approved):
-    # Approval is per exact URL. All three messages use the same validated IP.
-    if url not in approved:
+def hosted_result(hosted, server, updated, index, remote):
+    # Match the sweep's HostedKey. PostgreSQL listing timestamps have microsecond precision.
+    if remote.get("type") != "streamable-http":
         return 0, ""
-    deadline = time.monotonic() + 6
-    headers = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
-    messages = [
-        {"jsonrpc": "2.0", "id": 1, "method": "initialize",
-         "params": {"protocolVersion": "2025-11-25", "capabilities": {},
-                    "clientInfo": {"name": "mcp-registry", "version": "1"}}},
-        {"jsonrpc": "2.0", "method": "notifications/initialized"},
-        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
-    ]
-    try:
-        target = public_target(url)
-        for msg in messages:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return 0, ""
-            with contextlib.closing(connect(target, remaining)) as conn:
-                conn.request("POST", target[0].path or "/", body=json.dumps(msg).encode(), headers=dict(headers))
-                response = conn.getresponse()
-                if not 200 <= response.status < 300:
-                    return response.status, ""
-                if "id" not in msg:
-                    if response.status != 202 or response.read(1):
-                        return 0, ""
-                    continue
-                if response.status != 200:
-                    return 0, ""
-                result = rpc_result(response, msg["id"])
-                if msg["id"] == 1:
-                    if (result["protocolVersion"] not in ("2025-11-25", "2025-06-18", "2025-03-26")
-                            or not isinstance(result["capabilities"]["tools"], dict)
-                            or not all(isinstance(result["serverInfo"][k], str) and result["serverInfo"][k]
-                                       for k in ("name", "version"))):
-                        return 0, ""
-                    headers["MCP-Protocol-Version"] = result["protocolVersion"]
-                    sessions = response.headers.get_all("Mcp-Session-Id", [])
-                    if sessions:
-                        if len(sessions) != 1 or not re.fullmatch(r"[!-~]{1,2048}", sessions[0]):
-                            return 0, ""
-                        headers["Mcp-Session-Id"] = sessions[0]
-                elif (not isinstance(result["tools"], list) or not result["tools"]
-                      or not all(isinstance(t["name"], str) and t["name"].strip()
-                                 and t["inputSchema"]["type"] == "object" for t in result["tools"])):
-                    return 0, ""
-        if time.monotonic() <= deadline:
-            return 200, headers["MCP-Protocol-Version"]
-    except NETWORK_ERRORS + (RecursionError,):
-        pass
-    return 0, ""
+    at = timestamp(updated).astimezone(dt.timezone.utc)
+    instant = at.strftime("%Y-%m-%dT%H:%M:%S.%f").rstrip("0").rstrip(".") + "Z"
+    fields = ("hosted", server["name"], server["version"], instant, str(index), remote["type"], remote["url"])
+    key = hashlib.sha256("\0".join(fields).encode()).hexdigest()
+    result = hosted.get(key, {})
+    status, protocol = result.get("status", 0), result.get("protocol", "")
+    if status != 200 or protocol not in ("2025-11-25", "2025-06-18", "2025-03-26"):
+        return status, ""
+    return status, protocol
 
 
 def server_path(name):
@@ -253,7 +137,7 @@ def malware_check(url, f):
     return REVIEW, "Incomplete version inventory", {}
 
 
-def verify(url, token, row, hosts, observed_at, handshake_urls=()):
+def verify(url, token, row, plan):
     f = row["evidence"]
     action = row["recommendation"]
     if action == CLOSE:
@@ -275,7 +159,7 @@ def verify(url, token, row, hosts, observed_at, handshake_urls=()):
     ref = exact_reference(server, f)
     if (server["name"] != f["server"] or server["version"] != f["version"] or not ref
             or len(server["packages"]) != 1 or official["status"] != "active"
-            or timestamp(official["updatedAt"]) > timestamp(observed_at)):
+            or timestamp(official["updatedAt"]) > timestamp(plan["observedAt"])):
         return REVIEW, "Listing changed or package ambiguous", {}
     if action == HOLD and not server.get("remotes"):
         return HOLD, "Only installation option still missing", {}
@@ -288,20 +172,14 @@ def verify(url, token, row, hosts, observed_at, handshake_urls=()):
     if removal["remaining"].get("packages") or removal["remaining"].get("remotes") != server["remotes"]:
         return REVIEW, "Removal would change other installation options", {}
     statuses, protocols = [], []
-    for remote in server["remotes"]:
-        endpoint = remote["url"]
-        if remote.get("type") == "streamable-http" and endpoint in handshake_urls:
-            status, protocol = handshake_status(endpoint, handshake_urls)
-        else:
-            status, protocol = hosted_status(endpoint, hosts), ""
+    for index, remote in enumerate(server["remotes"]):
+        status, protocol = hosted_result(plan.get("hosted", {}), server, official["updatedAt"], index, remote)
         statuses.append(status)
         protocols.append(protocol)
     detail = {"hostedStatus": statuses, "removalRevision": removal["revision"]}
     if any(protocols):
         detail["hostedProtocols"] = protocols
         return EDIT, "Removal preserves hosted URLs and MCP initialization and tool discovery succeeded", detail
-    if any(status and 200 <= status < 300 for status in statuses):
-        return EDIT, "Removal preserves hosted URLs and a trusted HTTPS endpoint responded", detail
     if 401 in statuses:
         return REVIEW, "Hosted alternative requires authentication", detail
     return REVIEW, "Hosted alternative unverified", detail
@@ -333,7 +211,7 @@ def rehearse(url, token, plan, queue, args):
             action, reason, detail = REVIEW, "Oversized group requires admin approval", {}
         else:
             try:
-                action, reason, detail = verify(url, token, row, tuple(args.remote_host), plan["observedAt"], tuple(args.handshake_url))
+                action, reason, detail = verify(url, token, row, plan)
             except NETWORK_ERRORS:
                 action, reason, detail = REVIEW, "Recheck failed or returned ambiguous evidence", {}
         rule = {"verify-malware": "malware", HOLD: "broken", EDIT: "remove", CLOSE: "dismiss"}.get(row["recommendation"])
@@ -353,7 +231,7 @@ def rehearse(url, token, plan, queue, args):
     if args.pause:
         pauses.append("operator pause")
     return {"previewOnly": True, "policy": {"maxHolds": args.max_holds, "maxEdits": args.max_edits,
-                                             "trustedHosts": args.remote_host, "handshakeURLs": args.handshake_url, "manual": args.manual}, "observedAt": plan["observedAt"], "paused": pauses,
+                                             "manual": args.manual}, "observedAt": plan["observedAt"], "paused": pauses,
             "counts": dict(counts), "additionalAffectedVersions": additional, "newOpenIds": unseen,
             "needsAttention": bool(pauses or additional or unseen or counts[REVIEW] or related),
             "decisions": decisions}
@@ -361,8 +239,6 @@ def rehearse(url, token, plan, queue, args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--remote-host", action="append", default=[], help="Trusted HTTPS host for a HEAD check")
-    parser.add_argument("--handshake-url", action="append", default=[], help="Exact trusted HTTPS URL for MCP initialization and tool discovery")
     parser.add_argument("--max-holds", type=int, default=20)
     parser.add_argument("--max-edits", type=int, default=100)
     parser.add_argument("--pause", action="store_true")

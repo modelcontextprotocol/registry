@@ -9,12 +9,11 @@ import (
 	"mime"
 	"net/http"
 	"strings"
+
+	"github.com/modelcontextprotocol/registry/internal/malware"
 )
 
-const (
-	probeProtocol = "2025-11-25"
-	maxProbeBody  = 1 << 20
-)
+const maxProbeBody = 1 << 20
 
 type mcpProbe struct {
 	transport                   http.RoundTripper
@@ -28,16 +27,15 @@ func probeMCP(ctx context.Context, transport http.RoundTripper, endpoint string)
 		ServerInfo      struct{ Name, Version string }
 		Capabilities    struct{ Tools map[string]json.RawMessage }
 	}
-	const initialize = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"` + probeProtocol + `","capabilities":{},"clientInfo":{"name":"mcp-registry","version":"1"}}}`
+	const initialize = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"` + malware.ProbeProtocol + `","capabilities":{},"clientInfo":{"name":"mcp-registry","version":"1"}}}`
 	if code := p.send(ctx, initialize, 1, &init); code != http.StatusOK {
 		return HostedResult{Status: code}
 	}
-	switch init.ProtocolVersion {
-	case probeProtocol, "2025-06-18", "2025-03-26":
-		p.protocol = init.ProtocolVersion
-	default:
+	result := HostedResult{Status: http.StatusOK, Protocol: init.ProtocolVersion}
+	if !result.Verified() {
 		return HostedResult{}
 	}
+	p.protocol = init.ProtocolVersion
 	if init.ServerInfo.Name == "" || init.ServerInfo.Version == "" || init.Capabilities.Tools == nil {
 		return HostedResult{}
 	}
@@ -63,7 +61,7 @@ func probeMCP(ctx context.Context, transport http.RoundTripper, endpoint string)
 			return HostedResult{}
 		}
 	}
-	return HostedResult{Status: http.StatusOK, Protocol: p.protocol}
+	return result
 }
 
 // Return zero for ambiguous responses, including an unexpected HTTP success.

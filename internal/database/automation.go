@@ -165,7 +165,7 @@ func (db *PostgreSQL) processDecisions(ctx context.Context, tx pgx.Tx, plan *Swe
 		if d.Rule == "" || !v.Controls.Enabled(d.Rule) {
 			continue
 		}
-		err := db.applyVerified(ctx, tx, v, row, d, choose)
+		err := db.applyVerified(ctx, tx, v.RunID, plan.Hosted, row, d, choose)
 		if errors.Is(err, errDeferred) {
 			d.Deferred = "Finding or listing changed, or a previous action was reversed"
 			v.NeedsAttention = true
@@ -197,7 +197,7 @@ func lockFinding(ctx context.Context, tx pgx.Tx, row SweepDecision) error {
 	return nil
 }
 
-func (db *PostgreSQL) applyVerified(ctx context.Context, tx pgx.Tx, v *SweepVerification, row SweepDecision, d *VerifiedDecision, choose LatestSelector) error {
+func (db *PostgreSQL) applyVerified(ctx context.Context, tx pgx.Tx, runID int64, hosted malware.HostedEvidence, row SweepDecision, d *VerifiedDecision, choose LatestSelector) error {
 	if err := lockFinding(ctx, tx, row); err != nil {
 		if errors.Is(err, ErrFindingChanged) {
 			return errDeferred
@@ -211,13 +211,13 @@ func (db *PostgreSQL) applyVerified(ctx context.Context, tx pgx.Tx, v *SweepVeri
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return err
 	}
-	if !matchesLive(row.Evidence, d, entry, v.Policy) {
+	if !matchesLive(row.Evidence, d, entry, hosted) {
 		return errDeferred
 	}
-	return db.writeDecision(ctx, tx, v.RunID, d, entry, choose)
+	return db.writeDecision(ctx, tx, runID, d, entry, choose)
 }
 
-func matchesLive(f malware.Finding, d *VerifiedDecision, entry *apiv0.ServerResponse, policy SweepPolicy) bool {
+func matchesLive(f malware.Finding, d *VerifiedDecision, entry *apiv0.ServerResponse, hosted malware.HostedEvidence) bool {
 	if d.Rule == RuleDismiss {
 		return entry == nil || !f.ReferencesPackage(entry.Server.Packages)
 	}
@@ -235,7 +235,8 @@ func matchesLive(f malware.Finding, d *VerifiedDecision, entry *apiv0.ServerResp
 	if d.Rule == RuleBroken {
 		return len(entry.Server.Remotes) == 0
 	}
-	return d.Rule == RuleRemove && d.RemovalRevision != "" && d.VerifiedRemote(entry.Server.Remotes, policy) != ""
+	status, protocols := HostedResults(entry, hosted)
+	return d.Rule == RuleRemove && d.RemovalRevision != "" && len(protocols) > 0 && slices.Equal(protocols, d.HostedProtocols) && slices.Equal(status, d.HostedStatus)
 }
 
 func (db *PostgreSQL) writeDecision(ctx context.Context, tx pgx.Tx, runID int64, d *VerifiedDecision, entry *apiv0.ServerResponse, choose LatestSelector) error {

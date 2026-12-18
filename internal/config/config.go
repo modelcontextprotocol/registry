@@ -57,8 +57,6 @@ type Config struct {
 	// edit, and only where EnableRegistryValidation is on.
 	MalwareCheckMode        string   `env:"MALWARE_CHECK_MODE" envDefault:"report"`
 	OSVAPIURL               string   `env:"OSV_API_URL" envDefault:"https://api.osv.dev"`
-	SweepTrustedHosts       []string `env:"SWEEP_TRUSTED_HOSTS"`
-	SweepHandshakeURLs      []string `env:"SWEEP_HANDSHAKE_URLS"`
 	SweepManual             []string `env:"SWEEP_MANUAL"`
 	SweepPaused             bool     `env:"SWEEP_PAUSED"`
 	SweepMaxHolds           int      `env:"SWEEP_MAX_HOLDS" envDefault:"20"`
