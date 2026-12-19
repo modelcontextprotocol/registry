@@ -140,9 +140,9 @@ func TestSweepWebsiteReviewCannotBeApproved(t *testing.T) {
 	require.Equal(t, 200, sendJSON(t, mux, http.MethodPost, "/v0/publish", admin, entry).Code)
 	cfg := malware.SweepConfig{RegistryURL: server.URL, SigningKey: key, OSV: malware.NewClient(upstream.URL, 2*time.Second, 0),
 		CheckPackagesExist: true, CoveragePreview: true, PackageRegistryURLs: map[string]string{"npm": upstream.URL},
-		ProbeWebsite: func(_ context.Context, raw string) (malware.WebsiteCheck, int) {
+		ProbeWebsite: func(_ context.Context, raw string) malware.WebsiteResult {
 			require.Equal(t, entry.WebsiteURL, raw)
-			return malware.WebsiteSetup, 200
+			return malware.WebsiteResult{Check: malware.WebsiteSetup, Status: 200}
 		}}
 	result, err := malware.Sweep(t.Context(), cfg, io.Discard)
 	require.NoError(t, err)
@@ -170,4 +170,75 @@ func TestSweepWebsiteReviewCannotBeApproved(t *testing.T) {
 	for _, version := range []string{"0.1.0", "0.4.0"} {
 		require.Equal(t, 200, sendJSON(t, mux, http.MethodGet, "/v0.1/servers/com.example%2Ftest/versions/"+version, admin, nil).Code)
 	}
+}
+
+func TestSweepWebsiteMalwareIsReviewOnly(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/querybatch":
+			body, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(body), "demo-setup") {
+				_, _ = io.WriteString(w, `{"results":[{"vulns":[{"id":"MAL-2026-1234"}]}]}`)
+			} else {
+				_, _ = io.WriteString(w, `{"results":[{}]}`)
+			}
+		case "/v1/vulns/MAL-2026-1234":
+			_, _ = io.WriteString(w, `{"id":"MAL-2026-1234","affected":[{"package":{"ecosystem":"PyPI","name":"demo-setup"},"versions":["4.0.0"]}]}`)
+		case "/demo":
+			_, _ = io.WriteString(w, `{"name":"demo","versions":{"1.0.0":{}}}`)
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+	key := strings.Repeat("x", 32)
+	mux, admin := parityWithSigningKey(t, false, key, upstream.URL)
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	entry := apiv0.ServerJSON{Name: "com.example/test", Version: "1.0.0", Schema: model.CurrentSchemaURL, Description: "Setup guide", WebsiteURL: "https://github.com/owner/example"}
+	require.Equal(t, 200, sendJSON(t, mux, http.MethodPost, "/v0/publish", admin, entry).Code)
+	other := entry
+	other.Name = "com.example/other"
+	other.WebsiteURL = ""
+	other.Packages = []model.Package{{RegistryType: "npm", Identifier: "demo", Version: entry.Version, Transport: model.Transport{Type: model.TransportTypeStdio}}}
+	require.Equal(t, 200, sendJSON(t, mux, http.MethodPost, "/v0/publish", admin, other).Code)
+	cfg := malware.SweepConfig{RegistryURL: server.URL, SigningKey: key, OSV: malware.NewClient(upstream.URL, 2*time.Second, 0),
+		CheckPackagesExist: true, CoveragePreview: true, PackageRegistryURLs: map[string]string{"npm": upstream.URL},
+		ProbeWebsite: func(_ context.Context, raw string) malware.WebsiteResult {
+			require.Equal(t, "https://raw.githubusercontent.com/owner/example/HEAD/README.md", raw)
+			return malware.WebsiteResult{Check: malware.WebsiteSetup, Status: 200, Packages: malware.WebsitePackages("uvx demo-setup")}
+		}}
+	var log strings.Builder
+	result, err := malware.Sweep(t.Context(), cfg, &log)
+	require.NoError(t, err)
+	require.Equal(t, 1, result.WebsiteMatches)
+	require.Zero(t, result.Hits)
+	require.Contains(t, log.String(), "REGISTRY_MALWARE_SWEEP_WEBSITE ")
+	require.NotContains(t, log.String(), "owner/example")
+	require.Contains(t, log.String(), "demo-setup@unpinned")
+	res := sendJSON(t, mux, http.MethodGet, "/v0.1/admin/sweep-preview", admin, nil)
+	require.Equal(t, 200, res.Code)
+	var plan database.SweepPreview
+	require.NoError(t, json.Unmarshal(res.Body.Bytes(), &plan))
+	require.Len(t, plan.Decisions, 1)
+	f := plan.Decisions[0].Evidence
+	require.Equal(t, malware.ReasonWebsiteMalware, f.Reason)
+	require.Equal(t, "demo-setup", f.Package)
+	require.Empty(t, f.PackageVersion)
+	require.Equal(t, []string{"MAL-2026-1234"}, f.OSV)
+	v := plan.Verification
+	require.NotNil(t, v)
+	require.Empty(t, v.Paused)
+	require.Zero(t, v.Applied)
+	require.True(t, v.PreviewOnly)
+	require.True(t, v.NeedsAttention)
+	require.Len(t, v.Decisions, 1)
+	d := v.Decisions[0]
+	require.Equal(t, "review", d.Recommendation)
+	require.Contains(t, d.Reason, "No release was specified")
+	require.Empty(t, d.Rule)
+	body := map[string]any{"runId": v.RunID, "findingIds": []int64{d.ID}}
+	require.Equal(t, 409, sendJSON(t, mux, http.MethodPost, "/v0.1/admin/automation-approval", admin, body).Code)
+	require.Equal(t, 200, sendJSON(t, mux, http.MethodGet, "/v0.1/servers/com.example%2Ftest/versions/1.0.0", admin, nil).Code)
 }

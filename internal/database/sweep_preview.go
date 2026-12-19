@@ -224,9 +224,22 @@ func priorCandidates(prior *SweepPreview, at time.Time) map[int64]int64 {
 	return revisions
 }
 
+func (r previewRow) websiteReview(observed bool) (string, string) {
+	f := r.Evidence
+	if !observed || r.Listing == nil || r.UpdatedAt == nil || !f.MatchesWebsite(r.Listing.WebsiteURL, *r.UpdatedAt) {
+		return review, "Previously flagged website instructions need manual rechecking."
+	}
+	if f.PackageVersion == "" {
+		return review, "Website setup names a package with a malware advisory. No release was specified."
+	}
+	return review, "Website setup names a release listed in a malware advisory. Review the instructions."
+}
+
 func (r previewRow) recommend(observed, complete, repeated bool, matches int, coverage *malware.Coverage) (string, string) {
 	f := r.Evidence
 	switch {
+	case f.Reason == malware.ReasonWebsiteMalware:
+		return r.websiteReview(observed)
 	case r.Listing == nil || !f.ReferencesPackage(r.Listing.Packages):
 		return wouldDismiss, "Listing or package reference is no longer public."
 	case f.Reason == malware.ReasonMalware:

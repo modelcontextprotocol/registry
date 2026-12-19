@@ -17,6 +17,20 @@ def finding(i, first="2026-12-10T01:00:00Z", reviewed=False):
 
 
 class SweepCommandsTest(unittest.TestCase):
+    def test_truncated_website_finding_preserves_advisories_and_revision(self):
+        record = {"jsonPayload": {"truncated": True, "to_review": 1},
+                  "resource": {"labels": {"pod_name": "demo"}}}
+        line = ('REGISTRY_MALWARE_SWEEP_WEBSITE server="com.example/demo" version="1" status="active" '
+                'registry_type="pypi" package="demo" package_version="" osv="MAL-2026-1,MAL-2026-2" '
+                'website_revision="' + "a" * 64 + '"')
+        with patch.object(mod, "read_logs", return_value=[{"textPayload": line}]) as logs:
+            entry, = mod.report_findings(record, "project", 1)
+        self.assertIn("WEBSITE", logs.call_args.args[1])
+        self.assertEqual(entry["reason"], "website-malware")
+        self.assertEqual(entry["website_revision"], "a" * 64)
+        self.assertEqual(entry["osv"], ["MAL-2026-1", "MAL-2026-2"])
+        self.assertEqual(entry["package_version"], "")
+
     def test_approval_is_explicit_and_never_switches_rules(self):
         cmd = ["cli", "automation-approve", "--run", "15", "42", "43"]
         for extra in [[], ["--apply", "reviewed", "--reason", "verified"]]:

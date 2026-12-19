@@ -17,7 +17,7 @@ import urllib.request
 PROD = "https://registry.modelcontextprotocol.io"
 PROJECTS = {PROD: "mcp-registry-prod",
             "https://staging.registry.modelcontextprotocol.io": "mcp-registry-staging"}
-REASONS = {"HIT": "malware", "UNCHECKED": "unchecked", "MISSING": "missing-package",
+REASONS = {"HIT": "malware", "WEBSITE": "website-malware", "UNCHECKED": "unchecked", "MISSING": "missing-package",
            "NO_FILES": "pinned_release_has_no_files"}
 MARKER = "REGISTRY_MALWARE_SWEEP_"
 FIELD = re.compile(r' ([a-z_]+)=("(?:[^"\\]|\\.)*")')
@@ -60,7 +60,7 @@ def report_findings(record, project, days):
     if report["truncated"]:
         pod = record["resource"]["labels"]["pod_name"]
         expression = ('resource.labels.pod_name=' + json.dumps(pod)
-                      + ' AND textPayload =~ "^REGISTRY_MALWARE_SWEEP_(HIT|MISSING|UNCHECKED|NO_FILES) "')
+                      + ' AND textPayload =~ "^REGISTRY_MALWARE_SWEEP_(HIT|WEBSITE|MISSING|UNCHECKED|NO_FILES) "')
         # The report can finish just inside the selected window after earlier
         # per-finding lines fell outside it. Read the whole pod's run.
         entries = [finding_from_line(row["textPayload"])

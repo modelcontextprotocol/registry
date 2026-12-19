@@ -1254,18 +1254,31 @@ cookies or listing headers. Redirects, query strings, percent escapes, fragments
 and URL templates are ineligible. JSON and SSE responses are limited to 1 MiB per RPC.
 Session IDs stay in memory for the handshake.
 
-After hosted discovery, the signed sweep checks setup websites on active versions
-with missing packages and no declared remote. It uses the same public HTTPS and
-DNS safeguards, one anonymous GET per distinct eligible URL, and no redirect,
-script execution or link traversal. It reads up to 256 KiB of HTML, Markdown or
-plain text and sends only a `websiteCheck` classification with the observation.
-The registry API makes no website requests.
+After hosted discovery, the signed sweep samples setup websites on active versions.
+It prioritizes sites associated with current malware hits, then rotates among
+missing packages, new and older website-only versions, and other listings.
+For a GitHub repository root the probe reads the default branch’s `README.md`
+from `raw.githubusercontent.com`. It makes one anonymous GET using the public
+HTTPS and DNS safeguards, follows no redirects or links, runs no scripts, and
+reads up to 256 KiB of HTML, Markdown or plain text. The API makes no website requests.
 
-The sweep allows 30 seconds in total, four seconds per page, one request per
-second, four per host and 16 per run. It stops checking a host on a connection
-failure, HTTP 429 or 5xx. Aggregate counts appear under `REGISTRY_SWEEP_WEBSITES`.
-Unvisited pages and inconclusive results still require
-[manual review](../docs/administration/admin-operations.md#review-website-setup-options).
+The sweep allows 30 seconds in total, reserving six for OSV. It allows four
+seconds per page, one request per second, four per host and 16 per run. It stops
+checking a host on a connection failure, HTTP 429 or 5xx. Aggregate counts
+appear under `REGISTRY_SWEEP_WEBSITES`. A missing package with a website and
+no declared remote retains its `websiteCheck` classification.
+
+For each page, the sweep extracts up to eight distinct literal package
+references from common Python, npm, Cargo and .NET commands or simple
+`uvx` and `npx` client configurations. It sends one deduplicated batch to
+OSV and verifies up to 16 distinct malware records using the existing OSV
+traffic limits. Only matching packages, optional pins, advisory IDs and a
+listing revision hash accompany the listing identity in the signed findings.
+No website text, commands or website URLs are recorded. The sweep emits up
+to 128 [manual review findings](../docs/administration/admin-operations.md#review-website-setup-options)
+per run. Check `REGISTRY_SWEEP_WEBSITE_ADVISORIES` for incomplete supplemental
+lookups. Sampling and unsupported setup formats mean that a missing alert
+cannot establish that a website is safe.
 
 The signed report carries at most 4,096 status and protocol results keyed by a
 hash of the listing name, version, update time, remote position, transport and URL.
