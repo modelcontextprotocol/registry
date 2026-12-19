@@ -45,6 +45,7 @@ func RegisterSweepPreview(api huma.API, prefix string, mgr *auth.JWTManager, sto
 		return
 	}
 	registerSweepCache(api, prefix, key, store)
+	registerSweepApproval(api, prefix, mgr, store, registry, cfg)
 	type submissionInput struct {
 		Signature string `header:"X-Sweep-Signature" required:"true"`
 		RawBody   []byte `contentType:"application/json"`
