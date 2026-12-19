@@ -64,6 +64,7 @@ func readSubmission(serverFile string) ([]byte, apiv0.ServerJSON, error) {
 		}
 		return nil, serverJSON, fmt.Errorf("failed to read server.json: %w", err)
 	}
+	serverData = stripUTF8BOM(serverData)
 	if err := validateJSONUnicode(serverFile, serverData); err != nil {
 		return nil, serverJSON, err
 	}
