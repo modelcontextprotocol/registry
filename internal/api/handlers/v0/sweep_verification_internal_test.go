@@ -36,6 +36,8 @@ func TestVerifyListingOptions(t *testing.T) {
 	v := sweepVerifier{cfg: &config.Config{}, listings: fixture, check: fixture}
 	require.Equal(t, previewReview, v.verify(ctx, row, now.Add(-time.Hour)).Recommendation)
 	require.Equal(t, previewHold, v.verify(ctx, row, now).Recommendation)
+	entry.Server.WebsiteURL = "https://example.com/setup"
+	require.Equal(t, previewReview, v.verify(ctx, row, now).Recommendation)
 	entry.Server.Remotes = []model.Transport{{Type: model.TransportTypeStreamableHTTP, URL: "https://example.com/mcp"}}
 	require.Equal(t, previewReview, v.verify(ctx, row, now).Recommendation)
 	row.Recommendation = previewEdit
@@ -155,6 +157,11 @@ func TestBundlePreviewGroupsSiblingsAndPreservesOptions(t *testing.T) {
 	require.Len(t, checks, 1)
 	require.Equal(t, []int{0, 1}, checks[0].BundleIssues)
 	require.Equal(t, previewHold, checks[0].Recommendation)
+	entry.Server.WebsiteURL = "https://example.com/setup"
+	plan.Coverage.Issues[0].WebsiteCheck = malware.WebsiteSetup
+	result := v.checkCoverage(t.Context(), plan, nil)[0]
+	require.Equal(t, previewReview, result.Recommendation)
+	require.Equal(t, malware.WebsiteSetup.ReviewReason(), result.Reason)
 	plan.Coverage.Issues[1].Recommendation = previewWait
 	require.Equal(t, previewReview, v.checkCoverage(t.Context(), plan, nil)[0].Recommendation)
 	plan.Coverage.Issues[1].Recommendation = "review-alternatives"

@@ -1,6 +1,7 @@
 package router_test
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -112,4 +113,61 @@ func TestApproveVerifiedActions(t *testing.T) {
 	require.Equal(t, 204, sendJSON(t, mux, http.MethodPost, base+"automation-undo", admin, undo).Code)
 	require.Equal(t, 200, listing(first.Version))
 	post(body, 409)
+}
+
+// Exercise the complete signed path with a website-only version and a second
+// version whose npm package disappeared. The website is never fetched by the API.
+func TestSweepWebsiteReviewCannotBeApproved(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/querybatch" {
+			_, _ = io.WriteString(w, `{"results":[{}]}`)
+			return
+		}
+		if r.URL.Path != "/demo" {
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+		http.NotFound(w, r)
+	}))
+	defer upstream.Close()
+	key := strings.Repeat("x", 32)
+	mux, admin := parityWithSigningKey(t, false, key, upstream.URL)
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	entry := apiv0.ServerJSON{Name: "com.example/test", Version: "0.1.0", Schema: model.CurrentSchemaURL, Description: "Setup guide", WebsiteURL: "https://example.com/setup"}
+	require.Equal(t, 200, sendJSON(t, mux, http.MethodPost, "/v0/publish", admin, entry).Code)
+	entry.Version = "0.4.0"
+	entry.Packages = []model.Package{{RegistryType: "npm", Identifier: "demo", Version: entry.Version, Transport: model.Transport{Type: model.TransportTypeStdio}}}
+	require.Equal(t, 200, sendJSON(t, mux, http.MethodPost, "/v0/publish", admin, entry).Code)
+	cfg := malware.SweepConfig{RegistryURL: server.URL, SigningKey: key, OSV: malware.NewClient(upstream.URL, 2*time.Second, 0),
+		CheckPackagesExist: true, CoveragePreview: true, PackageRegistryURLs: map[string]string{"npm": upstream.URL},
+		ProbeWebsite: func(_ context.Context, raw string) (malware.WebsiteCheck, int) {
+			require.Equal(t, entry.WebsiteURL, raw)
+			return malware.WebsiteSetup, 200
+		}}
+	result, err := malware.Sweep(t.Context(), cfg, io.Discard)
+	require.NoError(t, err)
+	require.Equal(t, 2, result.Versions)
+	require.Equal(t, 1, result.Missing)
+	res := sendJSON(t, mux, http.MethodGet, "/v0.1/admin/sweep-preview", admin, nil)
+	require.Equal(t, 200, res.Code)
+	var plan database.SweepPreview
+	require.NoError(t, json.Unmarshal(res.Body.Bytes(), &plan))
+	require.Len(t, plan.Decisions, 1)
+	v := plan.Verification
+	require.NotNil(t, v)
+	require.Empty(t, v.Paused)
+	require.Zero(t, v.Applied)
+	require.True(t, v.PreviewOnly)
+	require.True(t, v.NeedsAttention)
+	require.Len(t, v.Decisions, 1)
+	d := v.Decisions[0]
+	require.Equal(t, "0.4.0", d.Version)
+	require.Equal(t, "review", d.Recommendation)
+	require.Equal(t, malware.WebsiteSetup.ReviewReason(), d.Reason)
+	require.Empty(t, d.Rule)
+	body := map[string]any{"runId": v.RunID, "findingIds": []int64{d.ID}}
+	require.Equal(t, 409, sendJSON(t, mux, http.MethodPost, "/v0.1/admin/automation-approval", admin, body).Code)
+	for _, version := range []string{"0.1.0", "0.4.0"} {
+		require.Equal(t, 200, sendJSON(t, mux, http.MethodGet, "/v0.1/servers/com.example%2Ftest/versions/"+version, admin, nil).Code)
+	}
 }

@@ -1254,6 +1254,19 @@ cookies or listing headers. Redirects, query strings, percent escapes, fragments
 and URL templates are ineligible. JSON and SSE responses are limited to 1 MiB per RPC.
 Session IDs stay in memory for the handshake.
 
+After hosted discovery, the signed sweep checks setup websites on active versions
+with missing packages and no declared remote. It uses the same public HTTPS and
+DNS safeguards, one anonymous GET per distinct eligible URL, and no redirect,
+script execution or link traversal. It reads up to 256 KiB of HTML, Markdown or
+plain text and sends only a `websiteCheck` classification with the observation.
+The registry API makes no website requests.
+
+The sweep allows 30 seconds in total, four seconds per page, one request per
+second, four per host and 16 per run. It stops checking a host on a connection
+failure, HTTP 429 or 5xx. Aggregate counts appear under `REGISTRY_SWEEP_WEBSITES`.
+Unvisited pages and inconclusive results still require
+[manual review](../docs/administration/admin-operations.md#review-website-setup-options).
+
 The signed report carries at most 4,096 status and protocol results keyed by a
 hash of the listing name, version, update time, remote position, transport and URL.
 The registry matches the proof to the current listing during verification and

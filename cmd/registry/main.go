@@ -227,6 +227,7 @@ func runMalwareSweep() int {
 		SigningKey:         cfg.SweepSigningKey,
 		CoveragePreview:    cfg.MalwareSweepCoveragePreview,
 		ProbeHosted:        validators.ProbeHosted,
+		ProbeWebsite:       validators.ProbeWebsite,
 		Limits:             cfg.MalwareSweepLimits,
 		OSV:                malware.NewClient(cfg.OSVAPIURL, malwareSweepOSVTimeout, malwareSweepOSVRetries),
 		CheckPackagesExist: cfg.MalwareSweepMissingPackages,

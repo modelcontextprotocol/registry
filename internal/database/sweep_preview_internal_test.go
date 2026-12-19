@@ -213,3 +213,43 @@ func TestVerificationStaysWithItsSnapshot(t *testing.T) {
 	require.NotNil(t, plan.Verification)
 	require.True(t, plan.Verification.NeedsAttention)
 }
+
+func TestWebsiteSetupRequiresReviewOnBrokenPackages(t *testing.T) {
+	s, rows := previewFixture(2)
+	rows[0].Listing.WebsiteURL = "https://example.com/setup"
+	initial := buildPreview(s, nil, rows)
+	require.Equal(t, review, initial.Decisions[0].Recommendation)
+	s.ObservedAt = initial.ObservedAt.Add(8 * time.Hour)
+	f := rows[0].Evidence
+	o := malware.Observation{Server: f.Server, Version: f.Version, UpdatedAt: *rows[0].UpdatedAt, RegistryType: f.RegistryType, Identifier: f.Package, Pin: f.PackageVersion, Reason: f.Reason}
+	for _, check := range []malware.WebsiteCheck{"", malware.WebsiteSetup, malware.WebsiteNoHints, malware.WebsiteUnavailable, malware.WebsiteUnchecked, malware.WebsiteAuth} {
+		o.WebsiteCheck = check
+		s.Coverage = &malware.Coverage{Issues: []malware.Observation{o}}
+		p := buildPreview(s, &initial, rows)
+		require.Equal(t, review, p.Decisions[0].Recommendation)
+		require.Equal(t, check.ReviewReason(), p.Decisions[0].Reason)
+		require.Equal(t, wouldHold, p.Decisions[1].Recommendation)
+	}
+	s.Coverage.Issues[0].WebsiteCheck = malware.WebsiteSetup
+	s.Coverage.Issues[0].UpdatedAt = s.ObservedAt
+	require.Equal(t, malware.WebsiteUnchecked.ReviewReason(), buildPreview(s, &initial, rows).Decisions[0].Reason)
+	s.Coverage = nil
+	require.Equal(t, review, buildPreview(s, &initial, rows).Decisions[0].Recommendation)
+	// A pre-upgrade snapshot may still classify this version as a sole install.
+	initial.Decisions[0].Recommendation = wouldHold
+	require.Equal(t, review, buildPreview(s, &initial, rows).Decisions[0].Recommendation)
+	rows[0].Listing.Remotes = []model.Transport{{URL: "https://example.com/mcp"}}
+	require.Equal(t, wouldRemove, buildPreview(s, &initial, rows).Decisions[0].Recommendation)
+	rows[0].Evidence.Reason = malware.ReasonMalware
+	require.Equal(t, "verify-malware", buildPreview(s, &initial, rows).Decisions[0].Recommendation)
+}
+
+func TestWebsiteBlocksPreviouslyVerifiedBrokenHold(t *testing.T) {
+	_, rows := previewFixture(1)
+	row := rows[0]
+	entry := &apiv0.ServerResponse{Server: *row.Listing, Meta: apiv0.ResponseMeta{Official: &apiv0.RegistryExtensions{Status: model.StatusActive, UpdatedAt: *row.UpdatedAt}}}
+	d := &VerifiedDecision{Rule: RuleBroken, ListingUpdatedAt: row.UpdatedAt}
+	require.True(t, matchesLive(row.Evidence, d, entry, nil))
+	entry.Server.WebsiteURL = "https://example.org/setup"
+	require.False(t, matchesLive(row.Evidence, d, entry, nil))
+}

@@ -161,6 +161,8 @@ def verify(url, token, row, plan):
             or len(server["packages"]) != 1 or official["status"] != "active"
             or timestamp(official["updatedAt"]) > timestamp(plan["observedAt"])):
         return REVIEW, "Listing changed or package ambiguous", {}
+    if action == HOLD and server.get("websiteUrl"):
+        return REVIEW, "Check websiteUrl for manual setup instructions", {}
     if action == HOLD and not server.get("remotes"):
         return HOLD, "Only installation option still missing", {}
     if action != EDIT or not server.get("remotes"):
