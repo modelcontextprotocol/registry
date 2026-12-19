@@ -1,6 +1,11 @@
 package commands_test
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -305,6 +310,88 @@ func TestStatusCommand_YesFlag(t *testing.T) {
 					strings.Contains(err.Error(), "flag provided but not defined") {
 					t.Errorf("Validation failed unexpectedly: %v", err)
 				}
+			}
+		})
+	}
+}
+
+// Flag parsing stops at the server name, so a flag placed after it is never
+// applied. The command must refuse rather than send the update without it.
+func TestStatusCommand_FlagsAfterServerName(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		// wantMessage is the statusMessage sent; empty means no request may be sent.
+		wantMessage string
+	}{
+		{
+			name: "message after version",
+			args: []string{"--status", "deprecated", "io.github.user/my-server", "1.0.0", "--message", "Use 2.0.0"},
+		},
+		{
+			name: "all-versions after version",
+			args: []string{"--status", "deprecated", "io.github.user/my-server", "1.0.0", "--all-versions"},
+		},
+		{
+			name: "message after server name with all-versions",
+			args: []string{"--status", "deprecated", "--all-versions", "--yes", "io.github.user/my-server", "--message=Archived"},
+		},
+		{
+			name: "message in place of the version",
+			args: []string{"--status", "deprecated", "io.github.user/my-server", "--message=Archived"},
+		},
+		{
+			name:        "flags first",
+			args:        []string{"--status", "deprecated", "--message", "Use 2.0.0", "io.github.user/my-server", "1.0.0"},
+			wantMessage: "Use 2.0.0",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var sent []commands.StatusUpdateRequest
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPatch {
+					var body commands.StatusUpdateRequest
+					_ = json.NewDecoder(r.Body).Decode(&body)
+					sent = append(sent, body)
+				}
+				version := `{"server":{"version":"1.0.0"},"_meta":{"io.modelcontextprotocol.registry/official":{"status":"active"}}}`
+				if strings.HasSuffix(r.URL.Path, "/versions") {
+					version = `{"servers":[` + version + `]}`
+				}
+				_, _ = w.Write([]byte(version))
+			}))
+			defer srv.Close()
+
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
+			dir := filepath.Join(home, ".config", "mcp-publisher")
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			token, _ := json.Marshal(map[string]string{"token": "t", "registry": srv.URL})
+			if err := os.WriteFile(filepath.Join(dir, "token.json"), token, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			err := commands.StatusCommand(tt.args)
+
+			if tt.wantMessage != "" {
+				if err != nil {
+					t.Fatalf("Unexpected error: %v", err)
+				}
+				if len(sent) != 1 || sent[0].StatusMessage == nil || *sent[0].StatusMessage != tt.wantMessage {
+					t.Fatalf("Expected one update with message %q, got: %+v", tt.wantMessage, sent)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "flags must come before") {
+				t.Errorf("Expected an error about flag order, got: %v", err)
+			}
+			if len(sent) != 0 {
+				t.Errorf("Expected no status update to be sent, got %d", len(sent))
 			}
 		})
 	}
