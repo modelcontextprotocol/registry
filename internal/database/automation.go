@@ -252,7 +252,7 @@ func matchesLive(f malware.Finding, d *VerifiedDecision, entry *apiv0.ServerResp
 		return false
 	}
 	if d.Rule == RuleBroken {
-		return len(entry.Server.Remotes) == 0
+		return len(entry.Server.Remotes) == 0 && entry.Server.WebsiteURL == ""
 	}
 	status, protocols := HostedResults(entry, hosted)
 	return d.Rule == RuleRemove && d.RemovalRevision != "" && len(protocols) > 0 && slices.Equal(protocols, d.HostedProtocols) && slices.Equal(status, d.HostedStatus)

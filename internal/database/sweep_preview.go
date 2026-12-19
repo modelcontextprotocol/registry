@@ -143,7 +143,7 @@ func buildPreview(s malware.Submission, prior *SweepPreview, open []previewRow) 
 			}
 		}
 		repeated := prior != nil && previous[r.ID] == r.Revision && r.UpdatedAt != nil && !r.UpdatedAt.After(prior.ObservedAt)
-		d.Recommendation, d.Reason = r.recommend(d.Observed, p.CoverageComplete, repeated, len(matches))
+		d.Recommendation, d.Reason = r.recommend(d.Observed, p.CoverageComplete, repeated, len(matches), p.Coverage)
 		p.Counts[d.Recommendation]++
 		p.Decisions = append(p.Decisions, d)
 	}
@@ -224,7 +224,7 @@ func priorCandidates(prior *SweepPreview, at time.Time) map[int64]int64 {
 	return revisions
 }
 
-func (r previewRow) recommend(observed, complete, repeated bool, matches int) (string, string) {
+func (r previewRow) recommend(observed, complete, repeated bool, matches int, coverage *malware.Coverage) (string, string) {
 	f := r.Evidence
 	switch {
 	case r.Listing == nil || !f.ReferencesPackage(r.Listing.Packages):
@@ -237,6 +237,8 @@ func (r previewRow) recommend(observed, complete, repeated bool, matches int) (s
 		return review, "No matching observation in a complete current sweep."
 	case matches != 1 || r.Status == nil || *r.Status != string(model.StatusActive) || f.Status != *r.Status || !f.ExactBrokenPin(r.Listing.Packages):
 		return review, "Multiple findings, inactive listing or ambiguous package reference."
+	case len(r.Listing.Remotes) == 0 && r.Listing.WebsiteURL != "":
+		return review, r.websiteCheck(coverage).ReviewReason()
 	case !repeated:
 		return wait, "Requires matching observations in consecutive complete sweeps 6 to 36 hours apart."
 	case len(r.Listing.Remotes) == 0:
@@ -246,4 +248,19 @@ func (r previewRow) recommend(observed, complete, repeated bool, matches int) (s
 	default:
 		return review, "Check remaining installation options."
 	}
+}
+
+// The live website alone prevents a hold, including for an older or truncated
+// report. Only use page hints for the exact observed listing and package.
+func (r previewRow) websiteCheck(c *malware.Coverage) malware.WebsiteCheck {
+	if c != nil && r.UpdatedAt != nil {
+		f := r.Evidence
+		for _, o := range c.Issues {
+			if o.Server == f.Server && o.Version == f.Version && o.UpdatedAt.Equal(*r.UpdatedAt) &&
+				o.RegistryType == f.RegistryType && o.Identifier == f.Package && o.Pin == f.PackageVersion && o.Reason == f.Reason {
+				return o.WebsiteCheck
+			}
+		}
+	}
+	return malware.WebsiteUnchecked
 }

@@ -285,6 +285,10 @@ func (v *sweepVerifier) broken(ctx context.Context, row database.SweepDecision, 
 	}
 	d.ListingUpdatedAt = &meta.UpdatedAt
 	if row.Recommendation == previewHold && len(entry.Server.Remotes) == 0 {
+		if entry.Server.WebsiteURL != "" {
+			d.Reason = malware.WebsiteUnchecked.ReviewReason()
+			return
+		}
 		d.Recommendation, d.Reason = previewHold, "Only installation option still missing"
 		return
 	}

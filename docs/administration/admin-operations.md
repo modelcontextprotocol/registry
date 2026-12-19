@@ -105,6 +105,14 @@ just the reference. The MCPB preview groups multiple installation options by lis
 Cargo and NuGet malware releases. Inconclusive checks never authorize cleanup. Review omitted counts before assuming
 the displayed examples cover an entire incident.
 
+### Review website setup options
+
+A version can legitimately provide [manual setup instructions](../reference/server-json/official-registry-requirements.md#installation-or-connection-information) through `websiteUrl` alone. The sweep leaves website-only listings alone. When a package is missing and a website is the remaining option, the registry routes the finding to `review` from the first observation. This also applies to the MCPB preview once missing bundles are confirmed.
+
+Read `websiteCheck` in `coverage --details`. The sweep looks for MCP setup instructions in public page text. A `setup-hints` result suggests a possible installation path. Check that the instructions work for this server and version. A generic homepage, a login prompt, a failed request or an unvisited page leaves the result uncertain. None of these outcomes authorizes a hold or package removal.
+
+The registry rechecks the listing before approving or applying a broken-package hold, including for reports produced before website checks were available. Confirmed malware still follows the advisory rules. A verified hosted endpoint can still support removal of a broken package while preserving the website.
+
 ### Preview MCPB cleanup
 
 Run `python3 tools/admin/moderation.py bundle-preview` with the same admin credentials as
@@ -150,7 +158,7 @@ For these groups, compare the affected versions with current upstream releases a
 | `verify-malware` | Check the current advisory and exact affected versions. The advisory can change after the sweep. |
 | `review` | Missing evidence, an ambiguous package, or other installation options need inspection. |
 | `wait` | A broken npm or PyPI pin needs a second matching observation in consecutive complete sweeps 6 to 36 hours apart. A listing update resets confirmation. |
-| `would-hold` | The repeatedly broken package is the only installation option. |
+| `would-hold` | The repeatedly broken package is the only installation option and the listing has no setup website. |
 | `would-remove-reference` | Preserve hosted URLs. Check the verified decision for evidence that discovery succeeded. |
 | `would-dismiss` | The listing or flagged package reference is no longer public. |
 

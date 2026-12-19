@@ -53,6 +53,13 @@ class PreviewVerification(unittest.TestCase):
         with patch.object(check, "public_json", side_effect=TimeoutError()):
             self.assertTrue(self.run_plan()["needsAttention"])
 
+    def test_website_blocks_old_hold_without_contacting_page(self):
+        self.server["websiteUrl"] = "https://example.com/setup"
+        with patch.object(check, "public_json", side_effect=[(404, {}), (404, {}), (200, self.current)]) as get:
+            result = self.run_plan()
+        self.assertEqual(result["counts"], {check.REVIEW: 1})
+        self.assertEqual(get.call_count, 3)
+
     def test_removal_preview_requires_matching_signed_handshake(self):
         self.row["recommendation"] = check.EDIT
         remote = {"type": "streamable-http", "url": "https://example.com/mcp"}

@@ -70,6 +70,10 @@ func (v *sweepVerifier) bundlePreview(entry *apiv0.ServerResponse, c *malware.Co
 		return out
 	}
 	if len(remaining.Packages) == 0 && len(remaining.Remotes) == 0 {
+		if remaining.WebsiteURL != "" {
+			out.Reason = c.Issues[ids[0]].WebsiteCheck.ReviewReason()
+			return out
+		}
 		out.Recommendation, out.Reason = previewHold, "All installation options are confirmed missing bundles"
 		return out
 	}
