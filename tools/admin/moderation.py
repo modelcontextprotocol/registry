@@ -344,6 +344,11 @@ def main():
     coverage.add_argument("--details", action="store_true", help="Show JSON evidence and preview checks")
     commands.add_parser("bundle-preview", help="Preview MCPB cleanup by listing version without applying changes")
     commands.add_parser("automation-preview", help="Read the last automatic sweep plan without syncing or applying it")
+    approve = commands.add_parser("automation-approve", help="Preview selected verified actions or apply an exact preview")
+    approve.add_argument("--run", type=int, required=True, help="Latest signed run ID")
+    approve.add_argument("finding_ids", type=int, nargs="+", metavar="FINDING_ID")
+    approve.add_argument("--apply", metavar="REVISION", help="Revision from the selection preview")
+    approve.add_argument("--reason", help="Private audit reason required when applying")
     commands.add_parser("automation-policy", help="Read the current policy and revision")
     rule = commands.add_parser("automation-rule", help="Preview one switch, or apply with the reviewed revision")
     rule.add_argument("rule", choices=("malware", "broken", "remove", "dismiss", "publish", "pause"))
@@ -387,6 +392,18 @@ def main():
         if not args.no_sync:
             sync(url, token, args.days)
         pages(url, token, args.command, args.all)
+    elif args.command == "automation-approve":
+        ids = args.finding_ids
+        if args.run < 1 or len(ids) > 100 or min(ids) < 1 or len(ids) != len(set(ids)):
+            parser.error("Choose a positive run ID and 1 to 100 distinct positive finding IDs")
+        body = {"runId": args.run, "findingIds": ids}
+        if args.apply is not None:
+            if not args.apply.strip() or not (args.reason or "").strip():
+                parser.error("--apply requires the selection revision and --reason")
+            body.update(revision=args.apply, reason=args.reason.strip())
+        elif args.reason is not None:
+            parser.error("--reason is only used with --apply")
+        print(json.dumps(api(url, token, "automation-approval", body), indent=2))
     elif args.command == "automation-policy":
         print(json.dumps(api(url, token, "automation-policy"), indent=2))
     elif args.command == "automation-rule":

@@ -44,6 +44,15 @@ type sweepVerifier struct {
 	hosted  malware.HostedEvidence
 }
 
+func newSweepVerifier(store database.ModerationStore, registry listingReader, cfg *config.Config, hosted malware.HostedEvidence) (sweepVerifier, *malware.Rechecker) {
+	check := malware.NewRechecker(cfg.OSVAPIURL)
+	v := sweepVerifier{listings: registry, cfg: cfg, check: check, hosted: hosted,
+		dismiss: func(ctx context.Context, id, rev int64) (*database.DismissalPreview, error) {
+			return store.SweepDismissal(ctx, id, rev, "", nil)
+		}}
+	return v, check
+}
+
 // Network checks run after the ingestion transaction releases its locks.
 // A duplicate delivery can finish an interrupted verification.
 func verifySweep(ctx context.Context, store database.ModerationStore, registry service.RegistryService, cfg *config.Config, at time.Time) error {
@@ -51,11 +60,7 @@ func verifySweep(ctx context.Context, store database.ModerationStore, registry s
 	if err != nil || plan == nil || plan.Verification != nil || !plan.ObservedAt.Equal(at) {
 		return err
 	}
-	check := malware.NewRechecker(cfg.OSVAPIURL)
-	v := sweepVerifier{listings: registry, cfg: cfg, check: check, hosted: plan.Hosted,
-		dismiss: func(ctx context.Context, id, rev int64) (*database.DismissalPreview, error) {
-			return store.SweepDismissal(ctx, id, rev, "", nil)
-		}}
+	v, check := newSweepVerifier(store, registry, cfg, plan.Hosted)
 	// Leave time in the signed request for storing the result, even if a
 	// registry times out. Never treat an unanswered check as confirmation.
 	bounded, cancel := context.WithTimeout(ctx, 22*time.Second)
@@ -133,11 +138,15 @@ func (v *sweepVerifier) verifyAll(ctx context.Context, plan *database.SweepPrevi
 	return results, timedOut
 }
 
-func summarizeSweep(plan *database.SweepPreview, results []database.VerifiedDecision, open map[int64]database.SweepFinding, cfg *config.Config) *database.SweepVerification {
-	policy := database.SweepPolicy{
+func sweepPolicy(cfg *config.Config) database.SweepPolicy {
+	return database.SweepPolicy{
 		MaxHolds: min(cfg.SweepMaxHolds, 20), MaxEdits: min(cfg.SweepMaxEdits, 100),
 		Manual: append([]string{}, cfg.SweepManual...),
 	}
+}
+
+func summarizeSweep(plan *database.SweepPreview, results []database.VerifiedDecision, open map[int64]database.SweepFinding, cfg *config.Config) *database.SweepVerification {
+	policy := sweepPolicy(cfg)
 	result := &database.SweepVerification{
 		PreviewOnly: true, ObservedAt: plan.ObservedAt, Paused: append([]string{}, plan.Paused...), Policy: policy,
 		Counts: map[string]int{}, Decisions: results, AdditionalAffectedVersions: [][2]string{},

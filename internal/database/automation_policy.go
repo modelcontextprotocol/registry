@@ -36,6 +36,7 @@ type AutomationStore interface {
 	AutomationRuns(context.Context, int64, int) ([]SweepPreview, error)
 	UndoAutomation(context.Context, int64, string, string, LatestSelector) error
 	SaveSweepVerification(context.Context, *SweepVerification, LatestSelector) error
+	ReviewSweepActions(context.Context, *SweepApproval, ApprovalRequest, LatestSelector) error
 }
 
 func readPolicy(ctx context.Context, exec Executor, lock bool) (AutomationPolicy, error) {

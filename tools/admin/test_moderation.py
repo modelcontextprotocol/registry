@@ -17,6 +17,25 @@ def finding(i, first="2026-12-10T01:00:00Z", reviewed=False):
 
 
 class SweepCommandsTest(unittest.TestCase):
+    def test_approval_is_explicit_and_never_switches_rules(self):
+        cmd = ["cli", "automation-approve", "--run", "15", "42", "43"]
+        for extra in [[], ["--apply", "reviewed", "--reason", "verified"]]:
+            body = {"runId": 15, "findingIds": [42, 43]}
+            if extra:
+                body.update(revision="reviewed", reason="verified")
+            with patch.object(mod, "api", return_value={"previewOnly": not extra}) as api, \
+                 patch("sys.argv", cmd + extra), patch.dict("os.environ", REGISTRY_TOKEN="test", REGISTRY_URL=mod.PROD), \
+                 redirect_stdout(io.StringIO()) as out:
+                mod.main()
+                api.assert_called_once_with(mod.PROD, "test", "automation-approval", body)
+                self.assertEqual(json.loads(out.getvalue())["previewOnly"], not extra)
+        for extra in [["--apply", "abc"], ["--reason", "no preview"], ["42"], ["0"],
+                      ["--apply", "", "--reason", "verified"], ["--apply", "abc", "--reason", "  "]]:
+            with patch.object(mod, "api") as api, patch("sys.argv", cmd + extra), \
+                 patch.dict("os.environ", REGISTRY_TOKEN="test"), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                mod.main()
+            api.assert_not_called()
+
     def test_bundle_preview_is_read_only_and_groups_versions(self):
         issue = dict(server="demo", version="1", registryType="mcpb", identifier="url",
                      reason="missing-release", updatedAt="date", recommendation="review-alternatives")

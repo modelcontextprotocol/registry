@@ -161,7 +161,29 @@ Read the nested `verification` for the registry’s second pass. If this field i
 - The signed sweep automatically checks eligible public Streamable HTTP alternatives for missing packages and releases. It sends `initialize`, `notifications/initialized` and `tools/list` without listing headers or credentials. It never calls tools. A successful result confirms tool discovery for the exact URL and listing revision in that sweep.
 - `hostedStatus` follows the order of the remaining remotes. A zero means the probe was skipped or inconclusive. A successful handshake includes the negotiated version at the same index in `hostedProtocols`. HTTP reachability alone is insufficient. If no verified alternative remains, review the listing. Always request a fresh preview before a manual edit.
 
-Reading a snapshot never applies changes. New installations start in preview mode. An enabled rule can act only during fresh signed delivery. Check `verification.applied` and individual `actionId` fields to distinguish actual changes from proposals. Subsequent moderator decisions appear in `queue --no-sync`.
+Reading a snapshot never applies changes. New installations start in preview mode. Automatic actions require an enabled rule and fresh signed delivery. Check `verification.applied` and individual `actionId` fields for changes made during delivery. Subsequent moderator decisions appear in `queue --no-sync`.
+
+### Approve selected sweep actions
+
+As a global editor, you can approve specific verified actions while automatic enforcement stays off. Read the latest signed preview and choose 1 to 100 distinct finding IDs from `verification.decisions[].id`. Use `verification.runId` for the run. For example, to preview findings 42 and 43 from run 15, run these commands.
+
+```bash
+./tools/admin/moderation.py automation-preview
+./tools/admin/moderation.py automation-approve --run 15 42 43
+```
+
+Inspect each finding, server, version, proposed action and supporting evidence in `selection.actions`. Only verified holds, package removals and dismissals are eligible. Coverage observations, oversized groups marked `requiresApproval`, and decisions routed to individual review stay outside this flow.
+
+The latest complete, unpaused run is eligible for up to eight hours after observation. Reference removals require signed MCP handshake evidence less than ten minutes old. Preview and apply both recheck the relevant advisory or package availability and the live listing. Neither command contacts hosted endpoints.
+
+To proceed, set `REVISION` to the top-level `revision` from the selection you reviewed. Repeat the same selection as the same editor before `expiresAt`, at most ten minutes after preview.
+
+```bash
+./tools/admin/moderation.py automation-approve --run 15 42 43 --apply "$REVISION" --reason "Reviewed both affected releases"
+./tools/admin/moderation.py history --finding 42
+```
+
+The registry applies the entire selection or none of it. A conflict requires a fresh preview. If the response is lost, check history before retrying. Each approval records the editor, private reason, run and action ID. The original signed snapshot and rule switches stay unchanged. Use the returned `decision.actionId` to [undo an individual action](#review-and-recover).
 
 ### Runtime moderation controls
 
@@ -184,7 +206,7 @@ All three commands above are read-only. The last prints the current revision and
 | `dismiss` | Close a non-malware finding only if the listing or reference is still absent under the publication lock. |
 | `publish` | In registry validation mode with the deployment set to report, refuse publishes and edits matching the existing OSV malware check. Explicit deployment modes `off` and `enforce` remain authoritative. An unavailable OSV service still falls back to daily scanning. |
 
-Policy changes affect subsequent requests. A change during verification pauses the report. Incomplete checks, unknown package availability, new findings outside the snapshot, stale evidence and exhausted limits stop the batch. The rolling 24-hour ceilings are 20 automatic holds, 100 edits and 100 dismissals. Lower configured limits also apply. Manual routing stays in force. A changed listing or finding is deferred individually. Database failures roll back the entire action batch.
+Policy changes affect subsequent requests. A change during verification pauses the report. Incomplete checks, unknown package availability, new findings outside the snapshot, stale evidence and exhausted limits stop the batch. Automatic actions and explicit sweep approvals share rolling 24-hour ceilings of 20 holds, 100 edits and 100 dismissals. Lower configured limits also apply. Manual routing stays in force. Automatic delivery defers a changed listing or finding individually. Database failures roll back the entire action batch.
 
 #### Review and recover
 
