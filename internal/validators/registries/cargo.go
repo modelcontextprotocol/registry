@@ -147,16 +147,17 @@ func newCargoHTTPClient(baseURL string, allowedHosts map[string]struct{}) *http.
 	}
 }
 
-// cargoVersionState is the outcome of probing the crate-version metadata
-// endpoint, used to disambiguate a 403 or 404 from the README CDN.
+// cargoVersionState is the outcome of probing a crates.io metadata endpoint, for
+// a crate version or for the crate itself. It disambiguates a 403 or 404 from the
+// README CDN.
 type cargoVersionState int
 
 const (
 	// cargoVersionUnknown: the probe returned an unexpected status we can't classify.
 	cargoVersionUnknown cargoVersionState = iota
-	// cargoVersionExists: the crate version exists (200).
+	// cargoVersionExists: the crate version, or the crate, exists (200).
 	cargoVersionExists
-	// cargoVersionMissing: the crate version does not exist (404).
+	// cargoVersionMissing: the crate version, or the crate, does not exist (404).
 	cargoVersionMissing
 	// cargoVersionTransient: the probe failed for a retryable reason (network
 	// error, 429, or 5xx) — existence is undetermined and the caller should not
@@ -170,9 +171,25 @@ const (
 // cannot tell a publisher which it is; this probe disambiguates, while
 // distinguishing a transient failure from a definitive missing/exists answer.
 func probeCargoVersion(ctx context.Context, client *http.Client, baseURL, identifier, version string) cargoVersionState {
-	versionURL := fmt.Sprintf("%s/api/v1/crates/%s/%s",
-		baseURL, url.PathEscape(identifier), url.PathEscape(version))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, versionURL, nil)
+	return probeCargo(ctx, client, fmt.Sprintf("%s/api/v1/crates/%s/%s",
+		baseURL, url.PathEscape(identifier), url.PathEscape(version)))
+}
+
+// probeCargoCrate checks whether a crate exists on crates.io regardless of version.
+// The empty include parameter drops the version list, which runs to hundreds of
+// kilobytes for popular crates.
+func probeCargoCrate(ctx context.Context, client *http.Client, baseURL, identifier string) cargoVersionState {
+	// This probe only refines the error, so it must not add another full client
+	// timeout to the validator's worst case.
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	return probeCargo(ctx, client, fmt.Sprintf("%s/api/v1/crates/%s?include=",
+		baseURL, url.PathEscape(identifier)))
+}
+
+func probeCargo(ctx context.Context, client *http.Client, probeURL string) cargoVersionState {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
 	if err != nil {
 		return cargoVersionUnknown
 	}
@@ -241,7 +258,7 @@ func cargoReadmeUnavailableError(ctx context.Context, client *http.Client, pkg m
 		// transient CDN/WAF block), so don't flatly assert "no README".
 		return fmt.Errorf("cargo package '%s' version '%s' exists on crates.io, but its rendered README could not be retrieved (status: %d). If it has no README, add one containing 'mcp-name: %s' and publish a new version", pkg.Identifier, pkg.Version, status, serverName)
 	case cargoVersionMissing:
-		return failuref(model.RegistryTypeCargo, apiv0.PackageInvalid, "cargo package '%s' version '%s' not found on crates.io", pkg.Identifier, pkg.Version)
+		return cargoMissingVersionError(ctx, client, pkg)
 	case cargoVersionTransient:
 		return failuref(model.RegistryTypeCargo, apiv0.PackageRegistryUnavailable, "crates.io could not confirm cargo package '%s' version '%s' (README status: %d, version check inconclusive) — likely transient, retry later", pkg.Identifier, pkg.Version, status)
 	case cargoVersionUnknown:
@@ -249,6 +266,24 @@ func cargoReadmeUnavailableError(ctx context.Context, client *http.Client, pkg m
 		// best-effort message below.
 	}
 	return failuref(model.RegistryTypeCargo, apiv0.PackageInvalid, "cargo package '%s' version '%s' not found on crates.io (status: %d)", pkg.Identifier, pkg.Version, status)
+}
+
+// cargoMissingVersionError tells a missing crate apart from a crate that exists
+// without the requested version. Only the latter can resolve by waiting, so only
+// it carries the code that publishers may retry.
+func cargoMissingVersionError(ctx context.Context, client *http.Client, pkg model.Package) error {
+	switch probeCargoCrate(ctx, client, pkg.RegistryBaseURL, pkg.Identifier) {
+	case cargoVersionExists:
+		return failuref(model.RegistryTypeCargo, apiv0.PackageVersionNotFound, "cargo package '%s' exists, but version '%s' was not found on crates.io. A newly published release can take a moment to appear. Wait and retry, or publish version '%s' before registering it", pkg.Identifier, pkg.Version, pkg.Version)
+	case cargoVersionMissing:
+		return failuref(model.RegistryTypeCargo, apiv0.PackageInvalid, "cargo package '%s' not found on crates.io", pkg.Identifier)
+	case cargoVersionTransient:
+		return failuref(model.RegistryTypeCargo, apiv0.PackageRegistryUnavailable, "crates.io could not confirm cargo package '%s' version '%s' (version missing, crate check inconclusive) — likely transient, retry later", pkg.Identifier, pkg.Version)
+	case cargoVersionUnknown:
+		// Probe returned an unclassifiable status — fall through to the
+		// best-effort message below.
+	}
+	return failuref(model.RegistryTypeCargo, apiv0.PackageInvalid, "cargo package '%s' version '%s' not found on crates.io", pkg.Identifier, pkg.Version)
 }
 
 // validateCargoREADME performs the two-call README fetch and the mcp-name token
