@@ -39,14 +39,23 @@ func TestWebsiteSetupHints(t *testing.T) {
 			resp.Header.Set("Location", "https://elsewhere.example.org/")
 			return resp
 		})
-		got, status := checkWebsite(t.Context(), tr, raw)
-		require.Equal(t, tc.want, got)
-		require.Equal(t, tc.status, status)
+		result := checkWebsite(t.Context(), tr, raw)
+		require.Equal(t, tc.want, result.Check)
+		require.Equal(t, tc.status, result.Status)
 		require.Equal(t, 1, calls)
 	}
 	for _, raw := range []string{"http://example.org", "https://127.0.0.1/", "https://example.org/?token=test", "https://user@example.com", "https://metadata.google.internal"} {
-		got, status := ProbeWebsite(t.Context(), raw)
-		require.Equal(t, malware.WebsiteUnchecked, got)
-		require.Zero(t, status)
+		result := ProbeWebsite(t.Context(), raw)
+		require.Equal(t, malware.WebsiteUnchecked, result.Check)
+		require.Zero(t, result.Status)
 	}
+}
+
+func TestWebsiteSetupPackagesOnlyFromPageText(t *testing.T) {
+	tr := probeTransport(func(*http.Request) *http.Response {
+		return probeReply(200, "text/html", `<script>uvx script-package</script><style>uvx style-package</style><!-- uvx comment --><h2>MCP</h2><code>pip install demo==1.2.3</code><a href="https://example.org/next">More</a>`)
+	})
+	result := checkWebsite(t.Context(), tr, "https://example.org/setup")
+	require.Equal(t, malware.WebsiteSetup, result.Check)
+	require.Equal(t, []malware.Package{{RegistryType: "pypi", Identifier: "demo", Version: "1.2.3"}}, result.Packages)
 }

@@ -17,34 +17,34 @@ import (
 
 // ProbeWebsite uses the same pinned public HTTPS transport as MCP discovery.
 // RoundTrip sends a single anonymous GET, with no redirects or linked requests.
-func ProbeWebsite(ctx context.Context, raw string) (malware.WebsiteCheck, int) {
+func ProbeWebsite(ctx context.Context, raw string) malware.WebsiteResult {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	tr := hostedTransport(ctx, raw, net.DefaultResolver.LookupNetIP, (&net.Dialer{}).DialContext)
 	if tr == nil {
-		return malware.WebsiteUnchecked, 0
+		return malware.WebsiteResult{Check: malware.WebsiteUnchecked, Status: 0}
 	}
 	defer tr.CloseIdleConnections()
 	return checkWebsite(ctx, tr, raw)
 }
 
-func checkWebsite(ctx context.Context, tr http.RoundTripper, raw string) (malware.WebsiteCheck, int) {
+func checkWebsite(ctx context.Context, tr http.RoundTripper, raw string) malware.WebsiteResult {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if err != nil {
-		return malware.WebsiteUnchecked, 0
+		return malware.WebsiteResult{Check: malware.WebsiteUnchecked, Status: 0}
 	}
 	req.Header.Set("Accept", "text/html, text/plain, text/markdown")
 	resp, err := tr.RoundTrip(req)
 	if err != nil {
-		return malware.WebsiteUnavailable, 0
+		return malware.WebsiteResult{Check: malware.WebsiteUnavailable, Status: 0}
 	}
 	defer resp.Body.Close()
 	status := resp.StatusCode
 	if status == http.StatusUnauthorized {
-		return malware.WebsiteAuth, status
+		return malware.WebsiteResult{Check: malware.WebsiteAuth, Status: status}
 	}
 	if status != http.StatusOK {
-		return malware.WebsiteUnavailable, status
+		return malware.WebsiteResult{Check: malware.WebsiteUnavailable, Status: status}
 	}
 	const maxPage = 256 << 10
 	reader := io.LimitReader(resp.Body, maxPage)
@@ -54,21 +54,22 @@ func checkWebsite(ctx context.Context, tr http.RoundTripper, raw string) (malwar
 	case "text/html":
 		text, err = pageText(reader)
 		if err != nil {
-			return malware.WebsiteUnavailable, status
+			return malware.WebsiteResult{Check: malware.WebsiteUnavailable, Status: status}
 		}
 	case "text/plain", "text/markdown":
 		body, err := io.ReadAll(reader)
 		if err != nil {
-			return malware.WebsiteUnavailable, status
+			return malware.WebsiteResult{Check: malware.WebsiteUnavailable, Status: status}
 		}
 		text = string(body)
 	default:
-		return malware.WebsiteUnavailable, status
+		return malware.WebsiteResult{Check: malware.WebsiteUnavailable, Status: status}
 	}
+	result := malware.WebsiteResult{Check: malware.WebsiteNoHints, Status: status, Packages: malware.WebsitePackages(text)}
 	if mcpMention.MatchString(text) && setupHint.MatchString(text) {
-		return malware.WebsiteSetup, status
+		result.Check = malware.WebsiteSetup
 	}
-	return malware.WebsiteNoHints, status
+	return result
 }
 
 var (

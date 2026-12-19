@@ -107,9 +107,13 @@ the displayed examples cover an entire incident.
 
 ### Review website setup options
 
-A version can legitimately provide [manual setup instructions](../reference/server-json/official-registry-requirements.md#installation-or-connection-information) through `websiteUrl` alone. The sweep leaves website-only listings alone. When a package is missing and a website is the remaining option, the registry routes the finding to `review` from the first observation. This also applies to the MCPB preview once missing bundles are confirmed.
+A version can legitimately provide [manual setup instructions](../reference/server-json/official-registry-requirements.md#installation-or-connection-information) through `websiteUrl` alone. The signed sweep samples setup websites, including website-only listings. It prioritizes sites shared by versions of a server with a current malware hit. When a package is missing and a website is the remaining option, the registry routes the finding to `review` from the first observation. This also applies to the MCPB preview once missing bundles are confirmed.
 
 Read `websiteCheck` in `coverage --details`. The sweep looks for MCP setup instructions in public page text. A `setup-hints` result suggests a possible installation path. Check that the instructions work for this server and version. A generic homepage, a login prompt, a failed request or an unvisited page leaves the result uncertain. None of these outcomes authorizes a hold or package removal.
+
+A `website-malware` finding means a setup command or MCP client example mentions a package covered by an active OSV malware advisory. Check the listing’s current website, command, package name and linked advisory before deciding whether to place a hold. A pinned release must appear explicitly in the advisory. An empty `package_version` means the command did not identify an exact release. The registry version cannot establish which package release users would receive.
+
+These matches count separately under `website_matches`. They always require manual review, even with enforcement enabled. The approval workflow cannot apply them. A skipped page, failed request or later sweep without a match does not dismiss an existing alert.
 
 The registry rechecks the listing before approving or applying a broken-package hold, including for reports produced before website checks were available. Confirmed malware still follows the advisory rules. A verified hosted endpoint can still support removal of a broken package while preserving the website.
 
