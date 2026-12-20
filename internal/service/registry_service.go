@@ -303,9 +303,18 @@ func (s *registryServiceImpl) createServerInTransaction(ctx context.Context, tx 
 		return nil, err
 	}
 
-	// Determine if this version should be marked as latest
+	// Determine if this version should be marked as latest. A deleted row can
+	// hold the flag only because every version is deleted: recalculateLatest
+	// keeps the highest deleted version flagged so admin lookups still find the
+	// server. That row is unservable, so it must not win this comparison —
+	// otherwise a lower or non-semver publish is created with is_latest=false
+	// and no active row carries the flag at all, 404ing the public lookup for
+	// a server that has an active version.
+	latestIsDeleted := currentLatest != nil &&
+		currentLatest.Meta.Official != nil &&
+		currentLatest.Meta.Official.Status == model.StatusDeleted
 	isNewLatest := true
-	if currentLatest != nil {
+	if currentLatest != nil && !latestIsDeleted {
 		var existingPublishedAt time.Time
 		if currentLatest.Meta.Official != nil {
 			existingPublishedAt = currentLatest.Meta.Official.PublishedAt

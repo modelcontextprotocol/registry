@@ -874,6 +874,58 @@ func TestRecalculateLatest_AllDeletedKeepsHighestAsLatest(t *testing.T) {
 	assert.True(t, latest.Meta.Official.IsLatest)
 }
 
+// After every version is deleted, the highest deleted row keeps is_latest=true
+// for admin restoration. That row must not win the publish-time comparison
+// against a new version: it is unservable, so suppressing the new version's
+// latestness leaves no active row flagged and the public lookup 404s.
+func TestCreateServerRepublishAfterAllDeletedBecomesLatest(t *testing.T) {
+	// The comparison only ever reaches the deleted row when a lower semver or a
+	// non-semver version is published — a higher one wins even against it.
+	for _, version := range []string{"1.0.0", "snapshot"} {
+		t.Run(version, func(t *testing.T) {
+			ctx := context.Background()
+			testDB := database.NewTestDB(t)
+			service := NewRegistryService(testDB, &config.Config{EnableRegistryValidation: false})
+
+			serverName := "com.example/republish-after-delete"
+
+			// Publish 2.0.0, then delete it — the only version, so the deleted
+			// row keeps is_latest=true.
+			_, err := service.CreateServer(ctx, &apiv0.ServerJSON{
+				Schema: model.CurrentSchemaURL, Name: serverName, Description: "v2", Version: "2.0.0",
+			})
+			require.NoError(t, err)
+			_, err = service.UpdateServerStatus(ctx, serverName, "2.0.0", &StatusChangeRequest{
+				NewStatus: model.StatusDeleted,
+			})
+			require.NoError(t, err)
+
+			// Publish the lower/non-semver version. It must become latest: the
+			// deleted 2.0.0 cannot be served, so nothing else can carry the flag.
+			_, err = service.CreateServer(ctx, &apiv0.ServerJSON{
+				Schema: model.CurrentSchemaURL, Name: serverName, Description: "republished", Version: version,
+			})
+			require.NoError(t, err)
+
+			latest, err := service.GetServerByName(ctx, serverName, false)
+			require.NoError(t, err, "public lookup must find an active latest version")
+			assert.Equal(t, version, latest.Server.Version)
+			assert.True(t, latest.Meta.Official.IsLatest)
+
+			// Exactly one row stays flagged latest.
+			all, err := service.GetAllVersionsByServerName(ctx, serverName, true)
+			require.NoError(t, err)
+			latestCount := 0
+			for _, v := range all {
+				if v.Meta.Official.IsLatest {
+					latestCount++
+				}
+			}
+			assert.Equal(t, 1, latestCount)
+		})
+	}
+}
+
 func TestRecalculateLatest_RestoringHigherVersionPromotesIt(t *testing.T) {
 	ctx := context.Background()
 	testDB := database.NewTestDB(t)
