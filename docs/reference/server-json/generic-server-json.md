@@ -865,3 +865,5 @@ How some common cases map:
 `moneyMovement` and the tool annotations answer different questions. The order-cancelling server above is `none` and still has a tool with `readOnlyHint: false`. In the other direction, a `link` or `proposes` tool can be `readOnlyHint: true`, because it changes no server state, and still be the most consequential call in a session. A client that needs both properties checks both.
 
 `none` does not mean a client may call the server unattended. Whether a person must approve a binding step before it commits is a separate question: the ledger above is `none` although every posting waits for a named person, and another `none` server may commit changes on its own. If the ledger's tool could prepare a payment for a person to sign, it would be `proposes`.
+
+Read `grade` first; `keyHolder` and `limitEnforcedBy` add detail to it. On a `proposes` server, `limitEnforcedBy: chain` describes what happens after the person signs. It does not limit what the server can propose, and it does not mean a client may call the server unattended.
