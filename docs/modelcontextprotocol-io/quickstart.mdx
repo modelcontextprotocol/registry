@@ -368,8 +368,10 @@ go build -o hello-go .
 
 The image must carry the `io.modelcontextprotocol.server.name` annotation, and its value must match `name` in `server.json`. The registry reads this annotation during ownership verification.
 
+Check the `go` directive in `go.mod` after running `go mod tidy`. The `golang` build image must include at least that Go version, including the patch level. For example, if `go.mod` says `go 1.27.4`, replace `golang:1.26` below with `golang:1.27.4` or newer.
+
 ```dockerfile Dockerfile
-FROM golang:1.25 AS build
+FROM golang:1.26 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
