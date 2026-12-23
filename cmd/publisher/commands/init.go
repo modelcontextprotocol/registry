@@ -16,6 +16,7 @@ import (
 
 	apiv0 "github.com/modelcontextprotocol/registry/pkg/api/v0"
 	"github.com/modelcontextprotocol/registry/pkg/model"
+	"github.com/pelletier/go-toml/v2"
 )
 
 func InitCommand() error {
@@ -441,19 +442,22 @@ func detectPackageIdentifier(serverName string, packageType string) string {
 		return "@your-org/your-package"
 
 	case model.RegistryTypePyPI:
-		// Try to get from pyproject.toml or setup.py
 		if data, err := os.ReadFile("pyproject.toml"); err == nil {
-			// Simple extraction - could be improved with proper TOML parser
-			lines := strings.Split(string(data), "\n")
-			for _, line := range lines {
-				if strings.HasPrefix(line, "name") && strings.Contains(line, "=") {
-					parts := strings.Split(line, "=")
-					if len(parts) >= 2 {
-						name := strings.Trim(parts[1], " \"'")
-						if name != "" {
-							return name
-						}
-					}
+			type metadata struct {
+				Name string `toml:"name"`
+			}
+			var manifest struct {
+				Project metadata `toml:"project"`
+				Tool    struct {
+					Poetry metadata `toml:"poetry"`
+				} `toml:"tool"`
+			}
+			if toml.Unmarshal(data, &manifest) == nil {
+				if manifest.Project.Name != "" {
+					return manifest.Project.Name
+				}
+				if manifest.Tool.Poetry.Name != "" {
+					return manifest.Tool.Poetry.Name
 				}
 			}
 		}
