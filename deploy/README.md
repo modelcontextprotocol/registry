@@ -1304,7 +1304,7 @@ remains available to admins. The staging CronJob remains suspended until started
 
 ### Ecosystem coverage preview
 
-Signed full sweeps include a read-only coverage section by default. To stop the additional requests
+Signed full sweeps include ecosystem coverage by default. To stop the additional requests
 set `MCP_REGISTRY_MALWARE_SWEEP_COVERAGE_PREVIEW=false` on the sweep container. Unsigned and OSV-only
 jobs skip these checks. Migration 026 adds the rolling OCI digest baseline to the existing snapshot.
 Migration 027 adds a bounded cache for subsequent jobs. The hidden sweep-cache endpoint requires
@@ -1339,8 +1339,13 @@ the existing plan. Only the rolling snapshot stores the full image map.
   when over 10% of attempted checks in either sweep are inconclusive, or over 10% and at least 50 appear missing.
   Supplemental listing and advisory checks use up to six seconds of the existing verification budget after the
   normal decisions. The registry checks up to 100 entries and rotates through eligible bundle groups.
-  Coverage never enters the enforcement transaction as an action.
-- Per-run detail is capped at 1,500 issues or 1 MiB and 1,500 image changes. If an 8 MiB delivery would overflow,
+  The registry can promote a [confirmed missing npm release](../docs/administration/admin-operations.md#confirm-missing-npm-releases)
+  to a normal finding under the existing `broken` rule. Deploying this code extends that rule
+  wherever it is enabled. To rehearse first, put `broken` in manual mode or disable it before deployment.
+  Other supplemental observations remain in preview.
+- Per-run detail is capped at 1,500 issues or 1 MiB and 1,500 image changes. After security and integrity
+  issues, missing npm pins take priority over other pending observations. If either sweep omitted missing
+  npm references, release holds wait for two complete npm inventories. If an 8 MiB delivery would overflow,
   omit hosted proofs first, then the cache, digest index and optional preview. Existing signed findings take priority.
 
 #### Sweep traffic controls

@@ -47,6 +47,16 @@ def confirmed_missing(f):
     pin = quote(f["package_version"])
     if f["registry_type"] == "npm":
         code, data = public_json("https://registry.npmjs.org/" + name)
+        if f["reason"] == "missing-release":
+            versions = data.get("versions")
+            if (code != 200 or data.get("name") != f["package"] or data.get("time", {}).get("unpublished")
+                    or not isinstance(versions, dict) or not versions or "+" in f["package_version"]):
+                return False
+            for version, release in versions.items():
+                if (version.split("+")[0] == f["package_version"] or release.get("version") != version
+                        or not release.get("dist", {}).get("tarball", "").startswith("https://")):
+                    return False
+            return public_json(f"https://registry.npmjs.org/{name}/{pin}")[0] in (404, 410)
         gone = code in (404, 410) or (code == 200 and data.get("time", {}).get("unpublished")
                                      and not data.get("versions"))
         return bool(gone) and public_json(f"https://registry.npmjs.org/{name}/{pin}")[0] in (404, 410)

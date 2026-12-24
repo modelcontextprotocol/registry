@@ -24,6 +24,15 @@ class PreviewVerification(unittest.TestCase):
     def run_plan(self):
         return check.rehearse(check.PROD, "token", self.plan, self.queue, self.args)
 
+    def test_missing_release_rechecks_project_and_pin(self):
+        self.evidence["reason"] = "missing-release"
+        project = {"name": "demo", "versions": {"2.0.0": {"version": "2.0.0", "dist": {"tarball": "https://example.org/a"}}}}
+        for status, action in [(404, check.HOLD), (200, check.REVIEW), (429, check.REVIEW)]:
+            with patch.object(check, "public_json", side_effect=[(200, project), (status, {}), (200, self.current)]):
+                self.assertEqual(self.run_plan()["counts"], {action: 1})
+        with patch.object(check, "public_json", return_value=(404, {})):
+            self.assertEqual(self.run_plan()["counts"], {check.REVIEW: 1})
+
     def test_expanded_advisory_includes_sibling_releases_and_counts_them_against_limit(self):
         self.row["recommendation"] = "verify-malware"
         self.evidence.update(reason="malware", osv=["MAL-2026-1"])
