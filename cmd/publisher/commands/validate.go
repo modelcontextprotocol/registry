@@ -112,41 +112,51 @@ func printValidationIssues(result *validators.ValidationResult, serverJSON *apiv
 	return formattedErrorMsg
 }
 
-func ValidateCommand(args []string) error {
-	// Parse arguments
+func parseValidateArgs(args []string) (string, bool, error) {
 	var serverFile string
 	endOfOptions := false
 
 	for _, arg := range args {
 		if !endOfOptions && (arg == "--help" || arg == "-h") {
-			_, _ = fmt.Fprintln(os.Stdout, "Usage: mcp-publisher validate [--] [file]")
-			_, _ = fmt.Fprintln(os.Stdout)
-			_, _ = fmt.Fprintln(os.Stdout, "Validate a server.json file without publishing.")
-			_, _ = fmt.Fprintln(os.Stdout)
-			_, _ = fmt.Fprintln(os.Stdout, "Arguments:")
-			_, _ = fmt.Fprintln(os.Stdout, "  file    Path to server.json file (default: ./server.json)")
-			_, _ = fmt.Fprintln(os.Stdout)
-			_, _ = fmt.Fprintln(os.Stdout, "The validate command performs exhaustive validation, reporting all issues at once.")
-			_, _ = fmt.Fprintln(os.Stdout, "It validates JSON syntax, schema compliance, and semantic rules.")
-			return nil
+			return "", true, nil
 		}
 		if !endOfOptions && arg == "--" {
 			endOfOptions = true
 			continue
 		}
 		if !endOfOptions && strings.HasPrefix(arg, "-") {
-			return fmt.Errorf("unknown flag: %s", arg)
+			return "", false, fmt.Errorf("unknown flag: %s", arg)
 		}
 		if serverFile != "" {
-			return fmt.Errorf("validate accepts at most one file")
+			return "", false, fmt.Errorf("validate accepts at most one file")
 		}
 		if arg == "" {
-			return fmt.Errorf("file path cannot be empty")
+			return "", false, fmt.Errorf("file path cannot be empty")
 		}
 		serverFile = arg
 	}
 	if serverFile == "" {
 		serverFile = defaultServerFile
+	}
+	return serverFile, false, nil
+}
+
+func ValidateCommand(args []string) error {
+	serverFile, help, err := parseValidateArgs(args)
+	if err != nil {
+		return err
+	}
+	if help {
+		_, _ = fmt.Fprintln(os.Stdout, "Usage: mcp-publisher validate [--] [file]")
+		_, _ = fmt.Fprintln(os.Stdout)
+		_, _ = fmt.Fprintln(os.Stdout, "Validate a server.json file without publishing.")
+		_, _ = fmt.Fprintln(os.Stdout)
+		_, _ = fmt.Fprintln(os.Stdout, "Arguments:")
+		_, _ = fmt.Fprintln(os.Stdout, "  file    Path to server.json file (default: ./server.json)")
+		_, _ = fmt.Fprintln(os.Stdout)
+		_, _ = fmt.Fprintln(os.Stdout, "The validate command performs exhaustive validation, reporting all issues at once.")
+		_, _ = fmt.Fprintln(os.Stdout, "It validates JSON syntax, schema compliance, and semantic rules.")
+		return nil
 	}
 
 	// Read server file
