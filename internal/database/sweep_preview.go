@@ -64,6 +64,15 @@ func (db *PostgreSQL) RecordSweep(ctx context.Context, s malware.Submission) err
 		if prior != nil && !s.ObservedAt.After(prior.ObservedAt) {
 			return nil
 		}
+		if s.Coverage != nil && completeSweep(s) && s.ExistenceUnknown == 0 && prior != nil && prior.CoverageComplete && prior.ExistenceUnknown == 0 {
+			pins := s.Coverage.Compare(prior.Coverage, prior.ObservedAt, s.ObservedAt)
+			findings, err := missingReleaseFindings(ctx, tx, pins, s.Entries)
+			if err != nil {
+				return err
+			}
+			s.Entries = append(s.Entries, findings...)
+			s.ToReview += len(findings)
+		}
 		if err := observeFindings(ctx, tx, s.ObservedAt, s.Entries, false); err != nil {
 			return err
 		}
@@ -93,6 +102,56 @@ func (db *PostgreSQL) RecordSweep(ctx context.Context, s malware.Submission) err
 	})
 }
 
+func completeSweep(s malware.Submission) bool {
+	return s.Complete && s.CheckedPackages && !s.ExistenceIncomplete && s.Versions > 0 && s.Packages > 0
+}
+
+// Only promote a confirmed pin for the exact active listing observed in both
+// sweeps. Look up all candidates together before creating any queue entries.
+// The standard verifier and action transaction recheck the listing again.
+func missingReleaseFindings(ctx context.Context, tx pgx.Tx, pins []malware.Observation, entries []malware.Finding) ([]malware.Finding, error) {
+	if len(pins) == 0 {
+		return nil, nil
+	}
+	counts := map[[2]string]int{}
+	for _, f := range entries {
+		counts[[2]string{f.Server, f.Version}]++
+	}
+	names, versions := make([]string, len(pins)), make([]string, len(pins))
+	for i, o := range pins {
+		counts[[2]string{o.Server, o.Version}]++
+		names[i], versions[i] = o.Server, o.Version
+	}
+	rows, err := tx.Query(ctx, `SELECT p.ord, s.updated_at, s.value
+        FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS p(name, version, ord)
+        JOIN servers s ON s.server_name=p.name AND s.version=p.version
+        WHERE s.status='active' ORDER BY p.ord`, names, versions)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var findings []malware.Finding
+	for rows.Next() {
+		var index int
+		var updated time.Time
+		var listing apiv0.ServerJSON
+		if err := rows.Scan(&index, &updated, &listing); err != nil {
+			return nil, err
+		}
+		o := pins[index-1]
+		if counts[[2]string{o.Server, o.Version}] != 1 || !updated.Equal(o.UpdatedAt) ||
+			listing.WebsiteURL != "" || len(listing.Remotes) != 0 {
+			continue
+		}
+		f := malware.Finding{Reason: malware.ReasonMissingRelease, Server: o.Server, Version: o.Version,
+			Status: string(model.StatusActive), RegistryType: o.RegistryType, Package: o.Identifier, PackageVersion: o.Pin}
+		if f.ExactBrokenPin(listing.Packages) {
+			findings = append(findings, f)
+		}
+	}
+	return findings, rows.Err()
+}
+
 type previewRow struct {
 	ID, Revision int64
 	Evidence     malware.Finding
@@ -113,7 +172,7 @@ func buildPreview(s malware.Submission, prior *SweepPreview, open []previewRow) 
 	p := SweepPreview{
 		Hosted: s.Hosted, Coverage: s.Coverage, ObservedAt: s.ObservedAt, Versions: s.Versions, Packages: s.Packages,
 		ExistenceUnknown: s.ExistenceUnknown, Reported: s.ToReview,
-		CoverageComplete: s.Complete && s.CheckedPackages && !s.ExistenceIncomplete && s.Versions > 0 && s.Packages > 0,
+		CoverageComplete: completeSweep(s),
 		Counts:           map[string]int{}, Paused: []string{}, Decisions: []SweepDecision{},
 	}
 	if !p.CoverageComplete {
@@ -121,9 +180,6 @@ func buildPreview(s malware.Submission, prior *SweepPreview, open []previewRow) 
 	}
 	if prior != nil {
 		p.PreviousAt = &prior.ObservedAt
-	}
-	if p.Coverage != nil && p.CoverageComplete && p.ExistenceUnknown == 0 && prior != nil && prior.CoverageComplete && prior.ExistenceUnknown == 0 {
-		p.Coverage.Compare(prior.Coverage, prior.ObservedAt, p.ObservedAt)
 	}
 	previous := priorCandidates(prior, s.ObservedAt)
 	type target struct{ server, version string }
@@ -163,10 +219,16 @@ func (p *SweepPreview) routeLargeGroups(prior *SweepPreview) {
 			}
 		}
 	}
+	// A backlog of newly confirmed npm pins must not pause unrelated rules.
+	// Keep an oversized batch manual, including on subsequent deliveries.
+	var releases proposalCounts
 	servers := map[string]proposalCounts{}
 	projects := map[[2]string]proposalCounts{}
 	for _, d := range p.Decisions {
 		f := d.Evidence
+		if f.Reason == malware.ReasonMissingRelease && d.Recommendation == wouldHold && manual[d.ID] != d.Revision {
+			releases = releases.add(wouldHold)
+		}
 		servers[f.Server] = servers[f.Server].add(d.Recommendation)
 		projects[f.Project()] = projects[f.Project()].add(d.Recommendation)
 	}
@@ -178,7 +240,8 @@ func (p *SweepPreview) routeLargeGroups(prior *SweepPreview) {
 		d.RequiresApproval = pending && rev == d.Revision
 		switch d.Recommendation {
 		case wouldHold, wouldRemove, wouldDismiss:
-			if servers[f.Server].overLimit() || projects[f.Project()].overLimit() {
+			if servers[f.Server].overLimit() || projects[f.Project()].overLimit() ||
+				(f.Reason == malware.ReasonMissingRelease && d.Recommendation == wouldHold && releases.overLimit()) {
 				d.RequiresApproval = true
 			}
 		}
@@ -250,8 +313,23 @@ func (r previewRow) recommend(observed, complete, repeated bool, matches int, co
 		return review, "No matching observation in a complete current sweep."
 	case matches != 1 || r.Status == nil || *r.Status != string(model.StatusActive) || f.Status != *r.Status || !f.ExactBrokenPin(r.Listing.Packages):
 		return review, "Multiple findings, inactive listing or ambiguous package reference."
+	default:
+		return r.brokenOption(repeated, coverage)
+	}
+}
+
+func (r previewRow) brokenOption(repeated bool, coverage *malware.Coverage) (string, string) {
+	switch {
 	case len(r.Listing.Remotes) == 0 && r.Listing.WebsiteURL != "":
 		return review, r.websiteCheck(coverage).ReviewReason()
+	case r.Evidence.Reason == malware.ReasonMissingRelease:
+		// The registry creates this finding on the second matching sweep.
+		// Hosted alternatives remain in the coverage preview even if an edit
+		// raced with the live listing lookup.
+		if len(r.Listing.Remotes) != 0 {
+			return review, "Installation options changed."
+		}
+		return wouldHold, "Confirmed missing npm release is the only installation option."
 	case !repeated:
 		return wait, "Requires matching observations in consecutive complete sweeps 6 to 36 hours apart."
 	case len(r.Listing.Remotes) == 0:

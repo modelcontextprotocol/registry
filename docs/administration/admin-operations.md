@@ -105,6 +105,20 @@ just the reference. The MCPB preview groups multiple installation options by lis
 Cargo and NuGet malware releases. Inconclusive checks never authorize cleanup. Review omitted counts before assuming
 the displayed examples cover an entire incident.
 
+### Confirm missing npm releases
+
+The registry creates a `missing-release` finding when the same exact npm release is absent
+in two consecutive complete signed sweeps 6 to 36 hours apart. Both sweeps must include all
+missing npm references and pass the provider health checks. The active listing must be
+unchanged and have one public npm package, no remotes and no setup website. Versions
+with alternatives stay in the coverage preview. Log imports cannot create these findings.
+
+Before a hold, the registry fetches fresh npm metadata for both the project and the pinned
+release. The project must still list other valid releases, the pin must be absent, and the
+release endpoint must return 404 or 410. Conflicting results, rate limits and connection
+failures leave the finding for review. The `broken` rule controls these holds. Check the
+verified decision and action ID in `automation-runs` and use the standard undo workflow.
+
 ### Review website setup options
 
 A version can legitimately provide [manual setup instructions](../reference/server-json/official-registry-requirements.md#installation-or-connection-information) through `websiteUrl` alone. The signed sweep samples setup websites, including website-only listings. It prioritizes sites shared by versions of a server with a current malware hit. When a package is missing and a website is the remaining option, the registry routes the finding to `review` from the first observation. This also applies to the MCPB preview once missing bundles are confirmed.
@@ -143,7 +157,7 @@ Unconfirmed rows wait. Confirmed rows outside the remaining verification budget
 or without a verified alternative stay in review. Recheck the live listing before
 making any change.
 
-Coverage observations cannot trigger enforcement, join the shared review queue or supply action IDs.
+MCPB observations stay in preview and cannot trigger enforcement or supply action IDs.
 Existing OSV and missing-project findings can appear independently in the normal queue.
 Inspect the [deployment settings and limits](../../deploy/README.md#ecosystem-coverage-preview) when coverage drops.
 
@@ -154,6 +168,8 @@ When [signed delivery](../../deploy/README.md#automatic-moderation-preview) is e
 Check `observedAt`, `paused` and each decision's `requiresApproval` flag first. The plan flags incomplete coverage, a report older than 36 hours and excessive proposals. Each decision includes the finding ID, revision, evidence, whether the latest report included it, and the reason for the recommendation.
 
 If one server or package project accounts for more than 20 proposed broken-version holds, 100 reference removals or 100 dismissals, its cleanup proposals require admin approval. PyPI spelling variants count together. The original proposals stay visible, and verification routes them to `review` even if an upstream check fails or the group later shrinks. This restriction follows each open finding revision. Unrelated proposals still face the aggregate limits and all other safety checks.
+
+A sweep proposing more than 20 new missing npm release holds routes the entire group to individual review. The same finding revisions stay manual on later runs. Unrelated rules still run within the usual aggregate limits.
 
 For these groups, compare the affected versions with current upstream releases and installation options. The registry checks fileless PyPI releases against the install index and release metadata together. This supplemental evidence is for review only. Use the existing admin operations on the exact approved versions and record their finding revisions. There is no automatic approval on a later sweep. Always inspect the audit history before retrying a partially completed set.
 
@@ -184,7 +200,7 @@ As a global editor, you can approve specific verified actions while automatic en
 ./tools/admin/moderation.py automation-approve --run 15 42 43
 ```
 
-Inspect each finding, server, version, proposed action and supporting evidence in `selection.actions`. Only verified holds, package removals and dismissals are eligible. Coverage observations, oversized groups marked `requiresApproval`, and decisions routed to individual review stay outside this flow.
+Inspect each finding, server, version, proposed action and supporting evidence in `selection.actions`. Only verified holds, package removals and dismissals are eligible. Coverage observations without a finding ID, oversized groups marked `requiresApproval`, and decisions routed to individual review stay outside this flow.
 
 The latest complete, unpaused run is eligible for up to eight hours after observation. Reference removals require signed MCP handshake evidence less than ten minutes old. Preview and apply both recheck the relevant advisory or package availability and the live listing. Neither command contacts hosted endpoints.
 
@@ -213,7 +229,7 @@ All three commands above are read-only. The last prints the current revision and
 | --- | --- |
 | `pause` | Suspend all runtime rules while keeping their settings and continuing signed verification. Use `automation-rule pause on` with the reviewed revision and reason to stop, then `pause off` to resume. |
 | `malware` | Hold only an observed active listing with a current advisory naming the exact public package release. Additional affected versions pause the batch. Stale malware findings require manual review. |
-| `broken` | Hold an unchanged active version whose sole install option is still unavailable after two matching complete observations and a fresh upstream check. |
+| `broken` | Hold an unchanged active version whose sole install option is still unavailable after two matching complete observations and a fresh upstream check. Includes [missing npm releases](#confirm-missing-npm-releases). |
 | `remove` | Remove the single broken package after validating the remaining listing and verifying a hosted alternative through a matching signed MCP handshake with tool discovery. Preserve every hosted URL and header. |
 | `dismiss` | Close a non-malware finding only if the listing or reference is still absent under the publication lock. |
 | `publish` | In registry validation mode with the deployment set to report, refuse publishes and edits matching the existing OSV malware check. Explicit deployment modes `off` and `enforce` remain authoritative. An unavailable OSV service still falls back to daily scanning. |
