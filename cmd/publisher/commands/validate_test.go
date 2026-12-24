@@ -175,3 +175,20 @@ func TestValidateCommand_InvalidJSON(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid JSON")
 }
+
+func TestValidateCommandRejectsAmbiguousArguments(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--offline"}, "unknown flag: --offline"},
+		{[]string{""}, "file path cannot be empty"},
+		{[]string{"one.json", "--force"}, "unknown flag: --force"},
+		{[]string{"one.json", "two.json"}, "at most one"},
+		{[]string{"--", "-server.json"}, "-server.json not found"},
+	} {
+		err := commands.ValidateCommand(tc.args)
+		require.ErrorContains(t, err, tc.want)
+	}
+}

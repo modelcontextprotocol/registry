@@ -114,11 +114,12 @@ func printValidationIssues(result *validators.ValidationResult, serverJSON *apiv
 
 func ValidateCommand(args []string) error {
 	// Parse arguments
-	serverFile := defaultServerFile
+	var serverFile string
+	endOfOptions := false
 
 	for _, arg := range args {
-		if arg == "--help" || arg == "-h" {
-			_, _ = fmt.Fprintln(os.Stdout, "Usage: mcp-publisher validate [file]")
+		if !endOfOptions && (arg == "--help" || arg == "-h") {
+			_, _ = fmt.Fprintln(os.Stdout, "Usage: mcp-publisher validate [--] [file]")
 			_, _ = fmt.Fprintln(os.Stdout)
 			_, _ = fmt.Fprintln(os.Stdout, "Validate a server.json file without publishing.")
 			_, _ = fmt.Fprintln(os.Stdout)
@@ -129,9 +130,23 @@ func ValidateCommand(args []string) error {
 			_, _ = fmt.Fprintln(os.Stdout, "It validates JSON syntax, schema compliance, and semantic rules.")
 			return nil
 		}
-		if !strings.HasPrefix(arg, "-") {
-			serverFile = arg
+		if !endOfOptions && arg == "--" {
+			endOfOptions = true
+			continue
 		}
+		if !endOfOptions && strings.HasPrefix(arg, "-") {
+			return fmt.Errorf("unknown flag: %s", arg)
+		}
+		if serverFile != "" {
+			return fmt.Errorf("validate accepts at most one file")
+		}
+		if arg == "" {
+			return fmt.Errorf("file path cannot be empty")
+		}
+		serverFile = arg
+	}
+	if serverFile == "" {
+		serverFile = defaultServerFile
 	}
 
 	// Read server file
@@ -177,7 +192,7 @@ func ValidateCommand(args []string) error {
 	formattedErrorMsg := printValidationIssues(result, &serverJSON)
 
 	if result.Valid {
-		_, _ = fmt.Fprintln(os.Stdout, "✅ server.json is valid")
+		_, _ = fmt.Fprintf(os.Stdout, "✅ %s is valid\n", serverFile)
 		return nil
 	}
 
