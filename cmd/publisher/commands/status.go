@@ -82,6 +82,12 @@ func StatusCommand(args []string) error {
 		return errors.New("server name is required\n\nUsage: mcp-publisher status --status <active|deprecated|deleted> [flags] <server-name> [version]")
 	}
 
+	// Parsing stops at the server name, so any flag after it would be dropped
+	// and the update sent without it.
+	if len(remainingArgs) > 2 || (len(remainingArgs) == 2 && strings.HasPrefix(remainingArgs[1], "-")) {
+		return fmt.Errorf("unexpected arguments after the server name: %s (flags must come before the server name)\n\nUsage: mcp-publisher status --status <active|deprecated|deleted> [flags] <server-name> [version]", strings.Join(remainingArgs[1:], " "))
+	}
+
 	serverName := remainingArgs[0]
 	var version string
 
