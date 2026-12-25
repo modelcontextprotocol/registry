@@ -305,7 +305,7 @@ func (s *registryServiceImpl) createServerInTransaction(ctx context.Context, tx 
 
 	// Determine if this version should be marked as latest
 	isNewLatest := true
-	if currentLatest != nil {
+	if currentLatest != nil && (currentLatest.Meta.Official == nil || currentLatest.Meta.Official.Status != model.StatusDeleted) {
 		var existingPublishedAt time.Time
 		if currentLatest.Meta.Official != nil {
 			existingPublishedAt = currentLatest.Meta.Official.PublishedAt
