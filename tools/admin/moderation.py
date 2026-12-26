@@ -260,26 +260,32 @@ def apply_dismissals(url, token, filename):
 
 
 
-def bundle_preview(plan):
+def artifact_preview(plan, kind):
     """Group signed coverage by version. This has no apply or import path."""
     coverage = plan.get("coverage")
     if not coverage:
         raise ValueError("This sweep has no ecosystem preview")
     verification = plan.get("verification") or {}
-    checks = {c["issue"]: c for c in verification.get("coverageChecks", []) if c.get("bundleIssues")}
+    group = "imageIssues" if kind == "oci" else "bundleIssues"
+    checks = {c["issue"]: c for c in verification.get("coverageChecks", []) if c.get(group)}
+    updates = {u["issue"]: u for u in plan.get("coverageUpdates", [])}
     versions = {}
     for i, issue in enumerate(coverage.get("issues", [])):
-        if issue["registryType"] != "mcpb" or issue["reason"] != "missing-release":
+        if issue["registryType"] != kind or issue["reason"] != "missing-release":
             continue
         key = (issue["server"], issue["version"])
         row = versions.setdefault(key, {"server": key[0], "version": key[1], "updatedAt": issue["updatedAt"],
                                        "recommendation": "wait", "references": []})
         row["references"].append({"issue": i, "url": issue["identifier"], "pin": issue.get("pin"),
                                   "evidence": issue.get("bundleEvidence"), "status": issue["recommendation"]})
+        if kind == "oci":
+            row["references"][-1].update(control=issue.get("imageControl"), websiteCheck=issue.get("websiteCheck"))
+        if i in updates:
+            row["references"][-1]["update"] = updates[i]
         if i in checks:
             check = checks[i]
             row.update(recommendation=check["recommendation"], reason=check["reason"],
-                       checkedIssues=check["bundleIssues"], verifiedPackages=check.get("verifiedPackages", []),
+                       checkedIssues=check[group], verifiedPackages=check.get("verifiedPackages", []),
                        hostedProtocols=check.get("hostedProtocols", []))
 
     counts = {}
@@ -287,6 +293,12 @@ def bundle_preview(plan):
         confirmed = [ref for ref in row["references"] if ref["status"] in ("review-alternatives", "would-hold")]
         if confirmed and not row.get("checkedIssues"):
             row.update(recommendation="review", reason="No current listing check available")
+        changed = [ref.get("update", {}).get("state") for ref in row["references"]]
+        if any(changed):
+            if all(state in ("held", "reference-removed") for state in changed):
+                row.update(recommendation="resolved", reason="Verified against current listing and moderation history")
+            else:
+                row.update(recommendation="review", reason="Listing changed since the sweep")
         action = row["recommendation"]
         if action == "would-remove-reference":
             row["remove"] = [ref for ref in confirmed if ref["issue"] in row["checkedIssues"]]
@@ -299,7 +311,7 @@ def bundle_preview(plan):
         if counts.get(action, 0) > policy.get(limit, 0):
             warnings.append(f"{action} exceeds {limit}")
     return {"previewOnly": True, "observedAt": plan["observedAt"], "runId": verification.get("runId"),
-            "github": coverage.get("github"), "warnings": warnings, "counts": counts,
+            **({"github": coverage.get("github")} if kind == "mcpb" else {}), "warnings": warnings, "counts": counts,
             "limits": {key: policy.get(key) for key in ("maxHolds", "maxEdits")},
             "versions": list(versions.values())}
 
@@ -311,7 +323,7 @@ def show_coverage(plan, details):
     verification = plan.get("verification") or {}
     if details:
         print(json.dumps({"observedAt": plan["observedAt"], **coverage,
-                          "checks": verification.get("coverageChecks", [])}, indent=2))
+                          "updates": plan.get("coverageUpdates", []), "checks": verification.get("coverageChecks", [])}, indent=2))
         return
     print(f'Ecosystem preview   {plan["observedAt"]}   Run {verification.get("runId", "pending")}')
     print(f'{"Source":<9}{"Total":>9}{"Verified":>10}{"Skipped":>9}{"Unknown":>9}'
@@ -327,6 +339,9 @@ def show_coverage(plan, details):
     print(f'OCI tag changes {len(coverage.get("tagChanges", []))}   '
           f'Inconclusive integrity checks {sum(r["integrityUnknown"] for r in coverage["ecosystems"].values())}   '
           f'Details omitted {coverage["omitted"]}')
+    images = artifact_preview(plan, "oci")["counts"]
+    if images:
+        print("Image preview   " + "   ".join(f"{key} {count}" for key, count in sorted(images.items())))
     if coverage.get("digestsOmitted"):
         print("Image digests omitted from this run.")
     print("Use --details for evidence and proposed actions. This command never applies changes.")
@@ -342,6 +357,7 @@ def main():
     commands.add_parser("summary", help="Summarize the latest hosted sweep and current review decisions")
     coverage = commands.add_parser("coverage", help="Read the signed ecosystem coverage preview")
     coverage.add_argument("--details", action="store_true", help="Show JSON evidence and preview checks")
+    commands.add_parser("image-preview", help="Preview Docker tag cleanup and later admin actions without applying changes")
     commands.add_parser("bundle-preview", help="Preview MCPB cleanup by listing version without applying changes")
     commands.add_parser("automation-preview", help="Read the last automatic sweep plan without syncing or applying it")
     approve = commands.add_parser("automation-approve", help="Preview selected verified actions or apply an exact preview")
@@ -427,8 +443,9 @@ def main():
         print(f"Reversed action {args.action_id} and reopened the finding for review.")
     elif args.command == "coverage":
         show_coverage(api(url, token, "sweep-preview"), args.details)
-    elif args.command == "bundle-preview":
-        print(json.dumps(bundle_preview(api(url, token, "sweep-preview")), indent=2))
+    elif args.command in ("bundle-preview", "image-preview"):
+        kind = "oci" if args.command == "image-preview" else "mcpb"
+        print(json.dumps(artifact_preview(api(url, token, "sweep-preview"), kind), indent=2))
     elif args.command == "automation-preview":
         print(json.dumps(api(url, token, "sweep-preview"), indent=2))
     elif args.command == "summary":

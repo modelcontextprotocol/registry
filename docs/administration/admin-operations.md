@@ -131,6 +131,35 @@ These matches count separately under `website_matches`. They always require manu
 
 The registry rechecks the listing before approving or applying a broken-package hold, including for reports produced before website checks were available. Confirmed malware still follows the advisory rules. A verified hosted endpoint can still support removal of a broken package while preserving the website.
 
+### Preview missing container tags
+
+Run `python3 tools/admin/moderation.py image-preview` with the same admin credentials as
+`coverage`. The output groups references by server and version. The command only reads
+the latest sweep. Image checks carry no finding ID and cannot be approved or applied,
+even when the existing `broken` and `remove` rules are enabled.
+
+A confirmed tag needs two complete signed sweeps 6 to 36 hours apart with an unchanged
+listing. Each sweep requires an anonymous pull grant, an explicit `MANIFEST_UNKNOWN`
+response to GET, a healthy separate tag in the same repository and a final 404 from HEAD.
+A missing control, incomplete digest index, omitted evidence, provider throttle or exhausted
+quota prevents confirmation. The sweep prioritizes other listed tags in that repository
+in the next batch. Each tag still needs its own evidence.
+
+- `would-hold` requires a historical active version with a single missing image and no remote or website.
+- `would-remove-reference` lists the exact references proposed for removal. Check the retained
+  package indices or verified hosted protocols. The remaining listing must pass validation.
+- `review` includes website-based setup, current versions without an alternative and
+  ambiguous cases. A public setup page returning 404 or 410 appears as `not-found`.
+  Check the publisher's repository for manual installation instructions.
+- `wait` means the evidence is insufficient. A missing sample does not count as confirmation.
+- `resolved` means the latest matching admin action after the sweep and the current listing
+  agree on a hold or removal. Each reference links to its moderation history ID. An unrelated
+  edit or restore sends the version back to review.
+
+The admin read also exposes these updates in `coverage --details`. The signed evidence and
+archived decisions stay unchanged. Before enabling any future enforcement, require another
+fresh upstream check at action time. The current final HEAD runs inside the sweep.
+
 ### Preview MCPB cleanup
 
 Run `python3 tools/admin/moderation.py bundle-preview` with the same admin credentials as

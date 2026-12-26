@@ -11,17 +11,17 @@ import (
 	"github.com/modelcontextprotocol/registry/pkg/model"
 )
 
-// One preview per listing version. Never turn bundle checks into decisions,
+// Group by listing version and artifact kind. Never turn checks into decisions,
 // even if all existing moderation switches are enabled.
-func (v *sweepVerifier) checkBundles(ctx context.Context, plan *database.SweepPreview, budget int) []database.CoverageCheck {
-	type version struct{ server, version string }
+func (v *sweepVerifier) checkArtifacts(ctx context.Context, plan *database.SweepPreview, budget int) []database.CoverageCheck {
+	type version struct{ server, version, kind string }
 	groups := map[version][]int{}
 	var order []version
 	for i, o := range plan.Coverage.Issues {
-		if o.RegistryType != model.RegistryTypeMCPB || o.Reason != "missing-release" || o.Recommendation != "review-alternatives" {
+		if (o.RegistryType != model.RegistryTypeMCPB && o.RegistryType != model.RegistryTypeOCI) || o.Reason != "missing-release" || o.Recommendation != "review-alternatives" {
 			continue
 		}
-		key := version{o.Server, o.Version}
+		key := version{o.Server, o.Version, o.RegistryType}
 		if len(groups[key]) == 0 {
 			order = append(order, key)
 		}
@@ -40,25 +40,32 @@ func (v *sweepVerifier) checkBundles(ctx context.Context, plan *database.SweepPr
 		if err != nil || !matchesObservation(entry, plan.Coverage.Issues[ids[0]]) {
 			continue
 		}
-		checks = append(checks, v.bundlePreview(entry, plan.Coverage, ids))
+		checks = append(checks, v.artifactPreview(entry, plan.Coverage, ids))
 	}
 	return checks
 }
 
-func (v *sweepVerifier) bundlePreview(entry *apiv0.ServerResponse, c *malware.Coverage, ids []int) database.CoverageCheck {
-	out := database.CoverageCheck{Issue: ids[0], BundleIssues: ids, Recommendation: previewReview, Reason: "Unverified alternative or changed listing"}
+func (v *sweepVerifier) artifactPreview(entry *apiv0.ServerResponse, c *malware.Coverage, ids []int) database.CoverageCheck {
+	out := database.CoverageCheck{Issue: ids[0], Recommendation: previewReview, Reason: "Unverified alternative or changed listing"}
+	first := c.Issues[ids[0]]
+	image := first.RegistryType == model.RegistryTypeOCI
+	if image {
+		out.ImageIssues = ids
+	} else {
+		out.BundleIssues = ids
+	}
 	remaining := entry.Server
 	remaining.Packages = nil
 	missing := map[[2]string]bool{}
 	for _, id := range ids {
 		o := c.Issues[id]
-		if !matchesObservation(entry, o) {
+		if !matchesObservation(entry, o) || image && o.ImageControl == "" {
 			return out
 		}
 		missing[[2]string{o.Identifier, o.Pin}] = true
 	}
 	for i, p := range entry.Server.Packages {
-		if p.RegistryType == model.RegistryTypeMCPB && missing[[2]string{p.Identifier, p.Version}] && p.RegistryBaseURL == "" {
+		if p.RegistryType == first.RegistryType && missing[[2]string{p.Identifier, p.Version}] && p.RegistryBaseURL == "" {
 			continue
 		}
 		remaining.Packages = append(remaining.Packages, p)
@@ -70,12 +77,7 @@ func (v *sweepVerifier) bundlePreview(entry *apiv0.ServerResponse, c *malware.Co
 		return out
 	}
 	if len(remaining.Packages) == 0 && len(remaining.Remotes) == 0 {
-		if remaining.WebsiteURL != "" {
-			out.Reason = c.Issues[ids[0]].WebsiteCheck.ReviewReason()
-			return out
-		}
-		out.Recommendation, out.Reason = previewHold, "All installation options are confirmed missing bundles"
-		return out
+		return soleArtifactPreview(entry, first, out)
 	}
 	_, out.HostedProtocols = database.HostedResults(entry, v.hosted)
 	if len(out.VerifiedPackages) == 0 && len(out.HostedProtocols) == 0 {
@@ -85,6 +87,23 @@ func (v *sweepVerifier) bundlePreview(entry *apiv0.ServerResponse, c *malware.Co
 		out.Reason = "Remaining listing failed validation"
 		return out
 	}
-	out.Recommendation, out.Reason = previewEdit, "Removing only the confirmed bundles preserves a verified installation option"
+	out.Recommendation, out.Reason = previewEdit, "Removing only the confirmed references preserves a verified installation option"
+	return out
+}
+
+func soleArtifactPreview(entry *apiv0.ServerResponse, first malware.Observation, out database.CoverageCheck) database.CoverageCheck {
+	if entry.Server.WebsiteURL != "" {
+		out.Reason = first.WebsiteCheck.ReviewReason()
+		return out
+	}
+	if first.RegistryType == model.RegistryTypeOCI {
+		if entry.Meta.Official.IsLatest || !first.OnlyOption || len(out.ImageIssues) != 1 || len(entry.Server.Packages) != 1 {
+			out.Reason = "Review current or multi-package listing manually"
+			return out
+		}
+		out.Recommendation, out.Reason = previewHold, "Historical version has only a missing tag confirmed against a healthy sibling in both sweeps"
+		return out
+	}
+	out.Recommendation, out.Reason = previewHold, "All installation options are confirmed missing bundles"
 	return out
 }

@@ -40,6 +40,9 @@ func checkWebsite(ctx context.Context, tr http.RoundTripper, raw string) malware
 	}
 	defer resp.Body.Close()
 	status := resp.StatusCode
+	if malware.UnambiguousNotFound(resp) {
+		return malware.WebsiteResult{Check: malware.WebsiteNotFound, Status: status}
+	}
 	if status == http.StatusUnauthorized {
 		return malware.WebsiteResult{Check: malware.WebsiteAuth, Status: status}
 	}
