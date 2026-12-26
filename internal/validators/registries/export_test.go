@@ -18,3 +18,11 @@ var (
 	ValidatePyPIPackage = validatePyPIPackage
 	ValidateNPMPackage  = validateNPMPackage
 )
+
+// ResetNuGetServiceIndexCache drops the cached NuGet service index so a test can
+// exercise the index fetch itself, whatever ran before it.
+func ResetNuGetServiceIndexCache() {
+	cacheMu.Lock()
+	defer cacheMu.Unlock()
+	clear(serviceIndexCache)
+}
