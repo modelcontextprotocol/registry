@@ -598,7 +598,16 @@ func (db *PostgreSQL) ListRestoreCandidates(ctx context.Context, tx pgx.Tx, name
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, pgx.RowToStructByPos[RestoreCandidate])
+	// Bound the JSON decoded into memory, independently of the number of
+	// versions. The locked metadata-only recheck never fetches these bytes.
+	remaining := 4 << 20
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (RestoreCandidate, error) {
+		remaining -= len(row.RawValues()[3])
+		if remaining < 0 {
+			return RestoreCandidate{}, errors.New("restore exceeds 4 MiB of version data; restore individual versions first")
+		}
+		return pgx.RowToStructByPos[RestoreCandidate](row)
+	})
 }
 
 // ListVersionMetadata includes deleted versions for the all-deleted fallback.

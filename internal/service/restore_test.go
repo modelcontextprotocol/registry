@@ -3,6 +3,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -137,6 +138,45 @@ func TestRestoreChecksAllHoldsBeforeValidation(t *testing.T) {
 	require.ErrorIs(t, err, database.ErrModerationHold)
 	change.Moderator = true
 	_, err = svc.UpdateAllVersionsStatus(t.Context(), held.Server.Name, change)
+	require.ErrorContains(t, err, "unsupported registry type")
+	require.Zero(t, db.transactions)
+}
+
+func TestRestoreLinksAndBulkLimits(t *testing.T) {
+	row := &apiv0.ServerResponse{
+		Server: apiv0.ServerJSON{Name: "com.example/server", Version: "1.0.0", WebsiteURL: "http://example.org"},
+		Meta:   apiv0.ResponseMeta{Official: &apiv0.RegistryExtensions{Status: model.StatusDeleted}},
+	}
+	db := &restoreDB{rows: []*apiv0.ServerResponse{row}}
+	cfg := &config.Config{}
+	svc := NewRegistryService(db, cfg)
+	change := &StatusChangeRequest{NewStatus: model.StatusActive}
+	_, err := svc.UpdateServerStatus(t.Context(), row.Server.Name, row.Server.Version, change)
+	require.ErrorContains(t, err, "websiteUrl")
+	row.Server.WebsiteURL = "https://example.org"
+	row.Server.Icons = []model.Icon{{Src: "http://example.org/icon.png"}}
+	_, err = svc.UpdateAllVersionsStatus(t.Context(), row.Server.Name, change)
+	require.ErrorContains(t, err, "icon src")
+	row.Server.Icons = nil
+	cfg.EnableRegistryValidation = true
+	// Each version is individually within the package limit. Reject the
+	// whole batch before the first package lookup or any transaction.
+	db.rows = nil
+	for i := range 65 {
+		v := *row
+		v.Server.Version = fmt.Sprintf("1.0.%d", i)
+		v.Server.Packages = []model.Package{{Identifier: "demo"}}
+		db.rows = append(db.rows, &v)
+	}
+	_, err = svc.UpdateAllVersionsStatus(t.Context(), row.Server.Name, change)
+	require.ErrorContains(t, err, "restore individual versions")
+	// The limit is checked before work, and an error releases the slot.
+	impl := svc.(*registryServiceImpl)
+	require.True(t, impl.bulkRestore.TryLock())
+	defer impl.bulkRestore.Unlock()
+	_, err = svc.UpdateAllVersionsStatus(t.Context(), row.Server.Name, change)
+	require.ErrorIs(t, err, ErrRestoreBusy)
+	_, err = svc.UpdateServerStatus(t.Context(), row.Server.Name, db.rows[0].Server.Version, change)
 	require.ErrorContains(t, err, "unsupported registry type")
 	require.Zero(t, db.transactions)
 }

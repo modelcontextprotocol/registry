@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -122,8 +123,9 @@ func apiVersionFromContext(ctx context.Context) string {
 
 // registryServiceImpl implements the RegistryService interface using our Database
 type registryServiceImpl struct {
-	db  database.Database
-	cfg *config.Config
+	db          database.Database
+	cfg         *config.Config
+	bulkRestore sync.Mutex
 }
 
 // NewRegistryService creates a new registry service with the provided database
@@ -406,9 +408,12 @@ func (s *registryServiceImpl) validateWrite(ctx context.Context, req apiv0.Serve
 	return validators.ValidateWriteRequest(ctx, req, cfg, skip)
 }
 
-// A status-only restore has no submission handler to enforce local URL rules.
-// With registry validation enabled, validateWrite already checks these URLs.
+// Status-only restores have no submission handler. Always check displayed
+// links and keep the offline remote policy when outbound checks are off.
 func (s *registryServiceImpl) validateRestore(ctx context.Context, req apiv0.ServerJSON) error {
+	if err := validators.ValidateRestoreLinks(&req); err != nil {
+		return err
+	}
 	if err := s.validateWrite(ctx, req, false); err != nil {
 		return err
 	}
@@ -518,6 +523,45 @@ func (s *registryServiceImpl) statusTargets(ctx context.Context, tx pgx.Tx, name
 	return []*apiv0.ServerResponse{row}, nil
 }
 
+func (s *registryServiceImpl) checkRestores(ctx context.Context, rows []database.RestoreCandidate, checked map[string]time.Time) error {
+	bulk := len(rows) > 1 && s.cfg.EnableRegistryValidation
+	// Limit only the external validation phase. Do not hold a database lock
+	// or make a normal publish, withdrawal or single restore wait for a batch.
+	if bulk {
+		if !s.bulkRestore.TryLock() {
+			return ErrRestoreBusy
+		}
+		defer s.bulkRestore.Unlock()
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+	}
+	var budget validators.RestoreBudget
+	for _, row := range rows {
+		if row.Server == nil {
+			return fmt.Errorf("cannot restore version %s: missing server data", row.Version)
+		}
+		if bulk {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := budget.Add(row.Server, s.cfg); err != nil {
+				return fmt.Errorf("cannot restore version %s: %w", row.Version, err)
+			}
+		}
+	}
+	for _, row := range rows {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := s.validateRestore(ctx, *row.Server); err != nil {
+			return fmt.Errorf("cannot restore version %s: %w", row.Version, err)
+		}
+		checked[row.Version] = row.UpdatedAt
+	}
+	return ctx.Err()
+}
+
 // Run publication checks before taking the publish lock or holding a database
 // connection. Only versions becoming visible again need to be revalidated.
 func (s *registryServiceImpl) changeStatus(ctx context.Context, name string, version *string, change *StatusChangeRequest) ([]*apiv0.ServerResponse, error) {
@@ -527,17 +571,8 @@ func (s *registryServiceImpl) changeStatus(ctx context.Context, name string, ver
 		if err != nil {
 			return nil, err
 		}
-		for _, row := range rows {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			if row.Server == nil {
-				return nil, fmt.Errorf("cannot restore version %s: missing server data", row.Version)
-			}
-			if err := s.validateRestore(ctx, *row.Server); err != nil {
-				return nil, fmt.Errorf("cannot restore version %s: %w", row.Version, err)
-			}
-			checked[row.Version] = row.UpdatedAt
+		if err := s.checkRestores(ctx, rows, checked); err != nil {
+			return nil, err
 		}
 	}
 

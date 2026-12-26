@@ -3,6 +3,7 @@ package validators
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -131,8 +132,9 @@ func ValidateServerJSON(serverJSON *apiv0.ServerJSON, opts ValidationOptions) *V
 	}
 
 	// Validate all remotes
+	var budget templateBudget
 	for i, remote := range serverJSON.Remotes {
-		remoteResult := validateRemoteTransport(ctx.Field("remotes").Index(i), &remote, opts.AllowPrivateRemoteURLs)
+		remoteResult := validateRemoteTransport(ctx.Field("remotes").Index(i), &remote, opts.AllowPrivateRemoteURLs, &budget)
 		result.Merge(remoteResult)
 	}
 
@@ -650,7 +652,7 @@ func validatePackageTransport(ctx *ValidationContext, transport *model.Transport
 }
 
 // validateRemoteTransport validates a remote transport with optional templating
-func validateRemoteTransport(ctx *ValidationContext, obj *model.Transport, allowPrivate bool) *ValidationResult {
+func validateRemoteTransport(ctx *ValidationContext, obj *model.Transport, allowPrivate bool, budget *templateBudget) *ValidationResult {
 	result := &ValidationResult{Valid: true, Issues: []ValidationIssue{}}
 
 	// Validate transport type is supported - remotes only support streamable-http and sse
@@ -666,7 +668,7 @@ func validateRemoteTransport(ctx *ValidationContext, obj *model.Transport, allow
 				"remote-transport-url-required",
 			)
 			result.AddIssue(issue)
-		} else if !validateRemoteTransportURL(obj, allowPrivate) {
+		} else if _, ok := checkRemoteTransportURL(obj, allowPrivate, budget); !ok {
 			issue := NewValidationIssueFromError(
 				ValidationIssueTypeSemantic,
 				ctx.Field("url").String(),
@@ -774,6 +776,35 @@ func validateWritePreflight(req *apiv0.ServerJSON, opts ValidationOptions, mode 
 	}
 
 	return preflight, result
+}
+
+// ValidateRestoreLinks applies current link rules without requiring old
+// listings to adopt a newer schema or change unrelated metadata.
+func ValidateRestoreLinks(req *apiv0.ServerJSON) error {
+	ctx := &ValidationContext{}
+	if err := validateWebsiteURL(ctx.Field("websiteUrl"), req.WebsiteURL).FirstError(); err != nil {
+		return err
+	}
+	return validateIcons(ctx.Field("icons"), req.Icons).FirstError()
+}
+
+// RestoreBudget counts work across versions before starting external checks.
+// Allow four full submissions worth of package checks and DNS lookups.
+type RestoreBudget struct {
+	packages, hosts int
+}
+
+func (b *RestoreBudget) Add(req *apiv0.ServerJSON, cfg *config.Config) error {
+	plan, result := validateWritePreflight(req, ValidationOptions{}.WithConfig(cfg), stopAtFirstIssue)
+	if err := result.FirstError(); err != nil {
+		return err
+	}
+	b.packages += len(plan.ownershipIndices)
+	b.hosts += len(plan.remoteTargets)
+	if b.packages > 4*maxPackageOwnershipChecks || b.hosts > 4*maxRemoteHostLookupsPerRequest {
+		return errors.New("too many external checks for one restore; restore individual versions first")
+	}
+	return nil
 }
 
 // ValidateWriteRequest runs all write-time checks shared by publish, edit, and import.
