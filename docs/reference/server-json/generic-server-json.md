@@ -824,3 +824,46 @@ This example demonstrates URL templating for local/package servers, where variab
 ```
 
 The `{--port}` variable in the URL references the `--port` argument `name` from packageArguments. For positional arguments, an argument with the `valueHint` of `port` could similarly be referenced as `{port}`. When the package runs with `--port 8080`, the URL becomes `http://localhost:8080/mcp`.
+
+### Server Declaring Whether It Can Move Money
+
+The optional `moneyMovement` object lets a publisher state whether the server's tools can move money: create a payment, transfer, refund, card charge or crypto transfer. `grade` is the strongest money action the server can take without a human signature; `keyHolder` and `limitEnforcedBy` describe what happens once someone signs. A server.json without `moneyMovement` is read as `unknown`, never as `none`.
+
+This example is a remote wallet server whose tools only return payment links that the person opens and confirms with their own key:
+
+```json
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.modelcontextprotocol.anonymous/wallet-links",
+  "description": "Creates payment request links that the user confirms in their own wallet",
+  "title": "Wallet Links",
+  "version": "1.0.0",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://wallet-links.anonymous.modelcontextprotocol.io/mcp"
+    }
+  ],
+  "moneyMovement": {
+    "grade": "link",
+    "keyHolder": "user"
+  }
+}
+```
+
+How some common cases map:
+
+| Server | `grade` | `keyHolder` | `limitEnforcedBy` |
+|---|---|---|---|
+| Returns a payment link that the person opens and confirms in their own wallet | `link` | `user` | |
+| Prepares an unsigned transaction; once the user signs, a smart contract settles it and enforces the split | `proposes` | `user` | `chain` |
+| Signs and settles with an agent key that an on-chain grant limits (per-payment cap, daily cap, allowed recipients, expiry) | `settles` | `agent` | `chain` |
+| Charges a stored card with no spending limit | `settles` | `server` | `none` |
+| Cancels an unpaid order but cannot charge, refund or create a payment link | `none` | | |
+| Reads a ledger and proposes postings; an approval policy set by the company decides which postings wait for a person; no tool can create or prepare a payment | `none` | | |
+
+`moneyMovement` and the tool annotations answer different questions. The order-cancelling server above is `none` and still has a tool with `readOnlyHint: false`. In the other direction, a `link` or `proposes` tool can be `readOnlyHint: true`, because it changes no server state, and still be the most consequential call in a session. A client that needs both properties checks both.
+
+`none` does not mean a client may call the server unattended. Whether a person must approve a binding step before it commits is a separate question: the ledger above is `none`, and its approval policy, not this field, decides which postings wait for a person. Another `none` server may commit changes on its own. If the ledger's tool could prepare a payment for a person to sign, it would be `proposes`.
+
+Read `grade` first; `keyHolder` and `limitEnforcedBy` add detail to it. On a `proposes` server, `limitEnforcedBy: chain` describes what happens after the person signs. It does not limit what the server can propose, and it does not mean a client may call the server unattended.
