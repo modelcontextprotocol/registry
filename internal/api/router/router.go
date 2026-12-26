@@ -247,11 +247,12 @@ func NewHumaAPI(cfg *config.Config, registry service.RegistryService, mux *http.
 			// XHRs to whichever target the operator picks. Constraining
 			// connect-src would silently break that affordance. The other
 			// directives still meaningfully limit the page's attack surface.
+			// Server cards load publisher-hosted HTTPS icons with no referrer.
 			w.Header().Set("Content-Security-Policy",
 				"default-src 'self'; "+
 					"script-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com; "+
 					"style-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com; "+
-					"img-src 'self' data:; "+
+					"img-src 'self' data: https:; "+
 					"connect-src *; "+
 					"frame-ancestors 'none'; "+
 					"base-uri 'self'; "+
