@@ -256,59 +256,23 @@ func addValidationError(result *ValidationResult, validationErr *jsonschema.Vali
 
 // ConvertJSONPointerToBracketNotation converts a JSON Pointer path (RFC 6901) to bracket notation
 // format to match the format used by semantic validation (ValidationContext).
-// The transformation includes:
-// 1. Remove leading slash from JSON Pointer format
-// 2. Convert path separators from "/" to "."
-// 3. Convert numeric array indices from dot notation to bracket notation
 // Example: "/packages/0/transport" -> "packages[0].transport"
 // Example: "/0/name" -> "[0].name"
 // Example: "/packages/0/transport/1/url" -> "packages[0].transport[1].url"
 func ConvertJSONPointerToBracketNotation(jsonPointer string) string {
-	if jsonPointer == "" {
-		return ""
-	}
-
-	// Step 1: Convert JSON Pointer to dot notation (remove leading slash, convert / to .)
-	path := strings.TrimPrefix(jsonPointer, "/")
-	path = strings.ReplaceAll(path, "/", ".")
-
-	// Step 2: Convert dot notation array indices to bracket notation
-	if path == "" {
-		return ""
-	}
-
-	parts := strings.Split(path, ".")
 	var result strings.Builder
-
-	for i, part := range parts {
-		// Check if part is a pure number (array index)
+	for i, part := range strings.Split(strings.TrimPrefix(jsonPointer, "/"), "/") {
 		if _, err := strconv.Atoi(part); err == nil {
-			// It's a numeric index - use bracket notation
 			fmt.Fprintf(&result, "[%s]", part)
-			// Add dot after bracket if next part exists and is a field name (not a number)
-			if i < len(parts)-1 {
-				nextPart := parts[i+1]
-				if _, err := strconv.Atoi(nextPart); err != nil {
-					// Next part is a field name, add dot separator
-					result.WriteString(".")
-				}
-				// If next part is a number, no dot needed (brackets will connect: [0][1])
-			}
-		} else {
-			// It's a field name
-			// Add dot separator before field name if previous part was also a field name
-			if i > 0 {
-				prevPart := parts[i-1]
-				if _, err := strconv.Atoi(prevPart); err != nil {
-					// Previous was not a number (it's a field), need dot separator
-					result.WriteString(".")
-				}
-				// If previous was a number, brackets already written, dot added after bracket above
-			}
-			result.WriteString(part)
+			continue
 		}
+		if i > 0 {
+			result.WriteByte('.')
+		}
+		// Decode after splitting, and decode ~1 first so ~01 stays a literal ~1.
+		part = strings.ReplaceAll(part, "~1", "/")
+		result.WriteString(strings.ReplaceAll(part, "~0", "~"))
 	}
-
 	return result.String()
 }
 
