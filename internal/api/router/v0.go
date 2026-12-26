@@ -6,37 +6,41 @@ import (
 
 	v0 "github.com/modelcontextprotocol/registry/internal/api/handlers/v0"
 	v0auth "github.com/modelcontextprotocol/registry/internal/api/handlers/v0/auth"
+	"github.com/modelcontextprotocol/registry/internal/auth"
 	"github.com/modelcontextprotocol/registry/internal/config"
+	"github.com/modelcontextprotocol/registry/internal/database"
 	"github.com/modelcontextprotocol/registry/internal/service"
 	"github.com/modelcontextprotocol/registry/internal/telemetry"
 )
 
-func RegisterV0Routes(
-	api huma.API, cfg *config.Config, registry service.RegistryService, metrics *telemetry.Metrics, versionInfo *v0.VersionBody,
+// APIVersionPrefixes lists the supported versioned route prefixes.
+var APIVersionPrefixes = []string{"/v0", "/v0.1"}
+
+func registerVersionedRoutes(
+	api huma.API, pathPrefix string, cfg *config.Config, registry service.RegistryService, metrics *telemetry.Metrics, versionInfo *v0.VersionBody, blocks database.ModerationStore,
 ) {
-	v0.RegisterHealthEndpoint(api, "/v0", cfg, metrics)
-	v0.RegisterPingEndpoint(api, "/v0")
-	v0.RegisterVersionEndpoint(api, "/v0", versionInfo)
-	v0.RegisterServersEndpoints(api, "/v0", registry)
-	v0.RegisterEditEndpoints(api, "/v0", registry, cfg)
-	v0.RegisterStatusEndpoints(api, "/v0", registry, cfg)
-	v0.RegisterAllVersionsStatusEndpoints(api, "/v0", registry, cfg)
-	v0auth.RegisterAuthEndpoints(api, "/v0", cfg)
-	v0.RegisterPublishEndpoint(api, "/v0", registry, cfg)
-	v0.RegisterValidateEndpoint(api, "/v0")
+	manager := auth.NewRegistryJWTManager(cfg, blocks)
+	v0.RegisterModerationEndpoints(api, pathPrefix, manager, blocks)
+	v0.RegisterSweepPreview(api, pathPrefix, manager, blocks, registry, cfg)
+	v0.RegisterPackageRemoval(api, pathPrefix, manager, registry, cfg)
+	v0.RegisterNamespaceBlockEndpoints(api, pathPrefix, manager, blocks)
+	v0.RegisterHealthEndpoint(api, pathPrefix, cfg, metrics)
+	v0.RegisterPingEndpoint(api, pathPrefix)
+	v0.RegisterVersionEndpoint(api, pathPrefix, versionInfo)
+	v0.RegisterServersEndpoints(api, pathPrefix, registry, cfg.PreparedListingJSON)
+	v0.RegisterEditEndpoints(api, pathPrefix, registry, cfg, manager)
+	v0.RegisterStatusEndpoints(api, pathPrefix, registry, manager)
+	v0.RegisterAllVersionsStatusEndpoints(api, pathPrefix, registry, manager)
+	v0auth.RegisterAuthEndpoints(api, pathPrefix, cfg, manager)
+	v0.RegisterPublishEndpoint(api, pathPrefix, registry, cfg, manager)
+	v0.RegisterValidateEndpoint(api, pathPrefix, cfg)
 }
 
-func RegisterV0_1Routes(
-	api huma.API, cfg *config.Config, registry service.RegistryService, metrics *telemetry.Metrics, versionInfo *v0.VersionBody,
+// RegisterRoutes registers all endpoints across every supported API version prefix.
+func RegisterRoutes(
+	api huma.API, cfg *config.Config, registry service.RegistryService, metrics *telemetry.Metrics, versionInfo *v0.VersionBody, blocks database.ModerationStore,
 ) {
-	v0.RegisterHealthEndpoint(api, "/v0.1", cfg, metrics)
-	v0.RegisterPingEndpoint(api, "/v0.1")
-	v0.RegisterVersionEndpoint(api, "/v0.1", versionInfo)
-	v0.RegisterServersEndpoints(api, "/v0.1", registry)
-	v0.RegisterEditEndpoints(api, "/v0.1", registry, cfg)
-	v0.RegisterStatusEndpoints(api, "/v0.1", registry, cfg)
-	v0.RegisterAllVersionsStatusEndpoints(api, "/v0.1", registry, cfg)
-	v0auth.RegisterAuthEndpoints(api, "/v0.1", cfg)
-	v0.RegisterPublishEndpoint(api, "/v0.1", registry, cfg)
-	v0.RegisterValidateEndpoint(api, "/v0.1")
+	for _, prefix := range APIVersionPrefixes {
+		registerVersionedRoutes(api, prefix, cfg, registry, metrics, versionInfo, blocks)
+	}
 }

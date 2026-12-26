@@ -1,6 +1,21 @@
 name: Deploy to Production
 
 on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Preview main, or retry a failed apply on main
+        type: choice
+        options: [preview, apply]
+        default: preview
+      preview_image_tag:
+        description: Optional release image tag to preview (e.g. 1.8.16)
+        type: string
+      preview_usage_phase:
+        description: Usage job identity phase to preview
+        type: choice
+        options: [unchanged, prepare, cutover, keyless]
+        default: unchanged
   push:
     branches:
       - main
@@ -23,21 +38,24 @@ jobs:
       cancel-in-progress: false
     steps:
       - name: Checkout code
-        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
 
       - name: Setup Go
-        uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version: 'stable'
           cache: true
+          cache-dependency-path: |
+            deploy/go.sum
+            .github/workflows/deploy-production.yml
 
       - name: Setup Pulumi
-        uses: pulumi/actions@8e5e406f4007fca908480587cb9893c07090f58d
+        uses: pulumi/actions@0ce33695f880624d4f27bd6db25e680c7df4d551
         with:
           pulumi-version: ${{ env.PULUMI_VERSION }}
 
       - name: Authenticate to Google Cloud
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77
         with:
           credentials_json: ${{ secrets.GCP_PROD_SERVICE_ACCOUNT_KEY }}
 
@@ -47,10 +65,50 @@ jobs:
           project_id: mcp-registry-prod
           install_components: gke-gcloud-auth-plugin
 
+      - name: Verify GKE authentication
+        env:
+          # setup-gcloud already imports this job's service account. The file
+          # override loader crashes in config-helper (missing private_key_id).
+          CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE: ""
+        run: |
+          # Discard credential output; fail before building if token acquisition fails.
+          gcloud auth print-access-token > /dev/null
+          gke-gcloud-auth-plugin > /dev/null
+
       - name: Deploy to Production
         working-directory: ./deploy
         env:
           PULUMI_PROD_PASSPHRASE: ${{ secrets.PULUMI_PROD_PASSPHRASE }}
+          CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE: ""
+          DEPLOY_OPERATION: ${{ inputs.operation }}
+          PREVIEW_IMAGE_TAG: ${{ inputs.preview_image_tag }}
+          PREVIEW_USAGE_PHASE: ${{ inputs.preview_usage_phase }}
         run: |
-          echo "$PULUMI_PROD_PASSPHRASE" > passphrase.prod.txt
-          make prod-up
+          umask 077
+          trap 'rm -f passphrase.prod.txt' EXIT
+          printf '%s' "$PULUMI_PROD_PASSPHRASE" > passphrase.prod.txt
+          export PULUMI_CONFIG_PASSPHRASE_FILE="$PWD/passphrase.prod.txt"
+          mode="${DEPLOY_OPERATION:-apply}"
+          phase="${PREVIEW_USAGE_PHASE:-unchanged}"
+          if [[ -n "$PREVIEW_IMAGE_TAG" || "$phase" != unchanged ]]; then
+            [[ "$GITHUB_REF" == refs/heads/main && "$mode" == preview ]] || exit 1
+            [[ -z "$PREVIEW_IMAGE_TAG" || "$PREVIEW_IMAGE_TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+            case "$phase" in unchanged|prepare|cutover|keyless) ;; *) exit 1 ;; esac
+            # Edit only the runner's stack file using the two reviewed inputs.
+            export PULUMI_BACKEND_URL=gs://mcp-registry-prod-pulumi-state
+            if [[ -n "$PREVIEW_IMAGE_TAG" ]]; then
+              pulumi config set mcp-registry:imageTag "$PREVIEW_IMAGE_TAG" --stack gcpProd --plaintext
+            fi
+            if [[ "$phase" != unchanged ]]; then
+              pulumi config set mcp-registry:usageIdentityPhase "$phase" --stack gcpProd --plaintext
+            fi
+          fi
+          if [ "$mode" = "apply" ]; then
+            if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+              echo "Production apply requires main."
+              exit 1
+            fi
+            make prod-up
+          else
+            make prod-preview
+          fi

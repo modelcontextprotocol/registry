@@ -13,6 +13,18 @@ While the [generic server.json format](./generic-server-json.md) defines the bas
 - **Restricted registry base urls** - Packages are from trusted public registries
 - **`_meta` namespace restrictions** - Restricted to `publisher` key only
 
+## Installation or connection information
+
+Each published version and each full edit must provide at least one package in `packages`, one endpoint in `remotes`, or an HTTPS `websiteUrl`. For an embedded server or one that requires manual setup, both arrays may be omitted. Use `websiteUrl` to point users to instructions for enabling or connecting to the server. See the [custom installation example](./generic-server-json.md#server-with-custom-installation-path).
+
+## Size limits for publishing and editing
+
+A submitted server version may use up to 131,072 bytes (128 KiB). The registry measures the compact JSON encoding of the decoded `ServerJSON`, including publisher-provided metadata and JSON escaping. Request whitespace and registry-managed response metadata are outside this measurement.
+
+Each string in `packages` and `remotes` may use up to 4,096 UTF-8 bytes before JSON escaping. This includes transport URLs, header and environment inputs, package and runtime arguments, variable names and definitions, and individual choices. Existing field-specific limits and the 4,096-byte limit on the entire publisher-provided extension also apply.
+
+These limits apply to publish and full edit requests even when external registry validation is disabled. Existing versions remain readable under their usual visibility rules. A full edit of an oversized version must bring the submitted record within both limits. Status-only updates, including moderation, can still operate on the stored version.
+
 ## Namespace Authentication
 
 Publishers must prove ownership of their namespace. For example to publish to `com.example/server`, the publisher must prove they own the `example.com` domain.
@@ -23,7 +35,7 @@ See the [publishing guide](../../modelcontextprotocol-io/quickstart.mdx) for aut
 
 All packages must include metadata proving the publisher owns them. This prevents impersonation and ensures authenticity (see more reasoning in [#96](https://github.com/modelcontextprotocol/registry/issues/96)).
 
-For detailed verification requirements for each registry type, see the [publishing guide](../../modelcontextprotocol-io/quickstart.mdx).
+For detailed verification requirements for each registry type, see [package types](../../modelcontextprotocol-io/package-types.mdx), which has an "Ownership Verification" section per registry.
 
 ## Restricted Registry Base URLs
 
@@ -33,6 +45,7 @@ Only trusted public registries are supported. Private registries and alternative
 - **NPM**: `https://registry.npmjs.org` only
 - **PyPI**: `https://pypi.org` only
 - **NuGet**: `https://api.nuget.org/v3/index.json` only
+- **Cargo**: `https://crates.io` only
 - **Docker/OCI**:
   - Docker Hub (`docker.io`)
   - GitHub Container Registry (`ghcr.io`)
@@ -100,7 +113,7 @@ The `_meta` field in `server.json` is **different** from the `_meta` field retur
   - `status`: Server lifecycle status (active, deprecated, deleted)
   - `publishedAt`: When the server was first published
   - `updatedAt`: When the server was last updated
-  - `isLatest`: Whether this is the latest version
+  - `isLatest`: Whether this is the latest version. Deprecation does not, by itself, remove this flag; clients must check `status` separately to determine whether the version is active.
 
 **Example: What you publish (server.json)**
 

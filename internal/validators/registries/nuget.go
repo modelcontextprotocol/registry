@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	apiv0 "github.com/modelcontextprotocol/registry/pkg/api/v0"
 	"github.com/modelcontextprotocol/registry/pkg/model"
 )
 
@@ -51,6 +52,9 @@ type ReadmeState int
 const (
 	ValidReadme ReadmeState = iota
 	InvalidReadme
+	// GluedReadme: the literal token is present but glued to a trailing character
+	// (so the boundary-anchored match rejected it as a prefix of a longer name).
+	GluedReadme
 	NoReadme
 )
 
@@ -98,7 +102,9 @@ func ValidateNuGet(ctx context.Context, pkg model.Package, serverName string) er
 	case ValidReadme:
 		return nil
 	case InvalidReadme:
-		return fmt.Errorf("NuGet package '%s' ownership validation for version %s failed. The server name '%s' must appear as 'mcp-name: %s' in the package README. Add it to your README and publish a new package version", pkg.Identifier, pkg.Version, serverName, serverName)
+		return failuref(model.RegistryTypeNuGet, apiv0.PackageOwnershipFailed, "NuGet package '%s' ownership validation for version %s failed. The server name '%s' must appear as 'mcp-name: %s' in the package README. Add it to your README and publish a new package version", pkg.Identifier, pkg.Version, serverName, serverName)
+	case GluedReadme:
+		return failuref(model.RegistryTypeNuGet, apiv0.PackageOwnershipFailed, "NuGet package '%s' ownership validation for version %s failed: found 'mcp-name: %s' in the README, but it is immediately followed by another character rather than a boundary. The token must be followed by a space, newline, an HTML tag, or a comment close ('-->') — put it on its own line and publish a new package version", pkg.Identifier, pkg.Version, serverName)
 	case NoReadme:
 		// Continue to check if package exists
 	default:
@@ -112,11 +118,11 @@ func ValidateNuGet(ctx context.Context, pkg model.Package, serverName string) er
 
 	switch existenceState {
 	case PackageIDNotFound:
-		return fmt.Errorf("NuGet package '%s' does not exist in the registry. If you recently published the package for the first time, wait for validation to complete", pkg.Identifier)
+		return failuref(model.RegistryTypeNuGet, apiv0.PackageInvalid, "NuGet package '%s' does not exist in the registry. If you recently published the package for the first time, wait for validation to complete", pkg.Identifier)
 	case PackageExistsVersionMissing:
-		return fmt.Errorf("NuGet package '%s' exists but version %s does not exist in the registry. If you recently published the version, wait for validation to complete", pkg.Identifier, pkg.Version)
+		return failuref(model.RegistryTypeNuGet, apiv0.PackageVersionNotFound, "NuGet package '%s' exists but version %s does not exist in the registry. If you recently published the version, wait for validation to complete", pkg.Identifier, pkg.Version)
 	case PackageAndVersionExist:
-		return fmt.Errorf("NuGet package '%s' ownership validation for version %s failed because it does not have an embedded README. Add one to your package and publish a new version", pkg.Identifier, pkg.Version)
+		return failuref(model.RegistryTypeNuGet, apiv0.PackageOwnershipFailed, "NuGet package '%s' ownership validation for version %s failed because it does not have an embedded README. Add one to your package and publish a new version", pkg.Identifier, pkg.Version)
 	default:
 		return fmt.Errorf("unexpected package existence state: %d", existenceState)
 	}
@@ -211,8 +217,10 @@ func validateReadme(ctx context.Context, serverName, lowerID, lowerVersion strin
 	}
 
 	// Replace placeholders in the template. PathEscape both the id and version
-	// so a publisher cannot smuggle "/" / ".." through the template into a
-	// fetch against an unrelated package's README.
+	// so a publisher cannot add path segments with "/". A bare "." or ".." is
+	// left as is; the write preflight in ValidateWriteRequest rejects those,
+	// including a version that is only "." or ".." once build metadata is
+	// dropped, before this runs.
 	readmeURL := strings.ReplaceAll(readmeURLTemplate, "{lower_id}", url.PathEscape(lowerID))
 	readmeURL = strings.ReplaceAll(readmeURL, "{lower_version}", url.PathEscape(lowerVersion))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, readmeURL, nil)
@@ -237,10 +245,13 @@ func validateReadme(ctx context.Context, serverName, lowerID, lowerVersion strin
 
 		readmeContent := string(readmeBytes)
 
-		// Check for mcp-name: format (more specific)
-		mcpNamePattern := "mcp-name: " + serverName
-		if strings.Contains(readmeContent, mcpNamePattern) {
-			return ValidReadme, nil // Found as mcp-name: format
+		// Check for the mcp-name: <server-name> ownership token (boundary-anchored
+		// to avoid prefix confusion — see containsMCPNameToken).
+		if containsMCPNameToken(readmeContent, serverName) {
+			return ValidReadme, nil
+		}
+		if _, glued := mcpNameTokenGluedTrailing(readmeContent, serverName); glued {
+			return GluedReadme, nil
 		}
 
 		return InvalidReadme, nil
@@ -270,8 +281,9 @@ func validatePackageExists(ctx context.Context, lowerID, lowerVersion string, cl
 	}
 
 	// Fetch the package content index to check if package ID and version exist.
-	// PathEscape so an identifier that smuggles "/" or ".." cannot redirect
-	// the metadata fetch to a different package than the one being claimed.
+	// PathEscape encodes "/" so the identifier cannot add path segments. It
+	// leaves a bare "." or ".." as is; the write preflight in
+	// ValidateWriteRequest rejects those before this runs.
 	indexURL := fmt.Sprintf("%s/%s/index.json", strings.TrimRight(packageBaseURL, "/"), url.PathEscape(lowerID))
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, indexURL, nil)

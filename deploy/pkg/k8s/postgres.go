@@ -6,11 +6,14 @@ import (
 	"github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/helm/v3"
 	metav1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/meta/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi/config"
 
 	"github.com/modelcontextprotocol/registry/deploy/infra/pkg/providers"
 )
 
 // DeployPostgresDatabases deploys the CloudNative PostgreSQL operator and PostgreSQL cluster
+//
+//nolint:goconst // Keep Kubernetes and Helm schema keys literal.
 func DeployPostgresDatabases(ctx *pulumi.Context, cluster *providers.ProviderInfo, environment string) (*apiextensions.CustomResource, error) {
 	// Create cnpg-system namespace
 	cnpgNamespace, err := corev1.NewNamespace(ctx, "cnpg-system", &corev1.NamespaceArgs{
@@ -25,7 +28,7 @@ func DeployPostgresDatabases(ctx *pulumi.Context, cluster *providers.ProviderInf
 	// Install cloudnative-pg Helm chart
 	cloudNativePG, err := helm.NewChart(ctx, "cloudnative-pg", helm.ChartArgs{
 		Chart:   pulumi.String("cloudnative-pg"),
-		Version: pulumi.String("v0.26.0"),
+		Version: securityPatchVersion(ctx, "v0.26.0", "0.29.1"),
 		FetchArgs: helm.FetchArgs{
 			Repo: pulumi.String("https://cloudnative-pg.github.io/charts"),
 		},
@@ -41,6 +44,27 @@ func DeployPostgresDatabases(ctx *pulumi.Context, cluster *providers.ProviderInf
 	}
 
 	// Create PostgreSQL cluster
+	parameters := map[string]any{
+		"pg_stat_statements.track": "all",
+		"max_connections":          "200",
+	}
+	// Leave the PostgreSQL default in place unless this stack opts in. Changing
+	// shared_buffers requires a restart, including downtime for our singleton.
+	if sharedBuffers := config.New(ctx, "mcp-registry").Get("postgresSharedBuffers"); sharedBuffers != "" {
+		parameters["shared_buffers"] = sharedBuffers
+	}
+	// Keep existing stacks unchanged unless they opt into a tested CPU budget.
+	// This changes the container quota, not the node count or machine type.
+	cpuLimit := config.New(ctx, "mcp-registry").Get("postgresCPULimit")
+	if cpuLimit == "" {
+		cpuLimit = "1500m"
+	}
+
+	cpuRequest := config.New(ctx, "mcp-registry").Get("postgresCPURequest")
+	if cpuRequest == "" {
+		cpuRequest = "200m"
+	}
+
 	pgCluster, err := apiextensions.NewCustomResource(ctx, "registry-pg", &apiextensions.CustomResourceArgs{
 		ApiVersion: pulumi.String("postgresql.cnpg.io/v1"),
 		Kind:       pulumi.String("Cluster"),
@@ -53,25 +77,23 @@ func DeployPostgresDatabases(ctx *pulumi.Context, cluster *providers.ProviderInf
 			},
 		},
 		OtherFields: map[string]any{
-			"spec": map[string]any{
+			"spec": protectRegistryDatabase(ctx, map[string]any{
 				"instances": 1,
 				"enablePDB": false,
 				"storage": map[string]any{
 					"size": "50Gi",
 				},
-				// Explicit resource budget. PG was previously unlimited which made
-				// node-level OOM behaviour unpredictable. With max_connections=200
-				// the worst-case per-connection memory (~10–15MB each) plus
-				// shared_buffers and overhead lands around 3–4GiB; 4Gi limit gives
-				// headroom for query workspaces (work_mem) and OS-level effects.
+				// Bound memory use, but budget shared buffers, backend/query memory
+				// and file cache together when tuning. The request is a scheduling
+				// reservation, not a guarantee of headroom up to the 4Gi limit.
 				"resources": map[string]any{
 					"requests": map[string]any{
 						"memory": "512Mi",
-						"cpu":    "200m",
+						"cpu":    cpuRequest,
 					},
 					"limits": map[string]any{
 						"memory": "4Gi",
-						"cpu":    "1500m",
+						"cpu":    cpuLimit,
 					},
 				},
 				// Enable pg_stat_statements so we can attribute slow time to specific
@@ -88,10 +110,7 @@ func DeployPostgresDatabases(ctx *pulumi.Context, cluster *providers.ProviderInf
 				// headroom for future scale or burst.
 				"postgresql": map[string]any{
 					"shared_preload_libraries": []any{"pg_stat_statements"},
-					"parameters": map[string]any{
-						"pg_stat_statements.track": "all",
-						"max_connections":          "200",
-					},
+					"parameters":               parameters,
 				},
 				"bootstrap": map[string]any{
 					"initdb": map[string]any{
@@ -100,7 +119,7 @@ func DeployPostgresDatabases(ctx *pulumi.Context, cluster *providers.ProviderInf
 						},
 					},
 				},
-			},
+			}),
 		},
 	}, pulumi.Provider(cluster.Provider), pulumi.DependsOnInputs(cloudNativePG.Ready), pulumi.RetainOnDelete(true))
 	if err != nil {

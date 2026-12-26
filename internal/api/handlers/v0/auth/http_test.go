@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -91,7 +92,7 @@ func TestHTTPAuthHandler_ExchangeToken(t *testing.T) {
 	cfg := &config.Config{
 		JWTPrivateKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}
-	handler := auth.NewHTTPAuthHandler(cfg)
+	handler := auth.NewHTTPAuthHandler(cfg, intauth.NewJWTManager(cfg))
 
 	// Generate a test key pair
 	publicKey, privateKey, err := ed25519.GenerateKey(nil)
@@ -298,6 +299,57 @@ func TestDefaultHTTPKeyFetcher_FetchKey(t *testing.T) {
 	assert.Error(t, err)
 }
 
+// Regression test for #1625 ("HTTP authentication verification fails due to
+// unreachable verification endpoint"): the reported endpoint was reachable,
+// but a single transient fetch failure (`dial tcp <ip>:443: i/o timeout`)
+// failed the entire mcp-publisher login with 401. The token exchange must
+// recover from one transient verification-endpoint failure.
+func TestHTTPAuthHandler_ExchangeToken_RecoversFromTransientFetchFailure(t *testing.T) {
+	cfg := &config.Config{
+		JWTPrivateKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+	}
+	handler := auth.NewHTTPAuthHandler(cfg, intauth.NewJWTManager(cfg))
+
+	publicKey, privateKey, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+	proofRecord := fmt.Sprintf("v=MCPv1; k=ed25519; p=%s", base64.StdEncoding.EncodeToString(publicKey))
+
+	// The first request is answered by severing the connection before any
+	// response bytes — the deterministic equivalent of the issue's dial
+	// timeout; the endpoint is fully functional afterwards.
+	var requests int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if atomic.AddInt32(&requests, 1) == 1 {
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				t.Error("ResponseWriter does not support hijacking")
+				return
+			}
+			conn, _, hijackErr := hj.Hijack()
+			if hijackErr != nil {
+				t.Errorf("Hijack failed: %v", hijackErr)
+				return
+			}
+			_ = conn.Close() // simulate transient unreachability
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(proofRecord))
+	}))
+	defer srv.Close()
+
+	handler.SetFetcher(auth.NewDefaultHTTPKeyFetcherWithClient(newClientForTLSServer(t, srv)))
+
+	timestamp := time.Now().UTC().Format(time.RFC3339)
+	signedTimestamp := hex.EncodeToString(ed25519.Sign(privateKey, []byte(timestamp)))
+
+	result, err := handler.ExchangeToken(context.Background(), testDomain, timestamp, signedTimestamp)
+	require.NoError(t, err, "one transient verification-endpoint failure must not fail the whole login")
+	require.NotNil(t, result)
+	assert.NotEmpty(t, result.RegistryToken)
+	assert.Equal(t, int32(2), atomic.LoadInt32(&requests))
+}
+
 func TestDefaultHTTPKeyFetcher(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -420,7 +472,7 @@ func TestHTTPAuthHandler_Permissions(t *testing.T) {
 	cfg := &config.Config{
 		JWTPrivateKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}
-	handler := auth.NewHTTPAuthHandler(cfg)
+	handler := auth.NewHTTPAuthHandler(cfg, intauth.NewJWTManager(cfg))
 	jwtManager := intauth.NewJWTManager(cfg)
 
 	// Generate a test key pair
@@ -566,7 +618,7 @@ func TestHTTPAuthHandler_PermissionValidation(t *testing.T) {
 	cfg := &config.Config{
 		JWTPrivateKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}
-	handler := auth.NewHTTPAuthHandler(cfg)
+	handler := auth.NewHTTPAuthHandler(cfg, intauth.NewJWTManager(cfg))
 	jwtManager := intauth.NewJWTManager(cfg)
 
 	// Generate a test key pair
@@ -668,8 +720,8 @@ func TestHTTPvsDNS_PermissionDifferences(t *testing.T) {
 	cfg := &config.Config{
 		JWTPrivateKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}
-	httpHandler := auth.NewHTTPAuthHandler(cfg)
-	dnsHandler := auth.NewDNSAuthHandler(cfg)
+	httpHandler := auth.NewHTTPAuthHandler(cfg, intauth.NewJWTManager(cfg))
+	dnsHandler := auth.NewDNSAuthHandler(cfg, intauth.NewJWTManager(cfg))
 	jwtManager := intauth.NewJWTManager(cfg)
 
 	// Generate a test key pair
@@ -759,7 +811,7 @@ func TestHTTPAuthHandler_ExchangeToken_ECDSAP384(t *testing.T) {
 	cfg := &config.Config{
 		JWTPrivateKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}
-	handler := auth.NewHTTPAuthHandler(cfg)
+	handler := auth.NewHTTPAuthHandler(cfg, intauth.NewJWTManager(cfg))
 
 	// Generate ECDSA P-384 test key pair
 	compressedPubKey, privateKey := generateECDSAP384KeyPairHTTP(t)
@@ -943,7 +995,7 @@ func TestHTTPAuthHandler_ECDSAP384_Permissions(t *testing.T) {
 	cfg := &config.Config{
 		JWTPrivateKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}
-	handler := auth.NewHTTPAuthHandler(cfg)
+	handler := auth.NewHTTPAuthHandler(cfg, intauth.NewJWTManager(cfg))
 	jwtManager := intauth.NewJWTManager(cfg)
 
 	// Generate ECDSA P-384 test key pair
@@ -1066,7 +1118,7 @@ func TestHTTPAuthHandler_ECDSAP384_PermissionValidation(t *testing.T) {
 	cfg := &config.Config{
 		JWTPrivateKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}
-	handler := auth.NewHTTPAuthHandler(cfg)
+	handler := auth.NewHTTPAuthHandler(cfg, intauth.NewJWTManager(cfg))
 	jwtManager := intauth.NewJWTManager(cfg)
 
 	// Generate ECDSA P-384 test key pair
@@ -1148,7 +1200,7 @@ func TestHTTPAuthHandler_Ed25519_vs_ECDSAP384_Equivalence(t *testing.T) {
 	cfg := &config.Config{
 		JWTPrivateKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}
-	handler := auth.NewHTTPAuthHandler(cfg)
+	handler := auth.NewHTTPAuthHandler(cfg, intauth.NewJWTManager(cfg))
 	jwtManager := intauth.NewJWTManager(cfg)
 
 	// Generate Ed25519 key pair
@@ -1231,7 +1283,7 @@ func TestHTTPAuthHandler_Algorithm_Support(t *testing.T) {
 	cfg := &config.Config{
 		JWTPrivateKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}
-	handler := auth.NewHTTPAuthHandler(cfg)
+	handler := auth.NewHTTPAuthHandler(cfg, intauth.NewJWTManager(cfg))
 
 	// Generate both key pairs
 	ed25519PubKey, ed25519PrivKey, err := ed25519.GenerateKey(nil)

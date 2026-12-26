@@ -76,10 +76,10 @@ type CoreAuthHandler struct {
 }
 
 // NewCoreAuthHandler creates a new core authentication handler
-func NewCoreAuthHandler(cfg *config.Config) *CoreAuthHandler {
+func NewCoreAuthHandler(cfg *config.Config, manager *auth.JWTManager) *CoreAuthHandler {
 	return &CoreAuthHandler{
 		config:     cfg,
-		jwtManager: auth.NewJWTManager(cfg),
+		jwtManager: manager,
 	}
 }
 
@@ -87,6 +87,12 @@ func NewCoreAuthHandler(cfg *config.Config) *CoreAuthHandler {
 func ValidateDomainAndTimestamp(domain, timestamp string) (*time.Time, error) {
 	if !IsValidDomain(domain) {
 		return nil, fmt.Errorf("invalid domain format")
+	}
+
+	if isGitHubPagesDomain(domain) {
+		return nil, fmt.Errorf(
+			"github.io domains cannot be used with DNS/HTTP authentication; " +
+				"use GitHub authentication for io.github.* namespaces")
 	}
 
 	ts, err := time.Parse(time.RFC3339, timestamp)
@@ -281,7 +287,7 @@ func (h *CoreAuthHandler) ExchangeToken(
 			return nil, fmt.Errorf("no MCP public key found in HTTP response")
 		case auth.MethodDNS:
 			return nil, fmt.Errorf("no MCP public key found in DNS TXT records")
-		case auth.MethodGitHubAT, auth.MethodGitHubOIDC, auth.MethodOIDC, auth.MethodNone:
+		case auth.MethodGitHubAT, auth.MethodGitHubAdmin, auth.MethodGitHubOIDC, auth.MethodOIDC, auth.MethodNone:
 		default:
 			return nil, fmt.Errorf("no MCP public key found using %s authentication", authMethod)
 		}
@@ -324,12 +330,19 @@ func ParseMCPKeysFromStrings(inputs []string) []struct {
 	}
 
 	for _, record := range inputs {
-		if matches := MCPProofRecordPattern.FindStringSubmatch(record); len(matches) == 3 {
-			publicKey, err := ParsePublicKey(matches[1], matches[2])
-			publicKeys = append(publicKeys, struct {
-				*PublicKeyInfo
-				error
-			}{publicKey, err})
+		// Find every MCPv1 record in the string, not just the first: the HTTP
+		// key fetch returns the whole response body as one string, and a body
+		// carrying more than one proof record (e.g. a stale record left behind
+		// while rotating keys) must verify against all published keys — not
+		// silently drop everything after the first match.
+		for _, matches := range MCPProofRecordPattern.FindAllStringSubmatch(record, -1) {
+			if len(matches) == 3 {
+				publicKey, err := ParsePublicKey(matches[1], matches[2])
+				publicKeys = append(publicKeys, struct {
+					*PublicKeyInfo
+					error
+				}{publicKey, err})
+			}
 		}
 	}
 
@@ -366,7 +379,7 @@ func ParsePublicKey(algorithm, publicKey string) (*PublicKeyInfo, error) {
 		}
 		return &PublicKeyInfo{
 			Algorithm: AlgorithmECDSAP384,
-			Key:       ecdsa.PublicKey{Curve: curve, X: x, Y: y},
+			Key:       ecdsa.PublicKey{Curve: curve, X: x, Y: y}, //nolint:staticcheck // SA1019: needs crypto/ecdh refactor
 		}, nil
 	}
 
@@ -380,6 +393,25 @@ func ReverseString(domain string) string {
 		parts[i], parts[j] = parts[j], parts[i]
 	}
 	return strings.Join(parts, ".")
+}
+
+// isGitHubPagesDomain reports whether domain is github.io or a subdomain of it.
+// GitHub Pages serves <name>.github.io from the <name>/<name>.github.io repository,
+// so the HTTP proof only demonstrates push access to that one repository. For an
+// organization that is a far weaker bar than the org-Owner ("admin") check the
+// GitHub authentication method enforces for io.github.<org>/* namespaces — accepting
+// the proof here would let any member with write access to the Pages repo mint the
+// whole org namespace. Users of io.github.* namespaces authenticate via GitHub.
+func isGitHubPagesDomain(domain string) bool {
+	d := strings.ToLower(domain)
+	return d == "github.io" || strings.HasSuffix(d, ".github.io")
+}
+
+var disallowedAuthDomainSuffixes = []string{
+	"localhost",
+	"internal",
+	"local",
+	"home.arpa",
 }
 
 func IsValidDomain(domain string) bool {
@@ -397,6 +429,13 @@ func IsValidDomain(domain string) bool {
 	// or "kubernetes" that resolve only inside private networks.
 	if !strings.Contains(domain, ".") {
 		return false
+	}
+
+	lower := strings.ToLower(domain)
+	for _, suffix := range disallowedAuthDomainSuffixes {
+		if lower == suffix || strings.HasSuffix(lower, "."+suffix) {
+			return false
+		}
 	}
 
 	// Check for valid characters and structure

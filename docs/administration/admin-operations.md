@@ -1,14 +1,16 @@
 # Admin Operations
 
-This is a brief guide for admins and moderators managing content on the registry. All actions should be taken in line with the [moderation guidelines](moderation-guidelines.md).
+This is a brief guide for admins and moderators managing content on the registry. All actions should be taken in line with the [moderation policy](../modelcontextprotocol-io/moderation-policy.mdx).
 
 ## Prerequisites
 
-- Admin account with @modelcontextprotocol.io email
-  - If you are a maintainer and would like an account, ask in the Discord
+- `registry-admins` role in the [access repository](https://github.com/modelcontextprotocol/access#add-or-remove-a-registry-admin), and an @modelcontextprotocol.io account for registries that still use Google sign-in
+  - If you are a maintainer and need access, ask in the Discord
 - `gcloud` CLI installed and configured
-- `curl` and `jq` installed
+- `curl`, `jq` and Python 3 installed
 - `kubectl` installed with `gke-gcloud-auth-plugin` (for database access)
+
+A takedown made with global registry edit permission places a hold on the affected versions. A moderator can also place a hold on a previously withdrawn version by setting its status to `deleted` again. Restoring the version clears the hold. A publisher's bulk status change fails in full if any targeted version is held. New versions are evaluated separately.
 
 ## Authentication
 
@@ -16,6 +18,331 @@ This is a brief guide for admins and moderators managing content on the registry
 # Run this, then run the export command it outputs
 ./tools/admin/auth.sh
 ```
+
+Where the stack file in `deploy/` has a `githubAdminClientId`, the script signs you in with GitHub in your browser, and the registry checks that you are in the `registry-admins` team. Otherwise it uses `gcloud`. Run it from an up-to-date checkout.
+
+Set `REGISTRY_URL` to use another registry, such as staging. For one that isn't hosted by us, set `GITHUB_ADMIN_CLIENT_ID` to its own GitHub app, and only do this for a registry you trust, because it receives your sign-in code. Without that setting, the script uses `gcloud`, and only for a registry on this computer. Run the script on the computer where your browser is, and finish one sign-in before you start another.
+
+## Moderation history and sweep review
+
+Sign in with `tools/admin/auth.sh` and export `REGISTRY_TOKEN`. To review hosted sweep reports, the signed-in gcloud account also needs read access to that environment’s sweep logs.
+
+```bash
+./tools/admin/moderation.py queue
+./tools/admin/moderation.py history
+./tools/admin/moderation.py history --finding 42
+```
+
+`queue` imports the last seven days on its first run. Subsequent runs resume from the shared registry checkpoint with a day of overlap. Use `queue --days 30` to import older retained reports, `queue --no-sync` to read the stored queue, and `--all` to include reviewed findings. Production and staging have separate queues. Set `REGISTRY_URL` to select staging.
+
+The importer checks each report’s finding count, reads individual pod log entries for truncated reports, and warns about incomplete sweep coverage. An open finding stays open until a moderator or an enabled automation rule records a decision. Verify the current listing and upstream evidence before taking action, including when reviewing older reports.
+
+After acting or deciding to dismiss a finding, record the ID and revision shown in the queue:
+
+```bash
+./tools/admin/moderation.py review 42 1 actioned "Removed the version after confirming the OSV advisory"
+./tools/admin/moderation.py review 43 2 dismissed "Verified a working distribution for this pin"
+```
+
+Repeating a sweep with the same evidence preserves the decision. A new advisory, changed status or changed recommendation reopens the finding with a new revision. A different package or pin gets its own finding. A stale decision returns HTTP 409. Marking a finding reviewed records the decision only; use the corresponding moderation operation to change a listing.
+
+`history` lists committed admin status changes, edits, package removals, namespace changes and review decisions. The first output line counts distinct server versions placed on a moderation hold since history recording began. Retries and subsequent restores do not increase that count. It excludes actions taken before rollout and direct SQL changes. Existing clients can supply `X-Moderation-Reason` on status, edit and namespace operations. The namespace-block script accepts the same reason via `MODERATION_REASON`. A status message also supplies the audit reason when the header is omitted. Review decisions and package removals require a reason.
+
+### Sweep summary
+
+Run `./tools/admin/moderation.py summary` with the same credentials as `queue`. It imports hosted reports, prints the latest sweep time and coverage, and compares it with the most recent review decision by any moderator in that registry. `sweepSinceLastReview` is null before the first decision. A partial sweep or unanswered package checks are visible in `coverageComplete` and `existenceUnknown`.
+
+`latestFindings` counts distinct findings in the latest report. Each appears once:
+
+| Field | Current review state |
+| --- | --- |
+| `new` | Open, never reviewed, first seen after the last review (or before any reviews exist). |
+| `reopened` | Open again after a previous review decision on that finding. |
+| `stillOpen` | Open, first seen before or at the last review, with no previous decision on that finding. |
+| `alreadyHandled` | Already reviewed at its current revision. |
+
+`openFindings` and `totalOpen` include the backlog from earlier reports. A repeat summary can therefore show an empty queue alongside findings in the latest report.
+
+### Ecosystem coverage dashboard
+
+Open **Registry Sweep Coverage** in Grafana or run these read-only commands after signing in.
+
+```bash
+./tools/admin/moderation.py coverage
+./tools/admin/moderation.py coverage --details
+```
+
+Coverage panels use the latest signed preview in the selected window. Compare its run ID with the CLI.
+Provider traffic panels show the most recent job, even when it could not deliver a signed report.
+Look for throttled responses, retries and deferred requests before interpreting a sudden drop in coverage.
+A missing report or an older release can leave the dashboard empty. Always check the observation time.
+The CLI reads the latest signed report directly. The admin API returns the same data in `coverage`
+on the sweep preview and archived runs. No coverage command applies changes.
+
+Each row counts active package references across listing versions, including older versions. Repeated transports for the same package on one version count once. A version can use several packages. The existing `coverageComplete` flag describes the original OSV and project sweep. Check these additional counters separately.
+
+| Column | Meaning |
+| --- | --- |
+| Verified | The exact release or artifact was available. This alone says nothing about safety or ownership. |
+| Skipped | An unsupported reference, an ineligible source, or work outside the current batch or time budget. |
+| Unknown | No trustworthy answer, including authentication errors, timeouts, rate limits and incomplete metadata. |
+| Waiting | A missing project, pin, image or bundle awaits confirmation. A large upstream loss stays here for review. |
+| Confirmed | Identical missing evidence for the unchanged listing in consecutive complete observations 6 to 36 hours apart. |
+| Review | A malware match, yanked crate, known unlisted release, digest mismatch or missing or changed ownership label. |
+
+These six columns sum to the active reference count. OSV checks and sampled integrity checks overlap these totals.
+Deferred artifact checks are included in skipped or unknown. A cached integrity check still needs a fresh
+availability response. Cached checks are counted separately from newly verified hashes and labels.
+Every eight hours the sweep rotates through older images and bundles, prioritizing recent publications
+and previously flagged artifacts. A missing observation during rotation cannot confirm a previous issue.
+OCI and MCPB have no OSV coverage. Digest changes on mutable image tags appear separately in `tagChanges`.
+Review those changes with the publisher before interpreting them as a compromise.
+
+Use `--details` to see listing versions, package identifiers and evidence. Each entry in `checks` refers to
+the zero-based `issue` index in `issues`. For confirmed missing references the preview suggests holding a sole install
+or reviewing the alternatives. With one package and verified hosting, a supplemental check can suggest removing
+just the reference. The MCPB preview groups multiple installation options by listing version. The extra checks also revalidate explicitly named
+Cargo and NuGet malware releases. Inconclusive checks never authorize cleanup. Review omitted counts before assuming
+the displayed examples cover an entire incident.
+
+### Confirm missing npm releases
+
+The registry creates a `missing-release` finding when the same exact npm release is absent
+in two consecutive complete signed sweeps 6 to 36 hours apart. Both sweeps must include all
+missing npm references and pass the provider health checks. The active listing must be
+unchanged and have one public npm package, no remotes and no setup website. Versions
+with alternatives stay in the coverage preview. Log imports cannot create these findings.
+
+Before a hold, the registry fetches fresh npm metadata for both the project and the pinned
+release. The project must still list other valid releases, the pin must be absent, and the
+release endpoint must return 404 or 410. Conflicting results, rate limits and connection
+failures leave the finding for review. The `broken` rule controls these holds. Check the
+verified decision and action ID in `automation-runs` and use the standard undo workflow.
+
+### Review website setup options
+
+A version can legitimately provide [manual setup instructions](../reference/server-json/official-registry-requirements.md#installation-or-connection-information) through `websiteUrl` alone. The signed sweep samples setup websites, including website-only listings. It prioritizes sites shared by versions of a server with a current malware hit. When a package is missing and a website is the remaining option, the registry routes the finding to `review` from the first observation. This also applies to the MCPB preview once missing bundles are confirmed.
+
+Read `websiteCheck` in `coverage --details`. The sweep looks for MCP setup instructions in public page text. A `setup-hints` result suggests a possible installation path. Check that the instructions work for this server and version. A generic homepage, a login prompt, a failed request or an unvisited page leaves the result uncertain. None of these outcomes authorizes a hold or package removal.
+
+A `website-malware` finding means a setup command or MCP client example mentions a package covered by an active OSV malware advisory. Check the listing’s current website, command, package name and linked advisory before deciding whether to place a hold. A pinned release must appear explicitly in the advisory. An empty `package_version` means the command did not identify an exact release. The registry version cannot establish which package release users would receive.
+
+These matches count separately under `website_matches`. They always require manual review, even with enforcement enabled. The approval workflow cannot apply them. A skipped page, failed request or later sweep without a match does not dismiss an existing alert.
+
+The registry rechecks the listing before approving or applying a broken-package hold, including for reports produced before website checks were available. Confirmed malware still follows the advisory rules. A verified hosted endpoint can still support removal of a broken package while preserving the website.
+
+### Preview missing container tags
+
+Run `python3 tools/admin/moderation.py image-preview` with the same admin credentials as
+`coverage`. The output groups references by server and version. The command only reads
+the latest sweep. Image checks carry no finding ID and cannot be approved or applied,
+even when the existing `broken` and `remove` rules are enabled.
+
+A confirmed tag needs two complete signed sweeps 6 to 36 hours apart with an unchanged
+listing. Each sweep requires an anonymous pull grant, an explicit `MANIFEST_UNKNOWN`
+response to GET, a healthy separate tag in the same repository and a final 404 from HEAD.
+A missing control, incomplete digest index, omitted evidence, provider throttle or exhausted
+quota prevents confirmation. The sweep prioritizes other listed tags in that repository
+in the next batch. Each tag still needs its own evidence.
+
+- `would-hold` requires a historical active version with a single missing image and no remote or website.
+- `would-remove-reference` lists the exact references proposed for removal. Check the retained
+  package indices or verified hosted protocols. The remaining listing must pass validation.
+- `review` includes website-based setup, current versions without an alternative and
+  ambiguous cases. A public setup page returning 404 or 410 appears as `not-found`.
+  Check the publisher's repository for manual installation instructions.
+- `wait` means the evidence is insufficient. A missing sample does not count as confirmation.
+- `resolved` means the latest matching admin action after the sweep and the current listing
+  agree on a hold or removal. Each reference links to its moderation history ID. An unrelated
+  edit or restore sends the version back to review.
+
+The admin read also exposes these updates in `coverage --details`. The signed evidence and
+archived decisions stay unchanged. Before enabling any future enforcement, require another
+fresh upstream check at action time. The current final HEAD runs inside the sweep.
+
+### Preview MCPB cleanup
+
+Run `python3 tools/admin/moderation.py bundle-preview` with the same admin credentials as
+`coverage`. The command reads the latest signed preview once. It has no apply mode.
+It groups missing bundles by server and version, lists the affected URLs and pins, and
+shows the exact proposed removals. Check the observation time, warnings, policy limits
+and listing revisions before reviewing any group.
+
+A GitHub bundle must fail both HEAD and GET at the original URL. The sweep counts
+distinct repositories to detect widespread outages. It also checks downloads from two
+other healthy repositories and looks up the affected repository or release in the
+GitHub API. A 404 can mean a private repository. It establishes public unavailability
+only. A conflicting asset record, low API quota, missing controls or incomplete checks
+cannot produce a confirmed proposal. Confirmation requires two matching complete
+observations 6 to 36 hours apart. Earlier HEAD-only snapshots cannot qualify.
+
+The preview re-reads the active listing and verifies its revision. It suggests a hold
+only when every listed installation option is a confirmed missing bundle. For an edit
+it validates the remaining listing and requires a verified package or a successful MCP
+handshake with tool discovery. A sibling bundle needs a matching hash and an image
+needs a matching ownership label. An unverified option stays in place. The package
+indexes and protocol positions refer to the original listing, starting at zero.
+Unconfirmed rows wait. Confirmed rows outside the remaining verification budget
+or without a verified alternative stay in review. Recheck the live listing before
+making any change.
+
+MCPB observations stay in preview and cannot trigger enforcement or supply action IDs.
+Existing OSV and missing-project findings can appear independently in the normal queue.
+Inspect the [deployment settings and limits](../../deploy/README.md#ecosystem-coverage-preview) when coverage drops.
+
+### Automatic moderation preview
+
+When [signed delivery](../../deploy/README.md#automatic-moderation-preview) is enabled, each sweep imports its full findings and saves a snapshot of the open queue. Run `./tools/admin/moderation.py automation-preview` as a registry admin to read the latest snapshot. This needs no Cloud Logging access. The endpoint returns 404 before the first delivery.
+
+Check `observedAt`, `paused` and each decision's `requiresApproval` flag first. The plan flags incomplete coverage, a report older than 36 hours and excessive proposals. Each decision includes the finding ID, revision, evidence, whether the latest report included it, and the reason for the recommendation.
+
+If one server or package project accounts for more than 20 proposed broken-version holds, 100 reference removals or 100 dismissals, its cleanup proposals require admin approval. PyPI spelling variants count together. The original proposals stay visible, and verification routes them to `review` even if an upstream check fails or the group later shrinks. This restriction follows each open finding revision. Unrelated proposals still face the aggregate limits and all other safety checks.
+
+A sweep proposing more than 20 new missing npm release holds routes the entire group to individual review. The same finding revisions stay manual on later runs. Unrelated rules still run within the usual aggregate limits.
+
+For these groups, compare the affected versions with current upstream releases and installation options. The registry checks fileless PyPI releases against the install index and release metadata together. This supplemental evidence is for review only. Use the existing admin operations on the exact approved versions and record their finding revisions. There is no automatic approval on a later sweep. Always inspect the audit history before retrying a partially completed set.
+
+| Recommendation | Meaning |
+| --- | --- |
+| `verify-malware` | Check the current advisory and exact affected versions. The advisory can change after the sweep. |
+| `review` | Missing evidence, an ambiguous package, or other installation options need inspection. |
+| `wait` | A broken npm or PyPI pin needs a second matching observation in consecutive complete sweeps 6 to 36 hours apart. A listing update resets confirmation. |
+| `would-hold` | The repeatedly broken package is the only installation option and the listing has no setup website. |
+| `would-remove-reference` | Preserve hosted URLs. Check the verified decision for evidence that discovery succeeded. |
+| `would-dismiss` | The listing or flagged package reference is no longer public. |
+
+Read the nested `verification` for the registry’s second pass. If this field is absent, verification has not completed for this report. The initial decisions remain visible for comparison. The registry checks explicit current OSV releases across all public versions of each affected server, reconfirms missing projects and pins, validates the remaining listing and checks dismissal eligibility. It compares open revisions again before saving results.
+
+- Inspect `verification.paused` first. The registry adds a pause after 26 hours without a new observation, on an expired verification budget or when a safety limit is exceeded.
+- Check `needsAttention`, `additionalAffectedVersions` and `newOpenIds` for exceptions. A confirmed malware match always requires attention.
+- The signed sweep automatically checks eligible public Streamable HTTP alternatives for missing packages and releases. It sends `initialize`, `notifications/initialized` and `tools/list` without listing headers or credentials. It never calls tools. A successful result confirms tool discovery for the exact URL and listing revision in that sweep.
+- `hostedStatus` follows the order of the remaining remotes. A zero means the probe was skipped or inconclusive. A successful handshake includes the negotiated version at the same index in `hostedProtocols`. HTTP reachability alone is insufficient. If no verified alternative remains, review the listing. Always request a fresh preview before a manual edit.
+
+Reading a snapshot never applies changes. New installations start in preview mode. Automatic actions require an enabled rule and fresh signed delivery. Check `verification.applied` and individual `actionId` fields for changes made during delivery. Subsequent moderator decisions appear in `queue --no-sync`.
+
+### Approve selected sweep actions
+
+As a global editor, you can approve specific verified actions while automatic enforcement stays off. Read the latest signed preview and choose 1 to 100 distinct finding IDs from `verification.decisions[].id`. Use `verification.runId` for the run. For example, to preview findings 42 and 43 from run 15, run these commands.
+
+```bash
+./tools/admin/moderation.py automation-preview
+./tools/admin/moderation.py automation-approve --run 15 42 43
+```
+
+Inspect each finding, server, version, proposed action and supporting evidence in `selection.actions`. Only verified holds, package removals and dismissals are eligible. Coverage observations without a finding ID, oversized groups marked `requiresApproval`, and decisions routed to individual review stay outside this flow.
+
+The latest complete, unpaused run is eligible for up to eight hours after observation. Reference removals require signed MCP handshake evidence less than ten minutes old. Preview and apply both recheck the relevant advisory or package availability and the live listing. Neither command contacts hosted endpoints.
+
+To proceed, set `REVISION` to the top-level `revision` from the selection you reviewed. Repeat the same selection as the same editor before `expiresAt`, at most ten minutes after preview.
+
+```bash
+./tools/admin/moderation.py automation-approve --run 15 42 43 --apply "$REVISION" --reason "Reviewed both affected releases"
+./tools/admin/moderation.py history --finding 42
+```
+
+The registry applies the entire selection or none of it. A conflict requires a fresh preview. If the response is lost, check history before retrying. Each approval records the editor, private reason, run and action ID. The original signed snapshot and rule switches stay unchanged. Use the returned `decision.actionId` to [undo an individual action](#review-and-recover).
+
+### Runtime moderation controls
+
+Migration 025 starts every runtime switch off. No date, deployment, old report or log import activates a rule. The registry reads the shared policy without a restart. Sign in as a global editor and select the intended registry before making changes.
+
+```bash
+./tools/admin/moderation.py automation-policy
+./tools/admin/moderation.py automation-runs --limit 7
+./tools/admin/moderation.py automation-rule broken on
+```
+
+All three commands above are read-only. The last prints the current revision and proposed switches. Review them before repeating the command with `--apply-revision REVISION --reason "reason for change"`. Each write changes one switch. A stale revision returns 409. Inspect the new policy before retrying.
+
+| Switch | Effect when enabled |
+| --- | --- |
+| `pause` | Suspend all runtime rules while keeping their settings and continuing signed verification. Use `automation-rule pause on` with the reviewed revision and reason to stop, then `pause off` to resume. |
+| `malware` | Hold only an observed active listing with a current advisory naming the exact public package release. Additional affected versions pause the batch. Stale malware findings require manual review. |
+| `broken` | Hold an unchanged active version whose sole install option is still unavailable after two matching complete observations and a fresh upstream check. Includes [missing npm releases](#confirm-missing-npm-releases). |
+| `remove` | Remove the single broken package after validating the remaining listing and verifying a hosted alternative through a matching signed MCP handshake with tool discovery. Preserve every hosted URL and header. |
+| `dismiss` | Close a non-malware finding only if the listing or reference is still absent under the publication lock. |
+| `publish` | In registry validation mode with the deployment set to report, refuse publishes and edits matching the existing OSV malware check. Explicit deployment modes `off` and `enforce` remain authoritative. An unavailable OSV service still falls back to daily scanning. |
+
+Policy changes affect subsequent requests. A change during verification pauses the report. Incomplete checks, unknown package availability, new findings outside the snapshot, stale evidence and exhausted limits stop the batch. Automatic actions and explicit sweep approvals share rolling 24-hour ceilings of 20 holds, 100 edits and 100 dismissals. Lower configured limits also apply. Manual routing stays in force. Automatic delivery defers a changed listing or finding individually. Database failures roll back the entire action batch.
+
+#### Review and recover
+
+Read `automation-runs` for the private decision history since migration 025. Page backwards with `--before RUN_ID`. Check the policy, pauses, finding revisions, deferred reasons and action IDs. The original observation stays immutable. Use `history` for later policy changes and reversals. Keep the output private.
+
+Review the exact action and confirm that restoring a previously flagged version or reference is safe. Run `./tools/admin/moderation.py automation-undo ACTION_ID --reason "reason for reversal"` to undo that one change. This restores the previous status or package data where applicable and reopens the finding. A subsequent edit or review revision prevents recovery with an HTTP 409. The reopened revision requires manual review, even on a later sweep. After a publication refusal, the publisher can retry once the cause is resolved.
+
+Before enabling a rule, compare its proposals against independent checks and exercise an isolated positive case, an ambiguous case, an emergency pause and recovery. Verify alert delivery and the audit trail. Keep rules without sufficient evidence in preview.
+
+### Rehearse moderation rules
+
+Run `python3 tools/admin/verify_preview.py` using the same login to evaluate the latest signed preview against the open queue and current upstream evidence. This local command has no apply mode. Each decision records the exact finding and revision. The rehearsal routes `requiresApproval` entries directly to review and skips their network checks. A nonempty `paused` list stops the entire proposed batch. `needsAttention` flags malware, groups requiring approval, changed or ambiguous evidence, unrepresented open findings and paused batches.
+
+- For malware, check explicit versions in current OSV records and compare every public version of that server. `additionalAffectedVersions` identifies listings outside the proposed holds. An advisory range alone always requires review.
+- For a broken package, recheck upstream metadata and the live listing. A proposed edit also needs a successful package-removal preview. The rehearsal uses the signed snapshot’s handshake evidence for the current listing revision. It never contacts listed endpoints. Earlier snapshots without this evidence leave hosted alternatives unverified.
+- For a dismissal, recheck eligibility against the saved finding revision. Skip items that a moderator has already closed.
+
+Use `--manual malware`, `--manual broken`, `--manual remove` or `--manual dismiss` to send individual rules to review. Try smaller batch limits with `--max-holds` and `--max-edits`, or simulate a stop with `--pause`. These settings affect one rehearsal only. Keep the output private because it contains moderation evidence.
+
+### Preview and dismiss stale findings
+
+First run `summary` or `queue` to import the latest report. Preview the stored open queue and save it to a new file:
+
+```bash
+./tools/admin/moderation.py dismiss-stale --preview sweep-preview.json
+```
+
+The command prints the same JSON it saves. Inspect the `findings` array for the exact ID, revision, server, listing version, ecosystem, package, pin, sweep evidence and proposed dismissal reason. The `skipped` array identifies findings that still need review, changed during preview, or could not be checked. Previewing makes no review decisions.
+
+A version that is no longer public qualifies. For a public version, a removed package qualifies, as does a fileless PyPI pin replaced by a different exact release. Equivalent package names and release spellings still match. A finding about a missing project stays open while the listing references that project at any version. Malware and unchecked findings on a public listing stay open while it still references the package. A live reference whose upstream availability might have changed needs individual review.
+
+After inspecting the file, apply it to the same registry:
+
+```bash
+./tools/admin/moderation.py dismiss-stale --apply sweep-preview.json
+```
+
+Apply checks only the saved candidates. For each one, the registry rechecks the current listing, finding revision, evidence, and dismissal reason before recording an audited `dismissed` decision. Each decision commits separately. Changed or already reviewed items return a conflict. The command reports a result per ID and exits nonzero if any item could not be dismissed. After an interruption or partial run, create a fresh preview to see what remains. Both commands leave public listings unchanged.
+
+### Remove one exact package reference
+
+Copy the listing version and package fields from the current listing. The preview shows the listing that would remain and the revision needed to apply it.
+
+```bash
+./tools/admin/moderation.py remove-package com.example/tools 1.0.0 npm old-package 2.0.0
+./tools/admin/moderation.py remove-package com.example/tools 1.0.0 npm old-package 2.0.0 \
+  --apply "$REVISION" --reason "The npm package was unpublished; the remote endpoint works"
+```
+
+Use `--registry-base-url` when the stored reference specifies one. An empty package version is passed as `''`. Each command targets one listing version. The registry checks that exactly one reference matches and validates the remaining listing. If the listing or selection changed, preview it again. The edit and its history entry commit together.
+
+## Block or unblock a publisher namespace
+
+Sign in with a registry admin account and export `REGISTRY_TOKEN` as described above.
+Use the publisher namespace, such as `io.github.example`, without a server name or wildcard.
+
+```bash
+./tools/admin/namespace-block.sh block io.github.example
+./tools/admin/namespace-block.sh list
+./tools/admin/namespace-block.sh unblock io.github.example
+```
+
+The commands use `GET /v0.1/admin/namespace-blocks` to list blocks and
+`PUT` or `DELETE` on `/v0.1/admin/namespace-blocks/{namespace}` to block or unblock.
+Both changes are safe to repeat and require global registry edit permission.
+Set `REGISTRY_URL` to manage a different registry, and use a token issued by that registry.
+
+Each replica reads the policy from PostgreSQL when it issues a publisher token and when it
+authorizes a write using an existing token. A committed change takes effect on the next
+authorization check, without a restart or release. Writes already authorized can finish.
+A block applies case-insensitively to all servers in the namespace and its dotted
+subnamespaces. A publisher token with overlapping permissions is refused as a whole,
+including when it also carries grants for other namespaces. Global administrators retain
+moderation access. Public listings remain readable. Use a version takedown separately
+when an existing release should be removed.
+
+On the first deployment, the database migration copies the previously built-in block
+for `io.github.zz959397ghb`. Wait for that rollout to finish before managing the list.
+Rolling back to a build from before this feature restores that build’s compiled policy.
 
 ## Edit a Specific Server Version
 
@@ -33,8 +360,8 @@ ENCODED_SERVER_NAME=$(echo "$SERVER_NAME" | sed 's|/|%2F|g')
 # Get specific version
 curl -s "https://registry.modelcontextprotocol.io/v0/servers/${ENCODED_SERVER_NAME}/versions/${VERSION}" > server.json
 
-# Or get latest version (omit /versions/VERSION)
-curl -s "https://registry.modelcontextprotocol.io/v0/servers/${ENCODED_SERVER_NAME}" > server.json
+# Or get the latest version (use the special version "latest")
+curl -s "https://registry.modelcontextprotocol.io/v0/servers/${ENCODED_SERVER_NAME}/versions/latest" > server.json
 ```
 
 ### Step 2: Make Changes
@@ -44,19 +371,46 @@ Open `server.json` and edit the specific version details. You cannot change the 
 ### Step 3: Update Version
 
 ```bash
-# Update specific version
+# Update specific version (requires the full server.json body)
 curl -X PUT "https://registry.modelcontextprotocol.io/v0/servers/${ENCODED_SERVER_NAME}/versions/${VERSION}" \
   -H "Authorization: Bearer ${REGISTRY_TOKEN}" \
   -H "Content-Type: application/json" \
   -d "$(cat server.json)"
+```
 
+To change **only** the status of a version, use the status endpoint instead — it does not require
+the full server configuration:
+
+```bash
+curl -X PATCH "https://registry.modelcontextprotocol.io/v0/servers/${ENCODED_SERVER_NAME}/versions/${VERSION}/status" \
+  -H "Authorization: Bearer ${REGISTRY_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{"status": "deprecated", "statusMessage": "Superseded by v2"}'
 ```
 
 ## Edit an Entire Server (All Versions)
 
-Use this when you need to apply changes across all versions of a server (e.g., mark entire server as deleted, apply content scrubbing).
+### Status Changes Across All Versions
 
-### Step 1: List All Versions
+A status change applies to every version of a server in a single request. The response reports
+how many versions were updated in `updatedCount`.
+
+```bash
+export SERVER_NAME="<server-name>"    # e.g., "com.example/my-server"
+ENCODED_SERVER_NAME=$(echo "$SERVER_NAME" | sed 's|/|%2F|g')
+
+curl -X PATCH "https://registry.modelcontextprotocol.io/v0/servers/${ENCODED_SERVER_NAME}/status" \
+  -H "Authorization: Bearer ${REGISTRY_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{"status": "deleted", "statusMessage": "Removed per moderation policy"}'
+```
+
+### Content Changes Across All Versions
+
+Content edits (e.g. scrubbing sensitive text from descriptions) have no bulk endpoint and must be
+applied per version using the edit endpoint, which takes the full server configuration.
+
+#### Step 1: List All Versions
 
 ```bash
 export SERVER_NAME="<server-name>"    # e.g., "com.example/my-server"
@@ -65,29 +419,32 @@ ENCODED_SERVER_NAME=$(echo "$SERVER_NAME" | sed 's|/|%2F|g')
 curl -s "https://registry.modelcontextprotocol.io/v0/servers/${ENCODED_SERVER_NAME}/versions" > all_versions.json
 ```
 
-### Step 2: Extract Versions
+#### Step 2: Extract Versions
 
 ```bash
 # Extract all versions from the server
 jq -r '.servers[].server.version' all_versions.json > versions.txt
 ```
 
-### Step 3: Apply Changes to All Versions
+#### Step 3: Apply Changes to Each Version
 
 ```bash
-# For each version, apply changes using the edit endpoint
 while read VERSION; do
   echo "Processing version: $VERSION"
 
-  # Apply your changes here (e.g., set status to "deleted")
-  curl -X PUT "https://registry.modelcontextprotocol.io/v0/servers/${ENCODED_SERVER_NAME}/versions/${VERSION}?status=deleted" \
+  # Download the version, edit it, then send the full body back
+  curl -s "https://registry.modelcontextprotocol.io/v0/servers/${ENCODED_SERVER_NAME}/versions/${VERSION}" > version.json
+
+  # Apply your changes to version.json here, then:
+  curl -X PUT "https://registry.modelcontextprotocol.io/v0/servers/${ENCODED_SERVER_NAME}/versions/${VERSION}" \
     -H "Authorization: Bearer ${REGISTRY_TOKEN}" \
-    -H "Content-Type: application/json"
+    -H "Content-Type: application/json" \
+    -d "$(cat version.json)"
 
 done < versions.txt
 
 # Clean up temporary files
-rm versions.txt all_versions.json
+rm -f versions.txt all_versions.json version.json
 ```
 
 ## Quick Operations
@@ -98,7 +455,7 @@ rm versions.txt all_versions.json
 export SERVER_NAME="<server-name>"    # e.g., "com.example/my-server"
 ENCODED_SERVER_NAME=$(echo "$SERVER_NAME" | sed 's|/|%2F|g')
 
-curl -s "https://registry.modelcontextprotocol.io/v0/servers/${ENCODED_SERVER_NAME}" > latest_version.json
+curl -s "https://registry.modelcontextprotocol.io/v0/servers/${ENCODED_SERVER_NAME}/versions/latest" > latest_version.json
 export VERSION=$(jq -r '.server.version' latest_version.json)
 echo "Latest version: $VERSION"
 ```
@@ -113,31 +470,186 @@ export REGISTRY_TOKEN="<your-token>"
 REGISTRY_TOKEN="$REGISTRY_TOKEN" SERVER_NAME="$SERVER_NAME" VERSION="$VERSION" ./tools/admin/takedown.sh
 ```
 
-### Takedown Latest Version (Entire Server)
+### Takedown All Versions of a Server
+
+`ALL_VERSIONS=true` marks every version as deleted in a single request. The script requires either
+`VERSION` or `ALL_VERSIONS` to be set explicitly, so a forgotten `VERSION` cannot take down a whole
+server by accident.
 
 ```bash
 export SERVER_NAME="<server-name>"    # e.g., "com.example/my-server"
 export REGISTRY_TOKEN="<your-token>"
 
-# This marks the latest version as deleted
-REGISTRY_TOKEN="$REGISTRY_TOKEN" SERVER_NAME="$SERVER_NAME" ./tools/admin/takedown.sh
+REGISTRY_TOKEN="$REGISTRY_TOKEN" SERVER_NAME="$SERVER_NAME" ALL_VERSIONS=true ./tools/admin/takedown.sh
 ```
 
-### Takedown All Versions of a Server
+### Takedown the Latest Version Only
 
 ```bash
 export SERVER_NAME="<server-name>"    # e.g., "com.example/my-server"
 export REGISTRY_TOKEN="<your-token>"
 ENCODED_SERVER_NAME=$(echo "$SERVER_NAME" | sed 's|/|%2F|g')
 
-# Get all versions and takedown each one
-curl -s "https://registry.modelcontextprotocol.io/v0/servers/${ENCODED_SERVER_NAME}/versions" | \
-  jq -r '.servers[].server.version' | \
-  while read VERSION; do
-    echo "Taking down version: $VERSION"
-    REGISTRY_TOKEN="$REGISTRY_TOKEN" SERVER_NAME="$SERVER_NAME" VERSION="$VERSION" ./tools/admin/takedown.sh
-  done
+# Resolve the latest version, then take down that specific version
+VERSION=$(curl -s "https://registry.modelcontextprotocol.io/v0/servers/${ENCODED_SERVER_NAME}/versions/latest" | jq -r '.server.version')
+
+REGISTRY_TOKEN="$REGISTRY_TOKEN" SERVER_NAME="$SERVER_NAME" VERSION="$VERSION" ./tools/admin/takedown.sh
 ```
+
+### Record a Reason with a Takedown
+
+```bash
+REGISTRY_TOKEN="$REGISTRY_TOKEN" SERVER_NAME="$SERVER_NAME" ALL_VERSIONS=true \
+  STATUS_MESSAGE="Removed per moderation policy" ./tools/admin/takedown.sh
+```
+
+## Malware Checks
+
+The registry checks the npm, PyPI, NuGet and Cargo packages that servers point at against the
+malware records (`MAL-*`) that [OSV.dev](https://osv.dev) publishes. The separate [ecosystem preview](#ecosystem-coverage-dashboard) checks OCI and MCPB availability and samples integrity.
+
+A package matches when a record names exactly the version the server points at, or names no
+versions at all, which is how OSV records a package that is malware in every release. A record
+that lists some versions does not match the others, even where it also carries a range covering
+them. Names and versions are compared the way OSV and the package's registry do: on PyPI `2.0`,
+`v2.0.0` and `2.0.0.0` are one release, as are `1.0alpha1` and `1.0a1`, and a crate is the same
+under either case and with `-` or `_`. An npm dist-tag such as `next` is not a version: it is refused on publish, and
+an existing entry that names one cannot be checked. Neither can one that names no version. The
+sweep lists both as `REGISTRY_MALWARE_SWEEP_UNCHECKED`.
+
+- **On publish and edit**: what happens to a matching package is set by
+  `MCP_REGISTRY_MALWARE_CHECK_MODE`. Every match is logged as `REGISTRY_MALWARE_PUBLISH_MATCH`.
+  - `report` (the default) lets the request through, logged with `action=allowed`. It is for
+    watching the check before relying on it: a wrong match shows up here without having cost a
+    publisher anything, and a missed one shows up in the next full sweep.
+  - `enforce` refuses the request with a `400` that links to the OSV record, logged with
+    `action=refused`.
+  - `off` does not ask OSV.
+
+  The check runs alongside the package-ownership lookup. OSV takes about 0.3 seconds to answer,
+  which is longer than the lookup, so a publish takes about that much longer.
+  If OSV has not answered within 2 seconds the request goes ahead unchecked; a match OSV did
+  confirm in that time is still acted on.
+- **Every eight hours in hosted production**, the sweep re-checks every public server version because OSV usually
+  learns about a malicious release after it was published here. It also asks each package's own
+  registry whether the package is still there: a package that has been removed leaves an entry
+  that cannot be installed. For each active listing with a pinned PyPI package, it also checks
+  whether the release has any distribution files. The registry evaluates signed reports
+  according to the [runtime switches](#runtime-moderation-controls). Preview is the default.
+
+### Sweep reports
+
+Every sweep ends with one line holding everything a maintainer has to look at, in this order:
+
+| Reason | Meaning |
+|--------|---------|
+| `malware` | The entry points at a package version that OSV lists as malware. |
+| `unchecked` | The entry names no release that can be checked: no version, or an npm dist-tag. |
+| `missing-package` | The entry's package is gone from npm, PyPI, NuGet or crates.io. An npm package whose every version was unpublished counts as gone. |
+| `pinned_release_has_no_files` | An active listing pins a PyPI release with no distribution files. The finding identifies the listing version, the package and the recommended action. |
+
+On the hosted instance the sweep runs as the CronJob `registry-malware-sweep` (see
+[Malware sweep](../../deploy/README.md#malware-sweep)). The scheduled starts are 03:40, 11:40 and 19:40 UTC.
+Each nonempty report can trigger an email. Malware matches are critical and other
+findings are warnings. The warning is also sent when a package
+registry left more than a tenth of its packages unanswered, or answered "not found" for more than
+a tenth of them (and at least 50), which is not believed: the report then says
+`"existence_incomplete":true`, and that run's missing packages were not really looked for there.
+Do not discuss an entry in public channels before it is down.
+
+The report itself is a JSON record, readable without the cluster:
+
+```bash
+gcloud logging read 'jsonPayload.event="REGISTRY_MALWARE_SWEEP_REPORT"' \
+  --project mcp-registry-prod --freshness=1d --limit 1 --format json \
+  | jq '.[0].jsonPayload | {to_review, malware, unchecked, missing, pinned_releases_without_files, existence_incomplete, truncated, summary}'
+```
+
+Its `entries` hold the findings, malware first, as far as they fit in one log line; `truncated`
+says that some did not. The whole list is always in the run's log, one line for each entry:
+
+```bash
+JOB=$(kubectl -n default get jobs -l app=registry-malware-sweep \
+  --sort-by=.metadata.creationTimestamp -o name | tail -1 | cut -d/ -f2)
+# A run that failed was tried again in a second pod, so read every pod of the Job.
+kubectl -n default logs -l job-name="$JOB" --tail=-1 \
+  | grep -E '^REGISTRY_MALWARE_SWEEP_(HIT|UNCHECKED|MISSING|NO_FILES) '
+```
+
+```
+REGISTRY_MALWARE_SWEEP_HIT server="com.example/my-server" version="1.0.0" status="active" registry_type="npm" package="my-package" package_version="1.0.0" osv="MAL-2026-1234"
+REGISTRY_MALWARE_SWEEP_MISSING server="com.example/other" version="2.0.0" status="deprecated" registry_type="pypi" package="other-package" package_version="2.0.0"
+```
+
+### Responding to the report
+
+For an entry that points at malware:
+
+1. Confirm the record at `https://osv.dev/vulnerability/<id>` and that it lists the package version.
+2. Confirm that the entry still points at that package version. It may have been edited or taken
+   down since the run; a version that is already deleted answers `404`:
+
+   ```bash
+   curl -s "https://registry.modelcontextprotocol.io/v0/servers/com.example%2Fmy-server/versions/1.0.0" \
+     | jq '.server.packages[] | {registryType, identifier, version}'
+   ```
+
+3. Take that version down, with the reason (see [Takedown a Specific Version](#takedown-a-specific-version)):
+
+   ```bash
+   REGISTRY_TOKEN="$REGISTRY_TOKEN" SERVER_NAME="com.example/my-server" VERSION="1.0.0" \
+     STATUS_MESSAGE="Removed per moderation policy: package listed as malware (OSV MAL-2026-1234)" \
+     ./tools/admin/takedown.sh
+   ```
+
+   Take down the single version, not the whole server, unless every version matches: the registry
+   then promotes the highest remaining version to latest.
+
+For a PyPI finding with an `action`, review the specific listing version. With
+`review_listing_version_for_deletion`, the broken pin was its only listed option.
+Confirm that the pin is still broken before taking that version down. With
+`correct_package`, the listing declares another package or remote endpoint.
+Verify the alternative and correct the affected package. The action is a review
+recommendation. Missing files alone establish nothing about name ownership.
+
+For other entries whose package is gone, confirm it at the package's registry before acting; the
+moderation policy allows removing a server that cannot work. Usually every version of the server
+points at the same package, and the whole server is what to take down.
+
+For an unchecked entry, edit it to name the exact version (see
+[Edit a Specific Server Version](#edit-a-specific-server-version)). An entry that is also reported
+as `missing-package` has no version to name: treat it as an entry whose package is gone.
+
+A persistent issue can appear in successive reports. Use the private run history to distinguish repeated observations from new findings.
+
+A publish-time match alerts separately. Find it in the registry's own log, then follow the steps
+for malware above. With `action=refused` nothing was published. With `action=allowed` this check
+let the request through, and step 2 shows whether the version was published: another check, such
+as package ownership, may still have refused it:
+
+```bash
+kubectl -n default logs -l app=mcp-registry --tail=-1 | grep ' WARN REGISTRY_MALWARE_PUBLISH_MATCH '
+```
+
+### Running a sweep by hand
+
+For a local read-only check, leave `MCP_REGISTRY_SWEEP_SIGNING_KEY` unset.
+Starting the hosted CronJob manually submits a signed observation. A gap shorter
+than six hours cannot confirm a missing package and can delay the next decision.
+Use `automation-runs` to inspect prior checks without submitting a new report.
+
+```bash
+go run ./cmd/registry -malware-sweep
+```
+
+It ends with `REGISTRY_MALWARE_SWEEP_SUCCESS` and its counts, or with
+`REGISTRY_MALWARE_SWEEP_FAILED` and a non-zero exit status when it could not read the whole
+registry or get a complete answer from OSV. A failed sweep still writes its report, with the
+matches OSV had confirmed. A package registry that does not answer about a package, or not within
+the 12 minutes the package registries are given, does not fail the sweep: the package is counted
+as `existence_unknown` and not reported. Set
+`MCP_REGISTRY_MALWARE_SWEEP_REGISTRY_URL` to sweep another registry, and
+`MCP_REGISTRY_MALWARE_SWEEP_MISSING_PACKAGES=false` to leave the package registries alone.
 
 ## Connecting to the Production Database
 
@@ -179,6 +691,8 @@ Any write attempts will fail with an error until you disconnect.
 ## Notes
 
 - **Version-specific changes**: Only affect that particular version
-- **Server-wide changes**: Must be applied to each version individually
+- **Server-wide status changes**: `PATCH /v0/servers/{serverName}/status` updates every version in one request
+- **Server-wide content changes**: Have no bulk endpoint and must be applied to each version individually
+- **Status vs. edit**: Use `PATCH .../status` to change status alone; the `PUT` edit endpoint requires the full server configuration
 - **Content scrubbing**: Use the version-specific edit workflow to scrub sensitive content
 - **Server name**: Cannot be changed in any version (it's the immutable identifier)

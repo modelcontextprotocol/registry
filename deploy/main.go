@@ -7,9 +7,11 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi/config"
 
 	"github.com/modelcontextprotocol/registry/deploy/infra/pkg/k8s"
+	"github.com/modelcontextprotocol/registry/deploy/infra/pkg/k8s/gatewaycanary"
 	"github.com/modelcontextprotocol/registry/deploy/infra/pkg/providers"
 	"github.com/modelcontextprotocol/registry/deploy/infra/pkg/providers/gcp"
 	"github.com/modelcontextprotocol/registry/deploy/infra/pkg/providers/local"
+	"github.com/modelcontextprotocol/registry/deploy/infra/pkg/usagecollector"
 )
 
 // createProvider creates the appropriate cluster provider based on configuration
@@ -35,6 +37,19 @@ func main() {
 		// Get configuration
 		conf := config.New(ctx, "mcp-registry")
 		environment := conf.Require("environment")
+
+		// Reject incomplete experimental capacity profiles before any resources.
+		if err := k8s.ValidateCapacityConfig(ctx); err != nil {
+			return err
+		}
+
+		if err := gatewaycanary.Validate(ctx); err != nil {
+			return err
+		}
+
+		if err := usagecollector.Validate(ctx); err != nil {
+			return err
+		}
 
 		// Create provider
 		provider, err := createProvider(ctx)

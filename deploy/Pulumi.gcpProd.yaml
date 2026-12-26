@@ -1,7 +1,52 @@
+# Production capacity and database buffers are promoted independently.
 config:
+  mcp-registry:gatewayProductionPublicIP: 34.61.200.254
+  mcp-registry:gatewayProductionServiceUID: e9471fb4-c8a5-4951-9eb0-8e440b30c5d8
+  mcp-registry:gatewayProductionAddressName: ae9471fb4c8a549519eb08e440b30c5d
+  mcp-registry:gatewayProductionPhase: standalone
+  mcp-registry:securityPatch202611: "true"
+  mcp-registry:publicReadCompression: "true"
+  mcp-registry:publicReadLogSampling: "true"
   mcp-registry:environment: prod
+  mcp-registry:victoriaMetricsCapacity: "true"
+  mcp-registry:preparedListingJSON: "true"
+  mcp-registry:enableAICatalog: "true"
+  mcp-registry:sharedAICatalog: "true"
   mcp-registry:provider: gcp
-  mcp-registry:imageTag: 1.7.9  # Set specific image tag for production (change this to deploy different versions)
+  mcp-registry:nodeMachineType: e2-standard-4
+  # Isolated DB only; workers retain their existing size and autoscaling range.
+  mcp-registry:databaseNodeMachineType: e2-standard-8
+  mcp-registry:nodeAutoscaling: "true"
+  mcp-registry:nodeMinCount: "3"
+  mcp-registry:nodeMaxCount: "8"
+  mcp-registry:burstAutoscaling: "true"
+  mcp-registry:coordinatedCapacity: "true"
+  mcp-registry:isolatedDatabase: "true"
+  mcp-registry:productionAppScaling: enabled
+  mcp-registry:productionSyncCapacity: enabled
+  # App HPA CPU target; the 40% default held a third app and fourth node at idle.
+  mcp-registry:productionAppCPUTarget: "60"
+  mcp-registry:productionPackedPlacement: "true"
+  mcp-registry:productionIngressScaling: "true"
+  mcp-registry:productionBurstHeadroom: "true"
+  mcp-registry:productionInfrastructureOnly: "true"
+  mcp-registry:registryCPURequest: "1200m"
+  mcp-registry:postgresCPURequest: "6"
+  mcp-registry:postgresSharedBuffers: 512MB
+  mcp-registry:postgresCPULimit: "6"
+  mcp-registry:imageTag: 1.8.42  # Set specific image tag for production (change this to deploy different versions)
+  mcp-registry:productionImageDigests:
+    "ghcr.io/modelcontextprotocol/registry:1.8.25": sha256:0e4fea17f0c77043a16a4e928123f408e4710e063e147f247926893c8b5488cb
+    "ghcr.io/modelcontextprotocol/registry-usage-collector:1.8.25": sha256:e9970cbd05d7830dc1f13683af80f66a69756409ed32e5041a9d9116887791b4
+  # Daily usage collector with its dashboards; see "Usage collector" in README.md.
+  # To switch it off set "false"; do not remove the line.
+  mcp-registry:usageCollector: "true"
+  mcp-registry:usageIdentityPhase: keyless
+  # Full registry scans at 03:40, 11:40 and 19:40 UTC.
+  mcp-registry:malwareSweep: "true"
+  mcp-registry:malwareSweepIntervalHours: "8"
+  # Signed observations and recommendations only. No moderation actions are applied.
+  mcp-registry:moderationPreview: "true"
   gcp:project: mcp-registry-prod
   mcp-registry:githubClientId: Iv23liUydBbI7Z2Q9bOZ
   mcp-registry:githubClientSecret:
@@ -12,4 +57,6 @@ config:
     secure: v1:0QwJl5e504ECQfjb:j8b4v1KxxqS8g9E8JTL0Wq5EEDbk/xPUglyg4/hyuL8go+pH2EE6skjf+7D5aAsld1SDRGlhXQBOZIVnjLBffsVN7cBhVlKy2qwTCC6QH5Q=
   mcp-registry:googleOauthClientSecret:
     secure: v1:6AUQwlFpA6TjYPTa:MUqOWbXufz2tr2s+OvapEsAWFl3VbDE0VxDRTcJ1qbAQM/phmDj/BVCutozvlolmurHD
+  mcp-registry:alertDiscordWebhook:
+    secure: v1:hS/+DRHFc3NAcRtC:hX8JkcuwPp8DR8HnXLmblTwAB+hl2dLhJ7g51ZN/J/IFowYpgSb4YXZPym6ezvEfMCD9Idhq+u2oHgCqSBcn+GZf4xjaRyVAAN6NU0Fj/bIKeWDyWZfoz2AoO5R8Cw2pWcBRogVURSDMBk/GZQnWiAYGMFTcAHnc1i00iTseF2rgPZFNkHHxJvg=
 encryptionsalt: v1:0funtAX4m9k=:v1:yMCnBXyBO+q4+/yy:AqWJTzwwIWXmUK0JGCzqbeg0RUr8Jw==

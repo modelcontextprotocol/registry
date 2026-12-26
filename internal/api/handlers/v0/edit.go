@@ -20,6 +20,7 @@ import (
 
 // EditServerInput represents the input for editing a server
 type EditServerInput struct {
+	Reason        string           `header:"X-Moderation-Reason" maxLength:"500"`
 	Authorization string           `header:"Authorization" doc:"Registry JWT token with edit permissions" required:"true"`
 	ServerName    string           `path:"serverName" doc:"URL-encoded server name" example:"com.example%2Fmy-server"`
 	Version       string           `path:"version" doc:"URL-encoded version to edit" example:"1.0.0"`
@@ -27,9 +28,7 @@ type EditServerInput struct {
 }
 
 // RegisterEditEndpoints registers the edit endpoint with a custom path prefix
-func RegisterEditEndpoints(api huma.API, pathPrefix string, registry service.RegistryService, cfg *config.Config) {
-	jwtManager := auth.NewJWTManager(cfg)
-
+func RegisterEditEndpoints(api huma.API, pathPrefix string, registry service.RegistryService, cfg *config.Config, jwtManager *auth.JWTManager) {
 	// Edit server endpoint
 	huma.Register(api, huma.Operation{
 		OperationID: "edit-server" + strings.ReplaceAll(pathPrefix, "/", "-"),
@@ -37,9 +36,9 @@ func RegisterEditEndpoints(api huma.API, pathPrefix string, registry service.Reg
 		Path:        pathPrefix + "/servers/{serverName}/versions/{version}",
 		Summary:     "Edit MCP server",
 		Description: "Update the configuration of a specific version of an existing MCP server. Requires edit permission for the server. Use PATCH /servers/{serverName}/versions/{version}/status to update status metadata.",
-		Tags:        []string{"servers"},
+		Tags:        []string{tagServers},
 		Security: []map[string][]string{
-			{"bearer": {}},
+			{securitySchemeBearer: {}},
 		},
 	}, func(ctx context.Context, input *EditServerInput) (*Response[apiv0.ServerResponse], error) {
 		// Extract bearer token
@@ -53,7 +52,7 @@ func RegisterEditEndpoints(api huma.API, pathPrefix string, registry service.Reg
 		// Validate Registry JWT token
 		claims, err := jwtManager.ValidateToken(ctx, token)
 		if err != nil {
-			return nil, huma.Error401Unauthorized("Invalid or expired Registry JWT token", err)
+			return nil, registryTokenError(err)
 		}
 
 		// URL-decode the server name
@@ -95,15 +94,20 @@ func RegisterEditEndpoints(api huma.API, pathPrefix string, registry service.Reg
 		}
 
 		// Validate server JSON structure and schema (returns 422 on validation failure)
-		validationResult := validators.ValidateServerJSON(&input.Body, validators.ValidationSchemaVersionAndSemantic)
+		opts := validators.ValidationSchemaVersionAndSemantic.WithConfig(cfg)
+		validationResult := validators.ValidateSubmission(&input.Body, opts)
 		if !validationResult.Valid {
 			return nil, huma.Error422UnprocessableEntity("Failed to edit server, invalid schema: call /validate for details")
 		}
 
-		updatedServer, err := registry.UpdateServer(ctx, serverName, version, &input.Body, nil)
+		ctx = moderationContext(ctx, claims, "edit", input.Reason, nil)
+		updatedServer, err := registry.UpdateServer(ctx, currentServer, &input.Body, nil)
 		if err != nil {
 			if errors.Is(err, database.ErrNotFound) {
 				return nil, huma.Error404NotFound("Server not found")
+			}
+			if errors.Is(err, service.ErrEditConflict) {
+				return nil, huma.Error409Conflict("Server version changed during edit. Fetch it again before retrying.")
 			}
 			return nil, huma.Error400BadRequest("Failed to edit server", err)
 		}

@@ -6,12 +6,19 @@ import (
 	"strings"
 )
 
+const (
+	schemeHTTP                 = "http"
+	schemeHTTPS                = "https"
+	genericTemplatePlaceholder = "placeholder"
+)
+
 var (
 	// Regular expressions for validating repository URLs
 	// These regex patterns ensure the URL is in the format of a valid GitHub or GitLab repository
 	// For example:	// - GitHub: https://github.com/user/repo
+	// GitLab additionally supports nested groups/subgroups, e.g. https://gitlab.com/group/subgroup/repo
 	githubURLRegex = regexp.MustCompile(`^https?://(www\.)?github\.com/[\w.-]+/[\w.-]+/?$`)
-	gitlabURLRegex = regexp.MustCompile(`^https?://(www\.)?gitlab\.com/[\w.-]+/[\w.-]+/?$`)
+	gitlabURLRegex = regexp.MustCompile(`^https?://(www\.)?gitlab\.com/[\w.-]+(/[\w.-]+)+/?$`)
 )
 
 // IsValidRepositoryURL checks if the given URL is valid for the specified repository source
@@ -20,7 +27,9 @@ func IsValidRepositoryURL(source RepositorySource, url string) bool {
 	case SourceGitHub:
 		return githubURLRegex.MatchString(url)
 	case SourceGitLab:
-		return gitlabURLRegex.MatchString(url)
+		// GitLab reserves "-" as the separator between a project path and its
+		// routes (/-/tree, /-/issues), so no group or project can be named "-".
+		return gitlabURLRegex.MatchString(url) && !strings.Contains(url+"/", "/-/")
 	}
 	return false
 }
@@ -52,8 +61,8 @@ func replaceTemplateVariables(rawURL string) string {
 		"{host}":     "example.com",
 		"{port}":     "8080",
 		"{path}":     "api",
-		"{protocol}": "http",
-		"{scheme}":   "http",
+		"{protocol}": schemeHTTP,
+		"{scheme}":   schemeHTTP,
 	}
 
 	result := rawURL
@@ -69,7 +78,7 @@ func replaceTemplateVariables(rawURL string) string {
 
 	// Replace any other remaining {variable} patterns with generic placeholder
 	re := regexp.MustCompile(`\{[^}]+\}`)
-	result = re.ReplaceAllString(result, "placeholder")
+	result = re.ReplaceAllString(result, genericTemplatePlaceholder)
 
 	return result
 }
@@ -86,7 +95,7 @@ func IsValidURL(rawURL string) bool {
 	}
 
 	// Check if scheme is present (http or https)
-	if u.Scheme != "http" && u.Scheme != "https" {
+	if u.Scheme != schemeHTTP && u.Scheme != schemeHTTPS {
 		return false
 	}
 
@@ -131,33 +140,10 @@ func IsValidSubfolderPath(path string) bool {
 	return true
 }
 
-// IsValidRemoteURL checks if a URL is valid for remotes (stricter than packages - no localhost allowed)
+// IsValidRemoteURL checks if a URL is valid for remotes on a public registry
+// (stricter than packages - no localhost, private, link-local, or internal hosts allowed).
 func IsValidRemoteURL(rawURL string) bool {
-	// First check basic URL structure
-	if !IsValidURL(rawURL) {
-		return false
-	}
-
-	// Replace template variables with placeholders before parsing for localhost check
-	testURL := replaceTemplateVariables(rawURL)
-
-	// Parse the URL to check for localhost restriction
-	u, err := url.Parse(testURL)
-	if err != nil {
-		return false
-	}
-
-	// Reject localhost URLs for remotes (security/production concerns)
-	hostname := u.Hostname()
-	if hostname == "localhost" || hostname == "127.0.0.1" || strings.HasSuffix(hostname, ".localhost") {
-		return false
-	}
-
-	if u.Scheme != "https" {
-		return false
-	}
-
-	return true
+	return isValidRemoteURL(rawURL, false)
 }
 
 // IsValidTemplatedURL validates a URL with template variables against available variables

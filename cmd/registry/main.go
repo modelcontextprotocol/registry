@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -11,13 +12,16 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/modelcontextprotocol/registry/internal/aicatalog"
 	"github.com/modelcontextprotocol/registry/internal/api"
 	v0 "github.com/modelcontextprotocol/registry/internal/api/handlers/v0"
 	"github.com/modelcontextprotocol/registry/internal/config"
 	"github.com/modelcontextprotocol/registry/internal/database"
 	"github.com/modelcontextprotocol/registry/internal/importer"
+	"github.com/modelcontextprotocol/registry/internal/malware"
 	"github.com/modelcontextprotocol/registry/internal/service"
 	"github.com/modelcontextprotocol/registry/internal/telemetry"
+	"github.com/modelcontextprotocol/registry/internal/validators"
 )
 
 // Version info for the MCP Registry application
@@ -36,7 +40,13 @@ var (
 func main() {
 	// Parse command line flags
 	showVersion := flag.Bool("version", false, "Display version information")
+	malwareSweep := flag.Bool("malware-sweep", false, "Check every listed package against OSV malware records, report the matches and exit")
+	catalogPublisher := flag.Bool("ai-catalog-publisher", false, "Periodically publish the AI Catalog to Cloud Storage")
 	flag.Parse()
+
+	if *malwareSweep {
+		os.Exit(runMalwareSweep())
+	}
 
 	// Show version information if requested
 	if *showVersion {
@@ -50,12 +60,46 @@ func main() {
 
 	var (
 		registryService service.RegistryService
-		db              database.Database
+		db              *database.PostgreSQL
 		err             error
 	)
 
 	// Initialize configuration
 	cfg := config.NewConfig()
+	if err := cfg.ValidateMalwareCheckMode(); err != nil {
+		log.Fatalf("Invalid malware check configuration: %v", err)
+	}
+	poolLimits := database.PoolLimits{MaxConns: cfg.DatabaseMaxConnections, MinConns: cfg.DatabaseMinConnections}
+	if err := poolLimits.Validate(); err != nil {
+		log.Fatalf("Invalid database pool configuration: %v", err)
+	}
+
+	stopProfiling, err := telemetry.StartProfiling(os.Getenv("MCP_REGISTRY_ENABLE_PPROF") == "true")
+	if err != nil {
+		log.Printf("Failed to start profiling: %v", err)
+		return
+	}
+	defer stopProfiling()
+
+	// Initialize telemetry before opening the instrumented database pool.
+	shutdownTelemetry, metrics, err := telemetry.InitMetrics(cfg.Version)
+	if err != nil {
+		log.Printf("Failed to initialize metrics: %v", err)
+		return
+	}
+
+	defer func() {
+		if err := shutdownTelemetry(context.Background()); err != nil {
+			log.Printf("Failed to shutdown telemetry: %v", err)
+		}
+	}()
+
+	if *catalogPublisher {
+		if err := runCatalogPublisher(cfg, metrics); err != nil {
+			log.Printf("AI Catalog publisher failed: %v", err)
+		}
+		return
+	}
 
 	// Connect to PostgreSQL with bounded retry. The DB endpoint can flap briefly
 	// during voluntary disruptions (node drains, rollouts) and without retry the
@@ -70,7 +114,7 @@ func main() {
 	backoff := initialBackoff
 	for attempt := 1; ; attempt++ {
 		attemptCtx, attemptCancel := context.WithTimeout(context.Background(), perAttemptTimeout)
-		db, err = database.NewPostgreSQL(attemptCtx, cfg.DatabaseURL)
+		db, err = database.NewPostgreSQLWithPoolLimits(attemptCtx, cfg.DatabaseURL, poolLimits)
 		attemptCancel()
 		if err == nil {
 			break
@@ -101,23 +145,11 @@ func main() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
 
-		importerService := importer.NewService(registryService)
+		importerService := importer.NewService(registryService, cfg)
 		if err := importerService.ImportFromPath(ctx, cfg.SeedFrom); err != nil {
 			log.Printf("Failed to import seed data: %v", err)
 		}
 	}
-
-	shutdownTelemetry, metrics, err := telemetry.InitMetrics(cfg.Version)
-	if err != nil {
-		log.Printf("Failed to initialize metrics: %v", err)
-		return
-	}
-
-	defer func() {
-		if err := shutdownTelemetry(context.Background()); err != nil {
-			log.Printf("Failed to shutdown telemetry: %v", err)
-		}
-	}()
 
 	// Prepare version information
 	versionInfo := &v0.VersionBody{
@@ -126,8 +158,15 @@ func main() {
 		BuildTime: BuildTime,
 	}
 
+	var catalog *aicatalog.Catalog
+	if cfg.EnableAICatalog {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		catalog = serveCatalog(ctx, cfg, db)
+	}
+
 	// Initialize HTTP server
-	server := api.NewServer(cfg, registryService, metrics, versionInfo)
+	server := api.NewServer(cfg, registryService, metrics, versionInfo, db, catalog)
 
 	// Start server in a goroutine so it doesn't block signal handling
 	go func() {
@@ -154,4 +193,51 @@ func main() {
 	}
 
 	log.Println("Server exiting")
+}
+
+const (
+	malwareSweepTimeout    = 30 * time.Minute
+	malwareSweepOSVTimeout = 60 * time.Second
+	// The package registries answer in about five minutes. Past this the
+	// packages not yet asked about are left unknown, so that reading the
+	// listing over the public address still fits inside malwareSweepTimeout.
+	malwareSweepExistenceTimeout = 12 * time.Minute
+	// A request OSV turns away or fails is made again this often, so that one
+	// bad moment does not cost the day's sweep.
+	malwareSweepOSVRetries = 3
+)
+
+// runMalwareSweep checks every package the registry lists against OSV's
+// malware records and returns the process's exit status. It needs no database
+// or admin credentials. Optional report delivery uses a dedicated signing key.
+//
+// What it prints is what the hosted instance alerts on; see "Malware Checks"
+// in docs/administration/admin-operations.md. Matches are a finding, not a
+// failure. Scan and delivery failures produce a non-zero status. A
+// sweep that could not finish has still printed the matches it had confirmed.
+func runMalwareSweep() int {
+	cfg := config.NewConfig()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithTimeout(ctx, malwareSweepTimeout)
+	defer cancel()
+
+	result, err := malware.Sweep(ctx, malware.SweepConfig{
+		RegistryURL:        cfg.MalwareSweepRegistryURL,
+		SigningKey:         cfg.SweepSigningKey,
+		CoveragePreview:    cfg.MalwareSweepCoveragePreview,
+		ProbeHosted:        validators.ProbeHosted,
+		ProbeWebsite:       validators.ProbeWebsite,
+		Limits:             cfg.MalwareSweepLimits,
+		OSV:                malware.NewClient(cfg.OSVAPIURL, malwareSweepOSVTimeout, malwareSweepOSVRetries),
+		CheckPackagesExist: cfg.MalwareSweepMissingPackages,
+		ExistenceTimeout:   malwareSweepExistenceTimeout,
+	}, os.Stdout)
+	if err != nil {
+		fmt.Fprintf(os.Stdout, "REGISTRY_MALWARE_SWEEP_FAILED registry=%q error=%q\n", cfg.MalwareSweepRegistryURL, err.Error())
+		return 1
+	}
+	fmt.Fprintf(os.Stdout, "REGISTRY_MALWARE_SWEEP_SUCCESS registry=%q versions=%d packages=%d hits=%d unchecked=%d missing=%d pinned_releases_without_files=%d existence_unknown=%d\n",
+		cfg.MalwareSweepRegistryURL, result.Versions, result.Packages, result.Hits, result.Unchecked, result.Missing, result.NoFiles, result.ExistenceUnknown)
+	return 0
 }

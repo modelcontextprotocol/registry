@@ -20,8 +20,7 @@ import (
 )
 
 func TestImportService_LocalFile(t *testing.T) {
-	// Create a temporary seed file
-	tempFile := filepath.Join(os.TempDir(), "test_import_seed.json")
+	tempFile := filepath.Join(t.TempDir(), "test_import_seed.json")
 	seedData := []*apiv0.ServerJSON{
 		{
 			Schema:      model.CurrentSchemaURL,
@@ -41,7 +40,6 @@ func TestImportService_LocalFile(t *testing.T) {
 
 	err = os.WriteFile(tempFile, jsonData, 0600)
 	require.NoError(t, err)
-	defer os.Remove(tempFile)
 
 	// Create registry service
 	testDB := database.NewTestDB(t)
@@ -187,6 +185,14 @@ func TestImportService_ErrorHandling(t *testing.T) {
 	registryService := service.NewRegistryService(testDB, &config.Config{EnableRegistryValidation: false})
 	importerService := importer.NewService(registryService)
 
+	errorDir := t.TempDir()
+	missingFile := filepath.Join(errorDir, "non-existent-file.json")
+	invalidFile := filepath.Join(errorDir, "invalid.json")
+
+	invalidJSON := []byte("{invalid json}")
+	err := os.WriteFile(invalidFile, invalidJSON, 0600)
+	require.NoError(t, err)
+
 	tests := []struct {
 		name        string
 		path        string
@@ -195,13 +201,13 @@ func TestImportService_ErrorHandling(t *testing.T) {
 	}{
 		{
 			name:        "non-existent local file",
-			path:        "/tmp/non-existent-file.json",
+			path:        missingFile,
 			expectError: true,
 			errorMsg:    "failed to read seed data",
 		},
 		{
 			name:        "invalid JSON file",
-			path:        "/tmp/invalid.json",
+			path:        invalidFile,
 			expectError: true,
 			errorMsg:    "failed to read seed data",
 		},
@@ -211,22 +217,6 @@ func TestImportService_ErrorHandling(t *testing.T) {
 			expectError: true,
 			errorMsg:    "failed to read seed data",
 		},
-	}
-
-	// Create invalid JSON file for testing
-	invalidJSON := []byte("{invalid json}")
-	tempFile, err := os.CreateTemp("", "invalid-*.json")
-	require.NoError(t, err)
-	defer os.Remove(tempFile.Name())
-	err = os.WriteFile(tempFile.Name(), invalidJSON, 0600)
-	require.NoError(t, err)
-
-	// Update test case to use temp file
-	for i := range tests {
-		if tests[i].path == "/tmp/invalid.json" {
-			tests[i].path = tempFile.Name()
-			break
-		}
 	}
 
 	for _, tt := range tests {
@@ -243,4 +233,50 @@ func TestImportService_ErrorHandling(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestImportService_AllowPrivateRemoteURLs(t *testing.T) {
+	tempFile := filepath.Join(t.TempDir(), "private_seed.json")
+	seedData := []*apiv0.ServerJSON{
+		{
+			Schema:      model.CurrentSchemaURL,
+			Name:        "com.acme/private-seed-server",
+			Description: "Intranet server in seed file",
+			Version:     "1.0.0",
+			Remotes: []model.Transport{
+				{
+					Type: model.TransportTypeStreamableHTTP,
+					URL:  "https://mcp.acme.internal/mcp",
+				},
+			},
+		},
+	}
+	jsonData, err := json.Marshal(seedData)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(tempFile, jsonData, 0600))
+
+	t.Run("default skips private remote URL", func(t *testing.T) {
+		testDB := database.NewTestDB(t)
+		cfg := &config.Config{EnableRegistryValidation: false, AllowPrivateRemoteURLs: false}
+		registryService := service.NewRegistryService(testDB, cfg)
+		importerService := importer.NewService(registryService, cfg)
+
+		require.NoError(t, importerService.ImportFromPath(context.Background(), tempFile))
+		servers, _, err := registryService.ListServers(context.Background(), nil, "", 10)
+		require.NoError(t, err)
+		assert.Empty(t, servers)
+	})
+
+	t.Run("AllowPrivateRemoteURLs=true imports private remote URL", func(t *testing.T) {
+		testDB := database.NewTestDB(t)
+		cfg := &config.Config{EnableRegistryValidation: false, AllowPrivateRemoteURLs: true}
+		registryService := service.NewRegistryService(testDB, cfg)
+		importerService := importer.NewService(registryService, cfg)
+
+		require.NoError(t, importerService.ImportFromPath(context.Background(), tempFile))
+		servers, _, err := registryService.ListServers(context.Background(), nil, "", 10)
+		require.NoError(t, err)
+		require.Len(t, servers, 1)
+		assert.Equal(t, "com.acme/private-seed-server", servers[0].Server.Name)
+	})
 }

@@ -19,16 +19,106 @@ import (
 const maxServerVersionsPerServer = 10000
 
 // Publish phase names emitted on the structured "publish complete"/"publish failed"
-// log from createServerInTransaction. Constants because version_checks is reported
-// from multiple branches.
+// log. validate and tx_begin happen in CreateServer, before or while starting the
+// transaction; the rest inside createServerInTransaction. Constants because
+// version_checks is reported from multiple branches.
 const (
-	phaseValidate           = "validate"
-	phaseAcquireLock        = "acquire_lock"
-	phaseValidateRemoteURLs = "validate_remote_urls"
-	phaseVersionChecks      = "version_checks"
-	phaseUnmarkLatest       = "unmark_latest"
-	phaseDBCreate           = "db_create"
+	phaseValidate      = "validate"
+	phaseTxBegin       = "tx_begin"
+	phaseAcquireLock   = "acquire_lock"
+	phaseVersionChecks = "version_checks"
+	phaseUnmarkLatest  = "unmark_latest"
+	phaseDBCreate      = "db_create"
+	phaseCommit        = "commit"
 )
+
+// publishTimings accumulates the per-phase durations reported on the single
+// structured "publish complete"/"publish failed" event emitted per publish.
+//
+// CreateServer records the phases that run before the transaction body starts
+// (validate, tx_begin); createServerInTransaction records the phases inside it.
+// Splitting it that way is deliberate: the previous shape started its clock after
+// pool.Begin had already returned, so a publish that spent 40s getting a
+// connection logged total_ms=200 and looked healthy. That is why the HTTP
+// histogram and these logs disagreed — over 7 days the histogram saw 17 publishes
+// above 10s while no logged publish exceeded 6.5s.
+//
+// tx_begin_ms is that missing time, but note what it covers: pgxpool's Begin both
+// acquires a pooled connection and issues BEGIN over the wire, so this figure is
+// acquisition *plus* one database round-trip. BEGIN is normally sub-millisecond,
+// so a large value still points at acquisition — but it is not proof on its own,
+// and a slow database or network inflates it too. Isolating the two would mean
+// timing pool.Acquire inside the database layer.
+//
+// total_ms covers the whole CreateServer call, so any time not accounted for by
+// the named phases is transaction commit plus overhead.
+type publishTimings struct {
+	validateMs      int64
+	txBeginMs       int64
+	lockMs          int64
+	versionChecksMs int64
+	unmarkMs        int64
+	createMs        int64
+	failedPhase     string
+}
+
+// run times fn into *ms. On failure it records which phase failed and returns
+// the error so the caller can abort.
+func (t *publishTimings) run(name string, ms *int64, fn func() error) error {
+	started := time.Now()
+	err := fn()
+	*ms = time.Since(started).Milliseconds()
+	if err != nil {
+		t.failedPhase = name
+	}
+	return err
+}
+
+// log emits the one structured event for this publish.
+func (t *publishTimings) log(ctx context.Context, serverJSON apiv0.ServerJSON, totalMs int64, err error) {
+	attrs := []any{
+		"server_name", serverJSON.Name,
+		"version", serverJSON.Version,
+		"api_version", apiVersionFromContext(ctx),
+		"total_ms", totalMs,
+		"validate_ms", t.validateMs,
+		"tx_begin_ms", t.txBeginMs,
+		"lock_ms", t.lockMs,
+		// Retain the former URL uniqueness timing field for log consumers.
+		"remotes_ms", int64(0),
+		"version_checks_ms", t.versionChecksMs,
+		"unmark_ms", t.unmarkMs,
+		"create_ms", t.createMs,
+	}
+	if err != nil {
+		attrs = append(attrs, "failed_phase", t.failedPhase, "error", err.Error())
+		slog.WarnContext(ctx, "publish failed", attrs...)
+	} else {
+		slog.InfoContext(ctx, "publish complete", attrs...)
+	}
+}
+
+// apiVersionKey carries the API version prefix a request arrived on. Both /v0 and
+// /v0.1 are registered against the same service instance, so nothing below the
+// handler can otherwise tell them apart — and the publish log's "version" field
+// is the server's own semver, not the API version.
+type apiVersionKey struct{}
+
+// ContextWithAPIVersion tags ctx with the API version prefix the request arrived
+// on, for attribution in the publish log.
+func ContextWithAPIVersion(ctx context.Context, apiVersion string) context.Context {
+	return context.WithValue(ctx, apiVersionKey{}, apiVersion)
+}
+
+// apiVersionFromContext returns the tagged API version. Callers that do not tag
+// the context — the importer, tests — report "unknown" rather than an empty
+// value that reads as missing data.
+func apiVersionFromContext(ctx context.Context) string {
+	if v, ok := ctx.Value(apiVersionKey{}).(string); ok && v != "" {
+		return v
+	}
+	return "unknown"
+}
 
 // registryServiceImpl implements the RegistryService interface using our Database
 type registryServiceImpl struct {
@@ -58,6 +148,28 @@ func (s *registryServiceImpl) ListServers(ctx context.Context, filter *database.
 	}
 
 	return serverRecords, nextCursor, nil
+}
+
+// ListServersJSON uses the database's normalized wire cache when available.
+// Alternate database implementations retain the ordinary typed path.
+func (s *registryServiceImpl) ListServersJSON(ctx context.Context, filter *database.ServerFilter, cursor string, limit int) (apiv0.ServerListResponse, error) {
+	if limit <= 0 {
+		limit = 30
+	}
+	if db, ok := s.db.(interface {
+		ListServersJSON(context.Context, *database.ServerFilter, string, int) (apiv0.ServerListResponse, error)
+	}); ok {
+		return db.ListServersJSON(ctx, filter, cursor, limit)
+	}
+	servers, next, err := s.ListServers(ctx, filter, cursor, limit)
+	if err != nil {
+		return apiv0.ServerListResponse{}, err
+	}
+	values := make([]apiv0.ServerResponse, len(servers))
+	for i, server := range servers {
+		values[i] = *server
+	}
+	return apiv0.ServerListResponse{Servers: values, Metadata: apiv0.Metadata{Count: len(values), NextCursor: next}}, nil
 }
 
 // GetServerByName retrieves the latest version of a server by its server name
@@ -91,85 +203,75 @@ func (s *registryServiceImpl) GetAllVersionsByServerName(ctx context.Context, se
 }
 
 // CreateServer creates a new server version
-func (s *registryServiceImpl) CreateServer(ctx context.Context, req *apiv0.ServerJSON) (*apiv0.ServerResponse, error) {
-	// Wrap the entire operation in a transaction
-	return database.InTransactionT(ctx, s.db, func(ctx context.Context, tx pgx.Tx) (*apiv0.ServerResponse, error) {
-		return s.createServerInTransaction(ctx, tx, req)
-	})
-}
-
-// createServerInTransaction contains the actual CreateServer logic within a transaction.
-//
-// Phases are individually timed and emitted as a single structured log event per call.
-// During the 2026-04-27 incident the validate-only timing (the previous shape) hid
-// pool-exhaustion stalls in acquire_lock / version_checks / db_create — we saw 50s+
-// total publish times even though validate_ms was a few hundred ms. With every phase
-// reported the next slow publish tells us which step to blame.
-func (s *registryServiceImpl) createServerInTransaction(ctx context.Context, tx pgx.Tx, req *apiv0.ServerJSON) (resp *apiv0.ServerResponse, err error) {
+func (s *registryServiceImpl) CreateServer(ctx context.Context, req *apiv0.ServerJSON) (resp *apiv0.ServerResponse, err error) {
 	start := time.Now()
 	serverJSON := *req
-	var (
-		validateMs, lockMs, remotesMs, versionChecksMs, unmarkMs, createMs int64
-		failedPhase                                                        string
-	)
+	timings := &publishTimings{}
 
 	defer func() {
-		attrs := []any{
-			"server_name", serverJSON.Name,
-			"version", serverJSON.Version,
-			"total_ms", time.Since(start).Milliseconds(),
-			"validate_ms", validateMs,
-			"lock_ms", lockMs,
-			"remotes_ms", remotesMs,
-			"version_checks_ms", versionChecksMs,
-			"unmark_ms", unmarkMs,
-			"create_ms", createMs,
-		}
-		if err != nil {
-			attrs = append(attrs, "failed_phase", failedPhase, "error", err.Error())
-			slog.WarnContext(ctx, "publish failed", attrs...)
-		} else {
-			slog.InfoContext(ctx, "publish complete", attrs...)
-		}
+		timings.log(ctx, serverJSON, time.Since(start).Milliseconds(), err)
 	}()
 
-	// runPhase times fn into *ms and, on error, stashes the phase name + error
-	// onto the closed-over failedPhase / err. Returns true on success so callers
-	// can `if !runPhase(...) { return nil, err }`.
-	runPhase := func(name string, ms *int64, fn func() error) bool {
-		t := time.Now()
-		e := fn()
-		*ms = time.Since(t).Milliseconds()
-		if e != nil {
-			failedPhase = name
-			err = e
-			return false
-		}
-		return true
-	}
-
-	// Validate the request — registry-ownership checks fan out to npm/PyPI/OCI with
-	// 10s per-host timeouts. Was historically the most likely slow phase; now any
-	// phase can be the slow one when the connection pool is starved.
-	if !runPhase(phaseValidate, &validateMs, func() error {
-		return validators.ValidatePublishRequest(ctx, serverJSON, s.cfg)
-	}) {
+	// Registry-ownership validation fans out to npm/PyPI/NuGet/Cargo/OCI/MCPB with
+	// a 10s timeout per host, alongside one OSV malware query bounded at 2s. It
+	// runs before the transaction opens so those round-trips never hold a pgxpool
+	// connection. Inside the transaction, a burst
+	// of publishes each waiting on a third-party registry would occupy connections
+	// while doing no database work, starving the pool and stalling unrelated
+	// requests in pool.Begin. Read the publication policy once before validation. Its connection
+	// is released before contacting upstreams. The per-server advisory lock
+	// still follows validation.
+	if err = timings.run(phaseValidate, &timings.validateMs, func() error {
+		return s.validateWrite(ctx, serverJSON, false)
+	}); err != nil {
 		return nil, err
 	}
 
+	// Everything from here needs the database. InTransaction calls pool.Begin
+	// before invoking this callback, so the gap between these two timestamps is
+	// how long it took to get a transaction started — connection acquisition plus
+	// the BEGIN round-trip. See the note on publishTimings.
+	beforeBegin := time.Now()
+	gotConnection := false
+	resp, err = database.InTransactionT(ctx, s.db, func(ctx context.Context, tx pgx.Tx) (*apiv0.ServerResponse, error) {
+		gotConnection = true
+		timings.txBeginMs = time.Since(beforeBegin).Milliseconds()
+		return s.createServerInTransaction(ctx, tx, req, timings)
+	})
+	switch {
+	case !gotConnection:
+		// Begin never handed us a transaction, so the callback above did not run and
+		// no phase inside it was reached. This is the shape the worst starvation
+		// takes — Begin blocking until the context deadline — so record the whole
+		// elapsed time and name the phase, rather than reporting zero against an
+		// empty phase for the exact case this instrumentation targets.
+		timings.txBeginMs = time.Since(beforeBegin).Milliseconds()
+		timings.failedPhase = phaseTxBegin
+	case err != nil && timings.failedPhase == "":
+		// Every timed phase succeeded but InTransaction still failed, which leaves
+		// only the commit: it runs after the callback returns and is not one of the
+		// phases. Without this the log would report a failure with no phase at all.
+		timings.failedPhase = phaseCommit
+	}
+	return resp, err
+}
+
+// createServerInTransaction contains the actual CreateServer logic that needs the
+// database. Registry-ownership validation deliberately happens in CreateServer,
+// before the transaction opens — see the comment there.
+//
+// Each phase is timed into the shared publishTimings so CreateServer can emit one
+// structured log event per publish. During the 2026-04-27 incident a validate-only
+// timing hid pool-exhaustion stalls in acquire_lock / version_checks / db_create;
+// with every phase reported the next slow publish says which step to blame.
+func (s *registryServiceImpl) createServerInTransaction(ctx context.Context, tx pgx.Tx, req *apiv0.ServerJSON, t *publishTimings) (resp *apiv0.ServerResponse, err error) {
+	serverJSON := *req
 	publishTime := time.Now()
 
 	// Acquire advisory lock to prevent concurrent publishes of the same server
-	if !runPhase(phaseAcquireLock, &lockMs, func() error {
+	if err = t.run(phaseAcquireLock, &t.lockMs, func() error {
 		return s.db.AcquirePublishLock(ctx, tx, serverJSON.Name)
-	}) {
-		return nil, err
-	}
-
-	// Check for duplicate remote URLs
-	if !runPhase(phaseValidateRemoteURLs, &remotesMs, func() error {
-		return s.validateNoDuplicateRemoteURLs(ctx, tx, serverJSON)
-	}) {
+	}); err != nil {
 		return nil, err
 	}
 
@@ -177,7 +279,7 @@ func (s *registryServiceImpl) createServerInTransaction(ctx context.Context, tx 
 	// starved pool any of them stalls until a connection is free). Bundled under
 	// one phase since they share a logical step.
 	var currentLatest *apiv0.ServerResponse
-	if !runPhase(phaseVersionChecks, &versionChecksMs, func() error {
+	if err = t.run(phaseVersionChecks, &t.versionChecksMs, func() error {
 		versionCount, e := s.db.CountServerVersions(ctx, tx, serverJSON.Name)
 		if e != nil && !errors.Is(e, database.ErrNotFound) {
 			return e
@@ -190,14 +292,14 @@ func (s *registryServiceImpl) createServerInTransaction(ctx context.Context, tx 
 			return e
 		}
 		if versionExists {
-			return database.ErrInvalidVersion
+			return fmt.Errorf("%w: %s@%s already exists", database.ErrInvalidVersion, serverJSON.Name, serverJSON.Version)
 		}
 		currentLatest, e = s.db.GetCurrentLatestVersion(ctx, tx, serverJSON.Name)
 		if e != nil && !errors.Is(e, database.ErrNotFound) {
 			return e
 		}
 		return nil
-	}) {
+	}); err != nil {
 		return nil, err
 	}
 
@@ -218,9 +320,9 @@ func (s *registryServiceImpl) createServerInTransaction(ctx context.Context, tx 
 
 	// Unmark old latest version if needed
 	if isNewLatest && currentLatest != nil {
-		if !runPhase(phaseUnmarkLatest, &unmarkMs, func() error {
+		if err = t.run(phaseUnmarkLatest, &t.unmarkMs, func() error {
 			return s.db.UnmarkAsLatest(ctx, tx, serverJSON.Name)
-		}) {
+		}); err != nil {
 			return nil, err
 		}
 	}
@@ -235,11 +337,11 @@ func (s *registryServiceImpl) createServerInTransaction(ctx context.Context, tx 
 	}
 
 	// Insert new server version
-	if !runPhase(phaseDBCreate, &createMs, func() error {
+	if err = t.run(phaseDBCreate, &t.createMs, func() error {
 		var e error
 		resp, e = s.db.CreateServer(ctx, tx, &serverJSON, officialMeta)
 		return e
-	}) {
+	}); err != nil {
 		return nil, err
 	}
 	return resp, nil
@@ -250,128 +352,97 @@ func (s *registryServiceImpl) createServerInTransaction(ctx context.Context, tx 
 // deleted version keeps the flag so admin lookups (GetServerByName with includeDeleted=true)
 // still find the server. Caller must hold the per-server publish lock.
 func (s *registryServiceImpl) recalculateLatest(ctx context.Context, tx pgx.Tx, serverName string) error {
-	versions, err := s.db.GetAllVersionsByServerName(ctx, tx, serverName, true)
+	versions, err := s.db.ListVersionMetadata(ctx, tx, serverName)
 	if err != nil {
-		if errors.Is(err, database.ErrNotFound) {
-			return s.db.SetLatestVersion(ctx, tx, serverName, "")
-		}
 		return fmt.Errorf("failed to load versions for latest recalculation: %w", err)
 	}
 
-	winner := pickLatestVersion(versions, false)
-	if winner == nil {
-		// No non-deleted versions — fall back to highest deleted so the server is still
-		// addressable via includeDeleted=true lookups.
-		winner = pickLatestVersion(versions, true)
-	}
-
-	winnerVersion := ""
-	if winner != nil {
-		winnerVersion = winner.Server.Version
-	}
-	return s.db.SetLatestVersion(ctx, tx, serverName, winnerVersion)
+	return s.db.SetLatestVersion(ctx, tx, serverName, LatestVersion(versions))
 }
 
-// pickLatestVersion returns the highest version from the given slice. If allowDeleted is
-// false, deleted versions are skipped.
-func pickLatestVersion(versions []*apiv0.ServerResponse, allowDeleted bool) *apiv0.ServerResponse {
-	var winner *apiv0.ServerResponse
-	for _, v := range versions {
-		if !allowDeleted && v.Meta.Official != nil && v.Meta.Official.Status == model.StatusDeleted {
-			continue
-		}
-		if winner == nil {
-			winner = v
-			continue
-		}
-		var winnerPublishedAt, candidatePublishedAt time.Time
-		if winner.Meta.Official != nil {
-			winnerPublishedAt = winner.Meta.Official.PublishedAt
-		}
-		if v.Meta.Official != nil {
-			candidatePublishedAt = v.Meta.Official.PublishedAt
-		}
-		if CompareVersions(v.Server.Version, winner.Server.Version, candidatePublishedAt, winnerPublishedAt) > 0 {
-			winner = v
-		}
+// LatestVersion ranks versions identically for manual and automated holds.
+func LatestVersion(versions []database.VersionMetadata) string {
+	winner := pickLatestVersion(versions, false)
+	if winner == "" {
+		winner = pickLatestVersion(versions, true)
 	}
 	return winner
 }
 
-// validateNoDuplicateRemoteURLs checks that no other server is using the same remote URLs
-func (s *registryServiceImpl) validateNoDuplicateRemoteURLs(ctx context.Context, tx pgx.Tx, serverDetail apiv0.ServerJSON) error {
-	// Check each remote URL in the new server for conflicts
-	for _, remote := range serverDetail.Remotes {
-		// Use filter to find servers with this remote URL
-		filter := &database.ServerFilter{RemoteURL: &remote.URL}
-
-		conflictingServers, _, err := s.db.ListServers(ctx, tx, filter, "", 1000)
-		if err != nil {
-			return fmt.Errorf("failed to check remote URL conflict: %w", err)
+func pickLatestVersion(versions []database.VersionMetadata, allowDeleted bool) string {
+	var winner *database.VersionMetadata
+	for i := range versions {
+		v := &versions[i]
+		if !allowDeleted && v.Status == model.StatusDeleted {
+			continue
 		}
-
-		// Check if any conflicting server has a different name
-		for _, conflictingServer := range conflictingServers {
-			if conflictingServer.Server.Name != serverDetail.Name {
-				return fmt.Errorf("remote URL %s is already used by server %s", remote.URL, conflictingServer.Server.Name)
-			}
+		if winner == nil || CompareVersions(v.Version, winner.Version, v.PublishedAt, winner.PublishedAt) > 0 {
+			winner = v
 		}
 	}
-
-	return nil
+	if winner == nil {
+		return ""
+	}
+	return winner.Version
 }
 
-// UpdateServer updates an existing server with new details
-func (s *registryServiceImpl) UpdateServer(ctx context.Context, serverName, version string, req *apiv0.ServerJSON, statusChange *StatusChangeRequest) (*apiv0.ServerResponse, error) {
-	// Wrap the entire operation in a transaction
+// Evaluate the current admin switch for each publish and edit. An explicit
+// installation-wide off or enforce mode remains authoritative.
+func (s *registryServiceImpl) validateWrite(ctx context.Context, req apiv0.ServerJSON, skip bool) error {
+	cfg := s.cfg
+	if controls, ok := s.db.(interface {
+		AutomationPolicy(context.Context) (database.AutomationPolicy, error)
+	}); ok && !skip && len(req.Packages) > 0 && cfg.EnableRegistryValidation && cfg.MalwareCheckMode == config.MalwareCheckReport {
+		policy, err := controls.AutomationPolicy(ctx)
+		if err != nil {
+			return fmt.Errorf("read publication policy: %w", err)
+		}
+		if policy.Enabled(database.RulePublish) {
+			local := *cfg
+			local.MalwareCheckMode = config.MalwareCheckEnforce
+			cfg = &local
+		}
+	}
+	return validators.ValidateWriteRequest(ctx, req, cfg, skip)
+}
+
+// UpdateServer validates against the version read by the caller before opening a transaction.
+func (s *registryServiceImpl) UpdateServer(ctx context.Context, previous *apiv0.ServerResponse, req *apiv0.ServerJSON, statusChange *StatusChangeRequest) (*apiv0.ServerResponse, error) {
+	meta := previous.Meta.Official
+	skipRegistryValidation := meta.Status == model.StatusDeleted || (statusChange != nil && statusChange.NewStatus == model.StatusDeleted)
+	if err := s.validateWrite(ctx, *req, skipRegistryValidation); err != nil {
+		return nil, err
+	}
+
 	return database.InTransactionT(ctx, s.db, func(ctx context.Context, tx pgx.Tx) (*apiv0.ServerResponse, error) {
-		return s.updateServerInTransaction(ctx, tx, serverName, version, req, statusChange)
+		return s.updateServerInTransaction(ctx, tx, previous, req, statusChange)
 	})
 }
 
-// updateServerInTransaction contains the actual UpdateServer logic within a transaction
-func (s *registryServiceImpl) updateServerInTransaction(ctx context.Context, tx pgx.Tx, serverName, version string, req *apiv0.ServerJSON, statusChange *StatusChangeRequest) (*apiv0.ServerResponse, error) {
-	// Get current server to check if it's deleted or being deleted
-	// Include deleted servers since we may need to update or restore them
-	currentServer, err := s.db.GetServerByNameAndVersion(ctx, tx, serverName, version, true)
-	if err != nil {
-		return nil, err
-	}
-
-	// Skip registry validation if:
-	// 1. Server is currently deleted, OR
-	// 2. Server is being set to deleted status
-	currentlyDeleted := currentServer.Meta.Official != nil && currentServer.Meta.Official.Status == model.StatusDeleted
-	beingDeleted := statusChange != nil && statusChange.NewStatus == model.StatusDeleted
-	skipRegistryValidation := currentlyDeleted || beingDeleted
-
-	// Validate the request, potentially skipping registry validation for deleted servers
-	if err := validators.ValidateUpdateRequest(ctx, *req, s.cfg, skipRegistryValidation); err != nil {
-		return nil, err
-	}
-
-	// Acquire advisory lock to prevent concurrent edits of servers with same name
+func (s *registryServiceImpl) updateServerInTransaction(ctx context.Context, tx pgx.Tx, previous *apiv0.ServerResponse, req *apiv0.ServerJSON, statusChange *StatusChangeRequest) (*apiv0.ServerResponse, error) {
+	serverName, version := previous.Server.Name, previous.Server.Version
 	if err := s.db.AcquirePublishLock(ctx, tx, serverName); err != nil {
 		return nil, err
 	}
 
-	// Merge the request with the current server, preserving metadata
-	updatedServer := *req
-
-	// Check for duplicate remote URLs using the updated server
-	if err := s.validateNoDuplicateRemoteURLs(ctx, tx, updatedServer); err != nil {
+	// A restore, takedown or another edit may have committed during validation.
+	current, err := s.db.GetServerByNameAndVersion(ctx, tx, serverName, version, true)
+	if err != nil {
 		return nil, err
 	}
+	before, after := previous.Meta.Official, current.Meta.Official
+	if before.Status != after.Status || !before.UpdatedAt.Equal(after.UpdatedAt) {
+		return nil, ErrEditConflict
+	}
 
-	// Update server in database
-	updatedServerResponse, err := s.db.UpdateServer(ctx, tx, serverName, version, &updatedServer)
+	updatedServerResponse, err := s.db.UpdateServer(ctx, tx, serverName, version, req)
 	if err != nil {
 		return nil, err
 	}
 
 	// Handle status change if provided
 	if statusChange != nil {
-		if _, err := s.db.SetServerStatus(ctx, tx, serverName, version, statusChange.NewStatus, statusChange.StatusMessage); err != nil {
+		if _, err := s.db.SetServerStatus(ctx, tx, serverName, version, statusChange.NewStatus, statusChange.StatusMessage, statusChange.Moderator); err != nil {
 			return nil, err
 		}
 		if err := s.recalculateLatest(ctx, tx, serverName); err != nil {
@@ -394,29 +465,13 @@ func (s *registryServiceImpl) UpdateServerStatus(ctx context.Context, serverName
 
 // updateServerStatusInTransaction contains the actual UpdateServerStatus logic within a transaction
 func (s *registryServiceImpl) updateServerStatusInTransaction(ctx context.Context, tx pgx.Tx, serverName, version string, statusChange *StatusChangeRequest) (*apiv0.ServerResponse, error) {
-	// Get current server to verify it exists and check current status
-	// Include deleted servers since we may need to restore them
-	currentServer, err := s.db.GetServerByNameAndVersion(ctx, tx, serverName, version, true)
-	if err != nil {
-		return nil, err
-	}
-
 	// Acquire advisory lock to prevent concurrent edits of servers with same name
 	if err := s.db.AcquirePublishLock(ctx, tx, serverName); err != nil {
 		return nil, err
 	}
 
-	// When transitioning to active from deleted, validate remote URLs don't conflict
-	if statusChange.NewStatus == model.StatusActive &&
-		currentServer.Meta.Official != nil &&
-		currentServer.Meta.Official.Status == model.StatusDeleted {
-		if err := s.validateNoDuplicateRemoteURLs(ctx, tx, currentServer.Server); err != nil {
-			return nil, err
-		}
-	}
-
 	// Update only the status metadata
-	if _, err := s.db.SetServerStatus(ctx, tx, serverName, version, statusChange.NewStatus, statusChange.StatusMessage); err != nil {
+	if _, err := s.db.SetServerStatus(ctx, tx, serverName, version, statusChange.NewStatus, statusChange.StatusMessage, statusChange.Moderator); err != nil {
 		return nil, err
 	}
 	if err := s.recalculateLatest(ctx, tx, serverName); err != nil {
@@ -441,29 +496,8 @@ func (s *registryServiceImpl) updateAllVersionsStatusInTransaction(ctx context.C
 		return nil, err
 	}
 
-	// When transitioning to active, validate remote URLs for any versions currently deleted
-	if statusChange.NewStatus == model.StatusActive {
-		includeDeleted := true
-
-		// When transitioning to active, it means the current status is either deprecated or deleted, so it should include deleted server also
-		filter := &database.ServerFilter{Name: &serverName, IncludeDeleted: &includeDeleted}
-		versions, _, err := s.db.ListServers(ctx, tx, filter, "", 1000)
-		if err != nil {
-			return nil, fmt.Errorf("failed to list server versions: %w", err)
-		}
-
-		for _, version := range versions {
-			if version.Meta.Official != nil &&
-				version.Meta.Official.Status == model.StatusDeleted {
-				if err := s.validateNoDuplicateRemoteURLs(ctx, tx, version.Server); err != nil {
-					return nil, err
-				}
-			}
-		}
-	}
-
 	// Update all versions' status in a single database call
-	if _, err := s.db.SetAllVersionsStatus(ctx, tx, serverName, statusChange.NewStatus, statusChange.StatusMessage); err != nil {
+	if _, err := s.db.SetAllVersionsStatus(ctx, tx, serverName, statusChange.NewStatus, statusChange.StatusMessage, statusChange.Moderator); err != nil {
 		return nil, err
 	}
 	if err := s.recalculateLatest(ctx, tx, serverName); err != nil {

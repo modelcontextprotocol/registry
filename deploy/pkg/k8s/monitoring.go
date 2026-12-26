@@ -6,18 +6,37 @@ import (
 	"github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/helm/v3"
 	metav1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/meta/v1"
 	networkingv1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/networking/v1"
+	k8syaml "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/yaml"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi/config"
 	"gopkg.in/yaml.v2"
 
+	"github.com/modelcontextprotocol/registry/deploy/infra/pkg/k8s/gatewaycanary"
 	"github.com/modelcontextprotocol/registry/deploy/infra/pkg/providers"
+	"github.com/modelcontextprotocol/registry/deploy/infra/pkg/usagecollector"
 )
 
-func DeployMonitoringStack(ctx *pulumi.Context, cluster *providers.ProviderInfo, environment string, ingressNginx *helm.Chart) error {
+func DeployMonitoringStack(ctx *pulumi.Context, cluster *providers.ProviderInfo, environment string, ingressNginx *helm.Chart, registryPg *apiextensions.CustomResource) error {
+	vmMemoryRequest, vmMemoryLimit, vmCPURequest := "128Mi", "256Mi", "50m"
+	vmExtraArgs := pulumi.StringMap{}
+	if config.New(ctx, "mcp-registry").GetBool("victoriaMetricsCapacity") {
+		// Cache and query budgets are separate: neither bounds all process memory.
+		// Leave room for ingestion, merges and runtime overhead beneath the limit.
+		vmMemoryRequest, vmMemoryLimit, vmCPURequest = "1Gi", "2Gi", "250m"
+		vmExtraArgs = pulumi.StringMap{
+			"memory.allowedPercent":        pulumi.String("40"),
+			"search.maxConcurrentRequests": pulumi.String("2"),
+			"search.maxMemoryPerQuery":     pulumi.String("128MiB"),
+		}
+	}
+	if gatewaycanary.Compact(ctx) {
+		// Preserve memory, retention and query limits; spare CPU remains available.
+		vmCPURequest = "100m"
+	}
 	// Create namespace
 	ns, err := corev1.NewNamespace(ctx, "monitoring", &corev1.NamespaceArgs{
 		Metadata: &metav1.ObjectMetaArgs{
-			Name: pulumi.String("monitoring"),
+			Name: pulumi.String(usagecollector.MonitoringNamespace),
 		},
 	}, pulumi.Provider(cluster.Provider))
 	if err != nil {
@@ -35,13 +54,14 @@ func DeployMonitoringStack(ctx *pulumi.Context, cluster *providers.ProviderInfo,
 		Values: pulumi.Map{
 			"server": pulumi.Map{
 				"retentionPeriod": pulumi.String("14d"),
+				"extraArgs":       vmExtraArgs,
 				"resources": pulumi.Map{
 					"requests": pulumi.Map{
-						"memory": pulumi.String("128Mi"),
-						"cpu":    pulumi.String("50m"),
+						"memory": pulumi.String(vmMemoryRequest),
+						"cpu":    pulumi.String(vmCPURequest),
 					},
 					"limits": pulumi.Map{
-						"memory": pulumi.String("256Mi"),
+						"memory": pulumi.String(vmMemoryLimit),
 					},
 				},
 			},
@@ -51,6 +71,12 @@ func DeployMonitoringStack(ctx *pulumi.Context, cluster *providers.ProviderInfo,
 		return err
 	}
 
+	// The chart gives its ConfigMap a fixed name. Pulumi replaces ConfigMaps
+	// on data changes; delete the old object first to avoid AlreadyExists.
+	vmOptions := []pulumi.ResourceOption{pulumi.Provider(cluster.Provider)}
+	if config.New(ctx, "mcp-registry").GetBool("burstAutoscaling") {
+		vmOptions = append(vmOptions, pulumi.Transformations([]pulumi.ResourceTransformation{burstResourceTransform}))
+	}
 	// Deploy VMAgent
 	_, err = helm.NewChart(ctx, "victoria-metrics-agent", helm.ChartArgs{
 		Chart:     pulumi.String("victoria-metrics-agent"),
@@ -69,7 +95,7 @@ func DeployMonitoringStack(ctx *pulumi.Context, cluster *providers.ProviderInfo,
 				"global": pulumi.Map{
 					"scrape_interval": pulumi.String("60s"),
 				},
-				"scrape_configs": pulumi.Array{
+				"scrape_configs": withIngressScrape(ctx, pulumi.Array{
 					pulumi.Map{
 						"job_name": pulumi.String("mcp-registry"),
 						"kubernetes_sd_configs": pulumi.Array{
@@ -88,7 +114,7 @@ func DeployMonitoringStack(ctx *pulumi.Context, cluster *providers.ProviderInfo,
 							},
 						},
 					},
-				},
+				}),
 			},
 			"resources": pulumi.Map{
 				"requests": pulumi.Map{
@@ -100,7 +126,7 @@ func DeployMonitoringStack(ctx *pulumi.Context, cluster *providers.ProviderInfo,
 				},
 			},
 		},
-	}, pulumi.Provider(cluster.Provider))
+	}, vmOptions...)
 	if err != nil {
 		return err
 	}
@@ -118,7 +144,7 @@ func DeployMonitoringStack(ctx *pulumi.Context, cluster *providers.ProviderInfo,
 	}
 
 	// Deploy Grafana
-	return deployGrafana(ctx, cluster, ns, environment, ingressNginx)
+	return deployGrafana(ctx, cluster, ns, environment, ingressNginx, registryPg)
 }
 
 // deployVictoriaLogs deploys VictoriaLogs for log storage
@@ -157,6 +183,10 @@ func deployVictoriaLogs(ctx *pulumi.Context, cluster *providers.ProviderInfo, ns
 
 	return nil
 }
+
+// Only forward complete CRI records containing the sweep's fixed aggregate fields.
+// Other job output may contain individual findings or package identifiers.
+const sweepTrafficRecord = `^[0-9T:.-]+Z (stdout|stderr) F [0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} INFO REGISTRY_SWEEP_TRAFFIC sweep=[0-9]+ provider=(cargo|npm|nuget|pypi|osv|github|gitlab|docker|ghcr|quay|mcr) requests=[0-9]+ throttled=[0-9]+ retries=[0-9]+ deferred=[0-9]+$`
 
 // deployOtelCollectorDaemonSet deploys OpenTelemetry Collector using Helm chart
 func deployOtelCollectorDaemonSet(ctx *pulumi.Context, cluster *providers.ProviderInfo, ns *corev1.Namespace, environment string) error {
@@ -222,6 +252,19 @@ func deployOtelCollectorDaemonSet(ctx *pulumi.Context, cluster *providers.Provid
 			},
 			"config": pulumi.Map{
 				"receivers": pulumi.Map{
+					"filelog/sweep": pulumi.Map{
+						"include":           pulumi.StringArray{pulumi.String("/var/log/pods/default_registry-malware-sweep-*/malware-sweep/*.log")},
+						"start_at":          pulumi.String("beginning"),
+						"include_file_path": pulumi.Bool(true),
+						"operators": pulumi.Array{
+							pulumi.Map{
+								"type": pulumi.String("filter"),
+								"expr": pulumi.String("not (body matches '" + sweepTrafficRecord + "')"),
+							},
+							// Preserve the original timestamp when reading retained job logs.
+							pulumi.Map{"type": pulumi.String("container")},
+						},
+					},
 					"filelog": pulumi.Map{
 						"include":           pulumi.StringArray{pulumi.String("/var/log/pods/default_mcp-registry*/*/*.log")},
 						"exclude":           pulumi.StringArray{pulumi.String("/var/log/pods/*/*-collector-*/*.log")},
@@ -351,7 +394,7 @@ func deployOtelCollectorDaemonSet(ctx *pulumi.Context, cluster *providers.Provid
 				"service": pulumi.Map{
 					"pipelines": pulumi.Map{
 						"logs": pulumi.Map{
-							"receivers":  pulumi.StringArray{pulumi.String("filelog"), pulumi.String("k8s_events")},
+							"receivers":  pulumi.StringArray{pulumi.String("filelog"), pulumi.String("filelog/sweep"), pulumi.String("k8s_events")},
 							"processors": pulumi.StringArray{pulumi.String("k8sattributes"), pulumi.String("batch")},
 							"exporters":  pulumi.StringArray{pulumi.String("otlphttp/victorialogs")},
 						},
@@ -452,7 +495,8 @@ func deployOtelCollectorDaemonSet(ctx *pulumi.Context, cluster *providers.Provid
 	return nil
 }
 
-func deployGrafana(ctx *pulumi.Context, cluster *providers.ProviderInfo, ns *corev1.Namespace, environment string, ingressNginx *helm.Chart) error {
+//nolint:goconst // Keep Kubernetes and Helm schema keys literal.
+func deployGrafana(ctx *pulumi.Context, cluster *providers.ProviderInfo, ns *corev1.Namespace, environment string, ingressNginx *helm.Chart, registryPg *apiextensions.CustomResource) error {
 	conf := config.New(ctx, "mcp-registry")
 	grafanaSecret, err := corev1.NewSecret(ctx, "grafana-secrets", &corev1.SecretArgs{
 		Metadata: &metav1.ObjectMetaArgs{
@@ -480,15 +524,20 @@ func deployGrafana(ctx *pulumi.Context, cluster *providers.ProviderInfo, ns *cor
 			},
 		},
 		OtherFields: map[string]any{
-			"spec": map[string]any{
+			"spec": protectDatabase(ctx, map[string]any{
 				"instances": 1,
 				"enablePDB": false,
 				"storage": map[string]any{
 					"size": "10Gi",
 				},
-			},
+			}),
 		},
 	}, pulumi.Provider(cluster.Provider))
+	if err != nil {
+		return err
+	}
+
+	usage, err := deployUsageCollector(ctx, cluster, ns, environment, grafanaPgCluster, registryPg)
 	if err != nil {
 		return err
 	}
@@ -522,10 +571,34 @@ func deployGrafana(ctx *pulumi.Context, cluster *providers.ProviderInfo, ns *cor
 			Name:      pulumi.String("grafana-datasources"),
 			Namespace: ns.Metadata.Name(),
 		},
-		Data: pulumi.StringMap{
+		Data: usage.dataSourceFiles(pulumi.StringMap{
 			"datasources.yaml": pulumi.String(string(datasourcesConfigYAML)),
-		},
+		}),
 	}, pulumi.Provider(cluster.Provider))
+	if err != nil {
+		return err
+	}
+
+	dashboardMounts := pulumi.Array{
+		pulumi.Map{
+			"name":      pulumi.String("grafana-datasources"),
+			"mountPath": pulumi.String("/etc/grafana/provisioning/datasources"),
+			"configMap": grafanaDataSourcesConfigMap.Metadata.Name(),
+			"readOnly":  pulumi.Bool(true),
+		},
+	}
+	canaryMounts, err := gatewaycanary.GrafanaMounts(ctx, cluster.Provider, ns)
+	if err != nil {
+		return err
+	}
+	dashboardMounts = append(dashboardMounts, canaryMounts...)
+	registryMounts, err := registryDashboardMounts(ctx, cluster.Provider, ns)
+	if err != nil {
+		return err
+	}
+	dashboardMounts = append(dashboardMounts, registryMounts...)
+	usageRules, usageRemovals := usage.alertingFiles()
+	alerting, err := registryAlertingProvisioning(ctx, cluster.Provider, ns, usageRules, usageRemovals)
 	if err != nil {
 		return err
 	}
@@ -533,24 +606,26 @@ func deployGrafana(ctx *pulumi.Context, cluster *providers.ProviderInfo, ns *cor
 	// Deploy Grafana
 	grafanaHost := "grafana." + environment + ".registry.modelcontextprotocol.io"
 	_, err = helm.NewChart(ctx, "grafana", helm.ChartArgs{
-		Chart:   pulumi.String("grafana"),
-		Version: pulumi.String("9.4.4"),
+		Transformations: []k8syaml.Transformation{omitEmptyGrafanaRules},
+		Chart:           pulumi.String("grafana"),
+		Version:         pulumi.String("9.4.4"),
 		FetchArgs: &helm.FetchArgs{
 			Repo: pulumi.String("https://grafana.github.io/helm-charts"),
 		},
 		Namespace: ns.Metadata.Name().Elem(),
-		Values: pulumi.Map{
+		Values: usage.addTo(alerting.addTo(pulumi.Map{
+			// Match grafana.ini so the chart omits the unused, randomly generated admin Secret.
+			// Keep the chart configuration stable while upgrading the Grafana binary.
+			"image": pulumi.Map{
+				"tag": securityPatchVersion(ctx, "12.1.1", "12.4.14"),
+			},
+			"env": pulumi.Map{
+				"GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION": pulumi.String("true"),
+			},
 			"plugins": pulumi.Array{
 				pulumi.String("victoriametrics-logs-datasource"),
 			},
-			"extraConfigmapMounts": pulumi.Array{
-				pulumi.Map{
-					"name":      pulumi.String("grafana-datasources"),
-					"mountPath": pulumi.String("/etc/grafana/provisioning/datasources"),
-					"configMap": grafanaDataSourcesConfigMap.Metadata.Name(),
-					"readOnly":  pulumi.Bool(true),
-				},
-			},
+			"extraConfigmapMounts": dashboardMounts,
 			"grafana.ini": pulumi.Map{
 				"server": pulumi.Map{
 					"root_url": pulumi.String("https://" + grafanaHost),
@@ -629,21 +704,25 @@ func deployGrafana(ctx *pulumi.Context, cluster *providers.ProviderInfo, ns *cor
 					"memory": pulumi.String("256Mi"),
 				},
 			},
-		},
+		})),
 	}, pulumi.Provider(cluster.Provider))
 	if err != nil {
 		return err
 	}
 
+	if gatewaycanary.Standalone(ctx) {
+		ctx.Export("grafanaUrl", pulumi.Sprintf("https://%s", grafanaHost))
+		return nil
+	}
 	// Create ingress for external access
 	_, err = networkingv1.NewIngress(ctx, "grafana-ingress", &networkingv1.IngressArgs{
 		Metadata: &metav1.ObjectMetaArgs{
 			Name:      pulumi.String("grafana-ingress"),
 			Namespace: ns.Metadata.Name(),
-			Annotations: pulumi.StringMap{
-				"cert-manager.io/cluster-issuer": pulumi.String("letsencrypt-prod"),
-				"kubernetes.io/ingress.class":    pulumi.String("nginx"),
-			},
+			Annotations: certificateIngressAnnotations(ctx, pulumi.StringMap{
+
+				"kubernetes.io/ingress.class": pulumi.String("nginx"),
+			}),
 		},
 		Spec: &networkingv1.IngressSpecArgs{
 			Tls: networkingv1.IngressTLSArray{

@@ -114,7 +114,7 @@ func printValidationIssues(result *validators.ValidationResult, serverJSON *apiv
 
 func ValidateCommand(args []string) error {
 	// Parse arguments
-	serverFile := "server.json"
+	serverFile := defaultServerFile
 
 	for _, arg := range args {
 		if arg == "--help" || arg == "-h" {
@@ -142,6 +142,9 @@ func ValidateCommand(args []string) error {
 		}
 		return fmt.Errorf("failed to read %s: %w", serverFile, err)
 	}
+	if err := validateJSONUnicode(serverFile, serverData); err != nil {
+		return err
+	}
 
 	// Validate JSON
 	var serverJSON apiv0.ServerJSON
@@ -165,7 +168,7 @@ func ValidateCommand(args []string) error {
 
 	// Validate via API
 	_, _ = fmt.Fprintf(os.Stdout, "Validating against %s...\n", registryURL)
-	result, err := validateViaAPI(registryURL, serverData)
+	result, err := validateViaAPI(context.Background(), registryURL, serverData)
 	if err != nil {
 		return fmt.Errorf("validation failed: %w", err)
 	}
@@ -187,7 +190,11 @@ func ValidateCommand(args []string) error {
 }
 
 // validateViaAPI calls the /validate endpoint on the registry
-func validateViaAPI(registryURL string, serverData []byte) (*validators.ValidationResult, error) {
+func validateViaAPI(ctx context.Context, registryURL string, serverData []byte) (*validators.ValidationResult, error) {
+	if err := validateJSONUnicode("server.json", serverData); err != nil {
+		return nil, err
+	}
+
 	// Parse the server JSON data to ensure it's valid JSON
 	var serverJSON apiv0.ServerJSON
 	err := json.Unmarshal(serverData, &serverJSON)
@@ -208,7 +215,7 @@ func validateViaAPI(registryURL string, serverData []byte) (*validators.Validati
 	validateURL := registryURL + "v0/validate"
 
 	// Create and send request
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, validateURL, bytes.NewBuffer(jsonData))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, validateURL, bytes.NewBuffer(jsonData))
 	if err != nil {
 		return nil, fmt.Errorf("error creating request: %w", err)
 	}

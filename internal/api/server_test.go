@@ -6,8 +6,34 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
+	"github.com/modelcontextprotocol/registry/internal/aicatalog"
 	"github.com/modelcontextprotocol/registry/internal/api"
+	v0 "github.com/modelcontextprotocol/registry/internal/api/handlers/v0"
+	"github.com/modelcontextprotocol/registry/internal/config"
+	"github.com/modelcontextprotocol/registry/internal/telemetry"
 )
+
+func TestCatalogRoute(t *testing.T) {
+	shutdown, metrics, err := telemetry.InitMetrics("test")
+	require.NoError(t, err)
+	defer func() { _ = shutdown(t.Context()) }()
+
+	cfg := &config.Config{JWTPrivateKey: strings.Repeat("ab", 32)}
+	for _, tc := range []struct {
+		catalog *aicatalog.Catalog
+		status  int
+	}{
+		{nil, http.StatusNotFound},
+		{&aicatalog.Catalog{}, http.StatusServiceUnavailable}, // Before the first snapshot.
+	} {
+		server := api.NewServer(cfg, nil, metrics, &v0.VersionBody{}, unusedNamespaceBlockStore{}, tc.catalog)
+		w := httptest.NewRecorder()
+		server.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/.well-known/ai-catalog.json", nil))
+		require.Equal(t, tc.status, w.Code)
+	}
+}
 
 func TestNulByteValidationMiddleware(t *testing.T) {
 	// Create a simple handler that returns "OK"

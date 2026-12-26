@@ -17,6 +17,7 @@ import (
 
 	v0 "github.com/modelcontextprotocol/registry/internal/api/handlers/v0"
 	"github.com/modelcontextprotocol/registry/internal/config"
+	"github.com/modelcontextprotocol/registry/internal/database"
 	"github.com/modelcontextprotocol/registry/internal/service"
 	"github.com/modelcontextprotocol/registry/internal/telemetry"
 )
@@ -66,11 +67,30 @@ func MetricTelemetryMiddleware(metrics *telemetry.Metrics, options ...Middleware
 			return
 		}
 
+		handlerReturned := false
+		if ctx.Method() == http.MethodGet && (path == "/v0/servers" || path == "/v0.1/servers") {
+			diagnosticContext, diagnostic := telemetry.StartListingDiagnostic(ctx.Context(), ctx.Header("X-Request-ID"), path)
+			ctx = huma.WithContext(ctx, diagnosticContext)
+			defer func() {
+				status := ctx.Status()
+				if !handlerReturned {
+					status = http.StatusInternalServerError
+				}
+				diagnostic.Finish(status, ctx.Context().Err())
+			}()
+		}
+
 		start := time.Now()
 		method := ctx.Method()
 		routePath := getRoutePath(ctx)
+		arrivalAttrs := metric.WithAttributes(attribute.String("method", method), attribute.String("path", routePath))
+		metrics.RequestArrivals.Add(ctx.Context(), 1, arrivalAttrs)
+		metrics.RequestsInFlight.Add(ctx.Context(), 1, arrivalAttrs)
+		// Balance even when the handler panics or the client disconnects.
+		defer metrics.RequestsInFlight.Add(context.WithoutCancel(ctx.Context()), -1, arrivalAttrs)
 
 		next(ctx)
+		handlerReturned = true
 
 		duration := time.Since(start).Seconds()
 		statusCode := ctx.Status()
@@ -157,7 +177,7 @@ func handle404(w http.ResponseWriter, r *http.Request) {
 }
 
 // NewHumaAPI creates a new Huma API with all routes registered
-func NewHumaAPI(cfg *config.Config, registry service.RegistryService, mux *http.ServeMux, metrics *telemetry.Metrics, versionInfo *v0.VersionBody) huma.API {
+func NewHumaAPI(cfg *config.Config, registry service.RegistryService, mux *http.ServeMux, metrics *telemetry.Metrics, versionInfo *v0.VersionBody, blocks database.ModerationStore) huma.API {
 	// Create Huma API configuration
 	humaConfig := huma.DefaultConfig("Official MCP Registry", "1.0.0")
 	humaConfig.Info.Description = "A community driven registry service for Model Context Protocol (MCP) servers.\n\n[GitHub repository](https://github.com/modelcontextprotocol/registry) | [Documentation](https://github.com/modelcontextprotocol/registry/tree/main/docs)"
@@ -165,6 +185,7 @@ func NewHumaAPI(cfg *config.Config, registry service.RegistryService, mux *http.
 	humaConfig.CreateHooks = []func(huma.Config) huma.Config{}
 
 	// Create a new API using humago adapter for standard library
+	humaConfig.Transformers = append(humaConfig.Transformers, v0.PublishDiagnostics(metrics))
 	api := humago.New(mux, humaConfig)
 
 	// Add OpenAPI tag metadata with descriptions
@@ -205,8 +226,7 @@ func NewHumaAPI(cfg *config.Config, registry service.RegistryService, mux *http.
 	))
 
 	// Register routes for all API versions
-	RegisterV0Routes(api, cfg, registry, metrics, versionInfo)
-	RegisterV0_1Routes(api, cfg, registry, metrics, versionInfo)
+	RegisterRoutes(api, cfg, registry, metrics, versionInfo, blocks)
 
 	// Add /metrics for Prometheus metrics using promhttp
 	mux.Handle("/metrics", metrics.PrometheusHandler())

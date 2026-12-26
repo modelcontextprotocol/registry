@@ -1,0 +1,570 @@
+{
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": {
+          "type": "grafana",
+          "uid": "-- Grafana --"
+        },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "description": "What went wrong while running the registry: Kubernetes warning events, and the registry pods' memory and CPU.",
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "links": [
+    {
+      "asDropdown": false,
+      "icon": "dashboard",
+      "includeVars": false,
+      "keepTime": true,
+      "tags": [],
+      "targetBlank": false,
+      "title": "Application board",
+      "tooltip": "Availability, errors, requests and response time of the registry application",
+      "type": "link",
+      "url": "/d/1d4f7dbe-3a6c-47c7-adf3-da688b509748"
+    },
+    {
+      "asDropdown": false,
+      "icon": "dashboard",
+      "includeVars": false,
+      "keepTime": true,
+      "tags": [],
+      "targetBlank": false,
+      "title": "Gateway board",
+      "tooltip": "Traffic as the gateway in front of the registry sees it, including what its cache answers",
+      "type": "link",
+      "url": "/d/registry-gateway-canary"
+    }
+  ],
+  "panels": [
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "id": 6,
+      "panels": [],
+      "title": "Deployment: Kubernetes events",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "PD775F2863313E6C7"
+      },
+      "description": "Updates to Kubernetes Warning events about the registry's objects (pods, jobs, autoscaler). Each event UID and count is counted once per 10-minute interval, even when several collectors record it. Events about nodes are left out; the node panel below covers the ones that matter. Events are collected for the default namespace only.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 80,
+            "lineWidth": 0,
+            "stacking": {
+              "group": "A",
+              "mode": "normal"
+            }
+          },
+          "decimals": 0,
+          "min": 0,
+          "noValue": "No warnings",
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 24,
+        "x": 0,
+        "y": 1
+      },
+      "id": 13,
+      "options": {
+        "legend": {
+          "calcs": [
+            "sum"
+          ],
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true,
+          "sortBy": "Total",
+          "sortDesc": true
+        },
+        "tooltip": {
+          "hideZeros": true,
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "PD775F2863313E6C7"
+          },
+          "editorMode": "code",
+          "expr": "severity:Warning k8s.namespace.name:* | stats by (k8s.event.reason) count_uniq(k8s.event.uid, k8s.event.count) as events",
+          "legendFormat": "{{k8s.event.reason}}",
+          "queryType": "statsRange",
+          "refId": "A",
+          "step": "10m"
+        }
+      ],
+      "title": "Warning event updates per 10 minutes, by reason",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "PD775F2863313E6C7"
+      },
+      "description": "A pod could not be placed on any node. A few while the cluster adds a node for a new pod are normal; a pod that stays here is stuck.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 8
+      },
+      "id": 9,
+      "options": {
+        "dedupStrategy": "exact",
+        "enableInfiniteScrolling": false,
+        "enableLogDetails": true,
+        "prettifyLogMessage": false,
+        "showCommonLabels": false,
+        "showLabels": false,
+        "showTime": true,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "PD775F2863313E6C7"
+          },
+          "editorMode": "code",
+          "expr": "k8s.event.reason:FailedScheduling\n  | format \"<k8s.object.kind>/<k8s.object.name>: <_msg>\" as _msg\n  | fields _time, _msg, k8s.event.reason, k8s.namespace.name, k8s.object.kind, k8s.object.name, k8s.node.name, k8s.event.count\n  | sort by (_time) desc",
+          "queryType": "instant",
+          "refId": "A"
+        }
+      ],
+      "title": "Failed scheduling",
+      "type": "logs"
+    },
+    {
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "PD775F2863313E6C7"
+      },
+      "description": "A node could not download a container image: the tag does not exist yet, or the image registry could not be reached.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 8
+      },
+      "id": 7,
+      "options": {
+        "dedupStrategy": "exact",
+        "enableInfiniteScrolling": false,
+        "enableLogDetails": true,
+        "prettifyLogMessage": false,
+        "showCommonLabels": false,
+        "showLabels": false,
+        "showTime": true,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "PD775F2863313E6C7"
+          },
+          "editorMode": "code",
+          "expr": "k8s.event.reason:Failed _msg:~\"ImagePull|pull image\"\n  | format \"<k8s.object.kind>/<k8s.object.name>: <_msg>\" as _msg\n  | fields _time, _msg, k8s.event.reason, k8s.namespace.name, k8s.object.kind, k8s.object.name, k8s.node.name, k8s.event.count\n  | sort by (_time) desc",
+          "queryType": "instant",
+          "refId": "B"
+        }
+      ],
+      "title": "Image pull failures",
+      "type": "logs"
+    },
+    {
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "PD775F2863313E6C7"
+      },
+      "description": "Kubernetes is waiting before it retries: either an image that would not download, or a container that keeps crashing after it starts.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 16
+      },
+      "id": 10,
+      "options": {
+        "dedupStrategy": "exact",
+        "enableInfiniteScrolling": false,
+        "enableLogDetails": true,
+        "prettifyLogMessage": false,
+        "showCommonLabels": false,
+        "showLabels": false,
+        "showTime": true,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "PD775F2863313E6C7"
+          },
+          "editorMode": "code",
+          "expr": "k8s.event.reason:BackOff\n  | format \"<k8s.object.kind>/<k8s.object.name>: <_msg>\" as _msg\n  | fields _time, _msg, k8s.event.reason, k8s.namespace.name, k8s.object.kind, k8s.object.name, k8s.node.name, k8s.event.count\n  | sort by (_time) desc",
+          "queryType": "instant",
+          "refId": "A"
+        }
+      ],
+      "title": "Back-off: image pulls and crashing containers",
+      "type": "logs"
+    },
+    {
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "PD775F2863313E6C7"
+      },
+      "description": "A disk could not be attached to a node or mounted into a pod.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 16
+      },
+      "id": 11,
+      "options": {
+        "dedupStrategy": "exact",
+        "enableInfiniteScrolling": false,
+        "enableLogDetails": true,
+        "prettifyLogMessage": false,
+        "showCommonLabels": false,
+        "showLabels": false,
+        "showTime": true,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "PD775F2863313E6C7"
+          },
+          "editorMode": "code",
+          "expr": "k8s.event.reason:(FailedMount OR FailedAttachVolume OR FailedMapVolume OR VolumeResizeFailed OR ProvisioningFailed)\n  | format \"<k8s.object.kind>/<k8s.object.name>: <_msg>\" as _msg\n  | fields _time, _msg, k8s.event.reason, k8s.namespace.name, k8s.object.kind, k8s.object.name, k8s.node.name, k8s.event.count\n  | sort by (_time) desc",
+          "queryType": "instant",
+          "refId": "A"
+        }
+      ],
+      "title": "Volume issues",
+      "type": "logs"
+    },
+    {
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "PD775F2863313E6C7"
+      },
+      "description": "Out-of-memory events: the kernel killed a process because a container reached its memory limit or a node ran out of memory. Empty means no such event was recorded. It does not rule out a kill: a container killed at its limit always shows as OOMKilled in its pod's last state, which kubectl describe pod prints.",
+      "gridPos": {
+        "h": 5,
+        "w": 12,
+        "x": 0,
+        "y": 24
+      },
+      "id": 8,
+      "options": {
+        "dedupStrategy": "exact",
+        "enableInfiniteScrolling": false,
+        "enableLogDetails": true,
+        "prettifyLogMessage": false,
+        "showCommonLabels": false,
+        "showLabels": false,
+        "showTime": true,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "PD775F2863313E6C7"
+          },
+          "editorMode": "code",
+          "expr": "k8s.event.reason:(OOMKilling OR SystemOOM OR OOMKilled)\n  | format \"<k8s.object.kind>/<k8s.object.name>: <_msg>\" as _msg\n  | fields _time, _msg, k8s.event.reason, k8s.namespace.name, k8s.object.kind, k8s.object.name, k8s.node.name, k8s.event.count\n  | sort by (_time) desc",
+          "queryType": "instant",
+          "refId": "A"
+        }
+      ],
+      "title": "Out of memory",
+      "type": "logs"
+    },
+    {
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "PD775F2863313E6C7"
+      },
+      "description": "A node ran short of memory, disk or process IDs, or evicted pods to recover. Empty means it did not happen.",
+      "gridPos": {
+        "h": 5,
+        "w": 12,
+        "x": 12,
+        "y": 24
+      },
+      "id": 12,
+      "options": {
+        "dedupStrategy": "exact",
+        "enableInfiniteScrolling": false,
+        "enableLogDetails": true,
+        "prettifyLogMessage": false,
+        "showCommonLabels": false,
+        "showLabels": false,
+        "showTime": true,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "PD775F2863313E6C7"
+          },
+          "editorMode": "code",
+          "expr": "k8s.event.reason:(NodeHasInsufficientMemory OR NodeHasDiskPressure OR NodeHasInsufficientPID OR EvictionThresholdMet OR Evicted)\n  | format \"<k8s.object.kind>/<k8s.object.name>: <_msg>\" as _msg\n  | fields _time, _msg, k8s.event.reason, k8s.namespace.name, k8s.object.kind, k8s.object.name, k8s.node.name, k8s.event.count\n  | sort by (_time) desc",
+          "queryType": "instant",
+          "refId": "A"
+        }
+      ],
+      "title": "Node pressure and evictions",
+      "type": "logs"
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 29
+      },
+      "id": 5,
+      "panels": [],
+      "title": "Infra: the registry pods",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "P4169E866C3094E38"
+      },
+      "description": "Registry pods that answer the metrics scrape. Steps up and down are the autoscaler adding and removing pods; a short dip during a rollout is normal.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "fillOpacity": 10,
+            "lineInterpolation": "stepAfter"
+          },
+          "decimals": 0,
+          "min": 0,
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 30
+      },
+      "id": 14,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "hideZeros": false,
+          "mode": "single",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "P4169E866C3094E38"
+          },
+          "editorMode": "code",
+          "expr": "count(up{job=\"mcp-registry\"} == 1) or vector(0)",
+          "legendFormat": "Pods running",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Registry pods running",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "P4169E866C3094E38"
+      },
+      "description": "Memory each registry container uses, as a share of its memory limit. A container that runs out of memory is killed and restarted.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "fillOpacity": 0
+          },
+          "min": 0,
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 30
+      },
+      "id": 1,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": false
+        },
+        "tooltip": {
+          "hideZeros": false,
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "P4169E866C3094E38"
+          },
+          "editorMode": "code",
+          "expr": "({\"container.memory.usage\", \"k8s.container.name\"=\"mcp-registry\"}*100) / ({\"container.memory.working_set\", \"k8s.container.name\"=\"mcp-registry\"} + {\"container.memory.available\", \"k8s.container.name\"=\"mcp-registry\"})",
+          "legendFormat": "{{k8s.pod.name}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Registry memory, % of the limit, by pod",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "P4169E866C3094E38"
+      },
+      "description": "CPU each registry pod uses, in cores. The autoscaler adds pods when the average across pods stays high.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "fillOpacity": 0
+          },
+          "min": 0,
+          "unit": "suffix: cores"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 30
+      },
+      "id": 3,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": false
+        },
+        "tooltip": {
+          "hideZeros": false,
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "P4169E866C3094E38"
+          },
+          "editorMode": "code",
+          "expr": "{\"k8s.pod.cpu.usage\", \"k8s.pod.name\"=~\"mcp-registry.*\"}",
+          "legendFormat": "{{k8s.pod.name}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Registry CPU, cores, by pod",
+      "type": "timeseries"
+    }
+  ],
+  "preload": false,
+  "schemaVersion": 41,
+  "tags": [],
+  "templating": {
+    "list": [
+      {
+        "baseFilters": [],
+        "datasource": {
+          "type": "victoriametrics-logs-datasource",
+          "uid": "PD775F2863313E6C7"
+        },
+        "filters": [],
+        "name": "Filters",
+        "type": "adhoc"
+      }
+    ]
+  },
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "Registry Deployment/Critical Issues",
+  "uid": "83a0f65c-bac4-40ce-a197-e77d67431ef4"
+}

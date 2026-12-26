@@ -1,11 +1,22 @@
 name: Deploy to Staging
 
 on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Preview the selected ref or deploy staging on main
+        type: choice
+        options: [preview, apply]
+        default: preview
   push:
     branches:
       - main
     paths-ignore:
       - 'deploy/Pulumi.gcpProd.yaml'
+      - 'README.md'
+      - 'deploy/README.md'
+      - 'docs/**/*.md'
+      - 'docs/**/*.mdx'
 
 permissions:
   contents: read
@@ -15,26 +26,82 @@ env:
 
 jobs:
   ko-push:
+    if: github.event_name == 'push'
     name: Build and Push Image with ko
+    outputs:
+      image: ${{ steps.build.outputs.image }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
 
       - name: Set up Go
-        uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version: 'stable'
           cache: true
 
       - name: Set up ko
-        uses: ko-build/setup-ko@v0.9
+        uses: ko-build/setup-ko@v0.10
 
       - name: Log in to Container Registry
-        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Get build timestamp and tags
+        id: build-info
+        run: |
+          echo "timestamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> $GITHUB_OUTPUT
+          echo "date=$(date -u +%Y%m%d)" >> $GITHUB_OUTPUT
+          echo "short_sha=$(git rev-parse --short HEAD)" >> $GITHUB_OUTPUT
+
+      - name: Build and push with ko
+        id: build
+        env:
+          KO_DOCKER_REPO: ghcr.io/${{ github.repository }}
+          VERSION: main-${{ steps.build-info.outputs.date }}-${{ steps.build-info.outputs.short_sha }}
+          GIT_COMMIT: ${{ github.sha }}
+          BUILD_TIME: ${{ steps.build-info.outputs.timestamp }}
+        run: |
+          # Deploy this build digest even if another push moves the main tag.
+          ko build ./cmd/registry \
+            --bare \
+            --platform=linux/amd64,linux/arm64 \
+            --tags=main-${{ steps.build-info.outputs.date }}-${{ steps.build-info.outputs.short_sha }},main > "$RUNNER_TEMP/registry-image.txt"
+          image="$(cat "$RUNNER_TEMP/registry-image.txt")"
+          python3 deploy/scripts/staging_image.py "$image" > "$RUNNER_TEMP/registry-image-validated.txt"
+          echo "image=$(cat "$RUNNER_TEMP/registry-image-validated.txt")" >> "$GITHUB_OUTPUT"
+
+  # A separate job that nothing depends on: a failed collector build shows up
+  # here without holding back the registry image or the staging deployment.
+  ko-push-usage-collector:
+    if: github.event_name == 'push'
+    name: Build and Push Usage Collector Image with ko
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: 'stable'
+          cache: true
+
+      - name: Set up ko
+        uses: ko-build/setup-ko@v0.10
+
+      - name: Log in to Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -49,18 +116,19 @@ jobs:
 
       - name: Build and push with ko
         env:
-          KO_DOCKER_REPO: ghcr.io/${{ github.repository }}
+          KO_DOCKER_REPO: ghcr.io/${{ github.repository }}-usage-collector
           VERSION: main-${{ steps.build-info.outputs.date }}-${{ steps.build-info.outputs.short_sha }}
           GIT_COMMIT: ${{ github.sha }}
           BUILD_TIME: ${{ steps.build-info.outputs.timestamp }}
         run: |
-          # Build and push multi-platform image
-          ko build ./cmd/registry \
+          # Staging's daily job pulls the main tag each time it starts.
+          ko build ./cmd/usage-collector \
             --bare \
             --platform=linux/amd64,linux/arm64 \
             --tags=main-${{ steps.build-info.outputs.date }}-${{ steps.build-info.outputs.short_sha }},main
 
   deploy-staging:
+    if: ${{ !cancelled() && (needs.ko-push.result == 'success' || github.event_name == 'workflow_dispatch') }}
     name: Deploy to Staging
     runs-on: ubuntu-latest
     environment: staging
@@ -70,21 +138,22 @@ jobs:
       cancel-in-progress: false
     steps:
       - name: Checkout code
-        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
 
       - name: Setup Go
-        uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version: 'stable'
           cache: true
+          cache-dependency-path: deploy/go.sum
 
       - name: Setup Pulumi
-        uses: pulumi/actions@8e5e406f4007fca908480587cb9893c07090f58d
+        uses: pulumi/actions@0ce33695f880624d4f27bd6db25e680c7df4d551
         with:
           pulumi-version: ${{ env.PULUMI_VERSION }}
 
       - name: Authenticate to Google Cloud
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77
         with:
           credentials_json: ${{ secrets.GCP_STAGING_SERVICE_ACCOUNT_KEY }}
 
@@ -98,6 +167,29 @@ jobs:
         working-directory: ./deploy
         env:
           PULUMI_STAGING_PASSPHRASE: ${{ secrets.PULUMI_STAGING_PASSPHRASE }}
+          REGISTRY_STAGING_IMAGE: ${{ needs.ko-push.outputs.image }}
+          DEPLOY_OPERATION: ${{ inputs.operation }}
+          # Use the same service account imported by setup-gcloud, avoiding the
+          # config-helper file-override loader's missing private_key_id error.
+          CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE: ""
         run: |
-          echo "$PULUMI_STAGING_PASSPHRASE" > passphrase.staging.txt
-          make staging-up
+          umask 077
+          gcloud auth print-access-token > /dev/null
+          gke-gcloud-auth-plugin > /dev/null
+          printf '%s' "$PULUMI_STAGING_PASSPHRASE" > passphrase.staging.txt
+          trap 'rm -f passphrase.staging.txt' EXIT
+          export PULUMI_CONFIG_PASSPHRASE_FILE=passphrase.staging.txt
+          if [ -z "$REGISTRY_STAGING_IMAGE" ]; then
+            REGISTRY_STAGING_IMAGE="$(python3 scripts/staging_image.py)"
+            export REGISTRY_STAGING_IMAGE
+          fi
+          mode="${DEPLOY_OPERATION:-apply}"
+          if [ "$mode" = "apply" ]; then
+            if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+              echo "Staging apply requires main."
+              exit 1
+            fi
+            make staging-up
+          else
+            make staging-preview
+          fi

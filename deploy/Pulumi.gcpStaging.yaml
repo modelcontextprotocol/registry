@@ -1,6 +1,25 @@
 config:
+  mcp-registry:stagingRestore: "true"
+  mcp-registry:stagingRestoreScheduleEnabled: "true"
+  mcp-registry:gatewayStagingStandalone: "true"
+  mcp-registry:gatewayStagingCompact: "true"
+  mcp-registry:gatewayStagingPublicIP: 35.222.36.75
+  mcp-registry:securityPatch202611: "true"
+  mcp-registry:publicReadCompression: "true"
+  mcp-registry:publicReadLogSampling: "true"
   mcp-registry:environment: staging
+  mcp-registry:enableAICatalog: "true"
+  mcp-registry:sharedAICatalog: "true"
+  mcp-registry:victoriaMetricsCapacity: "true"
   mcp-registry:provider: gcp
+  mcp-registry:nodeMachineType: e2-standard-2
+  mcp-registry:nodeAutoscaling: "true"
+  mcp-registry:nodeMinCount: "2"
+  mcp-registry:stagingIdleCapacity: "true"
+  mcp-registry:stagingSmallCapacity: enabled
+  mcp-registry:nodeMaxCount: "2"
+  mcp-registry:postgresSharedBuffers: 512MB
+  mcp-registry:postgresCPULimit: "3"
   gcp:project: mcp-registry-staging
   mcp-registry:githubClientId: Iv23liB2r5oUw6PxiMOC
   mcp-registry:githubClientSecret:
@@ -11,4 +30,17 @@ config:
     secure: v1:0NSeI0qWrdcHeVfh:P56IEP/700/e839TSbF7Ns2j2orZnD5cRNXohjxCPOKyIDYn+0bmiTuk8pyFnFk8WibS/w7M2FFgv3/BL0Djo0XMVe9tq+7HjLN4tPEJnCU=
   mcp-registry:googleOauthClientSecret:
     secure: v1:MfA48Ri4VssQwUi7:TUF9sBGIgTnBUhePfEF7L+h1VVn5e6j2uGLbOwbGbjyBO9Z72SKC+z/21xHmJtqUSr2t
+  mcp-registry:burstAutoscaling: "true"
+  mcp-registry:postgresCPURequest: "250m"
+  mcp-registry:coordinatedCapacity: "true"
+  mcp-registry:isolatedDatabase: "true"
+  mcp-registry:registryCPURequest: "100m"
+  # Daily usage collector with its dashboards; see "Usage collector" in README.md.
+  mcp-registry:usageCollector: "true"
+  mcp-registry:usageIdentityPhase: keyless
+  # On-demand malware sweep for release validation. See "Malware sweep" in README.md.
+  mcp-registry:malwareSweep: "true"
+  mcp-registry:moderationPreview: "true"
+  # What a publish does with a package OSV lists as malware: "report" logs it and lets it through, "enforce" refuses it.
+  mcp-registry:malwareCheckMode: report
 encryptionsalt: v1:EKBwmTmss1c=:v1:JLd4a7cM0X8Jroh+:z9/q6RSCEFTDzMV6X6h5Tpbw0tnpkA==

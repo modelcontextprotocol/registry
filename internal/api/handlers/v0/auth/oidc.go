@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -119,7 +120,7 @@ type OIDCHandler struct {
 }
 
 // NewOIDCHandler creates a new OIDC handler
-func NewOIDCHandler(cfg *config.Config) *OIDCHandler {
+func NewOIDCHandler(cfg *config.Config, manager *auth.JWTManager) *OIDCHandler {
 	if !cfg.OIDCEnabled {
 		panic("OIDC is not enabled - should not create OIDC handler")
 	}
@@ -134,7 +135,7 @@ func NewOIDCHandler(cfg *config.Config) *OIDCHandler {
 
 	return &OIDCHandler{
 		config:     cfg,
-		jwtManager: auth.NewJWTManager(cfg),
+		jwtManager: manager,
 		validator:  validator,
 	}
 }
@@ -145,12 +146,12 @@ func (h *OIDCHandler) SetValidator(validator GenericOIDCValidator) {
 }
 
 // RegisterOIDCEndpoints registers all OIDC authentication endpoints
-func RegisterOIDCEndpoints(api huma.API, pathPrefix string, cfg *config.Config) {
+func RegisterOIDCEndpoints(api huma.API, pathPrefix string, cfg *config.Config, manager *auth.JWTManager) {
 	if !cfg.OIDCEnabled {
 		return // Skip registration if OIDC is not enabled
 	}
 
-	handler := NewOIDCHandler(cfg)
+	handler := NewOIDCHandler(cfg, manager)
 
 	// Direct token exchange endpoint
 	huma.Register(api, huma.Operation{
@@ -159,11 +160,11 @@ func RegisterOIDCEndpoints(api huma.API, pathPrefix string, cfg *config.Config) 
 		Path:        pathPrefix + "/auth/oidc",
 		Summary:     "Exchange OIDC ID token for Registry JWT",
 		Description: "Exchange an OIDC ID token from any configured provider for a short-lived Registry JWT token",
-		Tags:        []string{"auth"},
+		Tags:        []string{tagAuth},
 	}, func(ctx context.Context, input *OIDCTokenExchangeInput) (*v0.Response[auth.TokenResponse], error) {
 		response, err := handler.ExchangeToken(ctx, input.Body.OIDCToken)
 		if err != nil {
-			return nil, huma.Error401Unauthorized("Token exchange failed", err)
+			return nil, v0.TokenPolicyError(err, huma.Error401Unauthorized("Token exchange failed", err))
 		}
 
 		return &v0.Response[auth.TokenResponse]{
@@ -212,20 +213,22 @@ func (h *OIDCHandler) validateExtraClaims(claims *OIDCClaims) error {
 
 	// Parse extra claims configuration
 	var extraClaimsRules []map[string]any
-	if err := json.Unmarshal([]byte(h.config.OIDCExtraClaims), &extraClaimsRules); err != nil {
-		return fmt.Errorf("invalid extra claims configuration: %w", err)
+	// JSON null also unmarshals into a nil slice or map without an error.
+	if err := json.Unmarshal([]byte(h.config.OIDCExtraClaims), &extraClaimsRules); err != nil || extraClaimsRules == nil {
+		return fmt.Errorf("invalid extra claims configuration: expected an array of rules")
 	}
-
-	// Validate each rule
 	for _, rule := range extraClaimsRules {
+		if rule == nil {
+			return fmt.Errorf("invalid extra claims configuration: expected a rule object")
+		}
 		for key, expectedValue := range rule {
 			actualValue, exists := claims.ExtraClaims[key]
 			if !exists {
-				return fmt.Errorf("claim validation failed: required claim %s not found", key)
+				return fmt.Errorf("claim validation failed: required claim %q not found", key)
 			}
 
 			if !claimMatches(actualValue, expectedValue) {
-				return fmt.Errorf("claim validation failed: %s expected %v, got %v", key, expectedValue, actualValue)
+				return fmt.Errorf("claim validation failed: %q does not match the configured rule", key)
 			}
 		}
 	}
@@ -233,13 +236,13 @@ func (h *OIDCHandler) validateExtraClaims(claims *OIDCClaims) error {
 	return nil
 }
 
-// claimMatches reports whether a claim value satisfies the expected configuration.
-// Both sides may be a scalar or a slice; for slice-typed claims (groups, roles, scp,
-// aud, etc.) any single overlap is treated as a match, mirroring how OIDC consumers
-// normally interpret list claims.
+// claimMatches checks for overlap only after validating both complete operands.
 func claimMatches(actual, expected any) bool {
 	actualList := toAnySlice(actual)
 	expectedList := toAnySlice(expected)
+	if !validClaimValues(actualList) || !validClaimValues(expectedList) {
+		return false
+	}
 	for _, e := range expectedList {
 		for _, a := range actualList {
 			if a == e {
@@ -248,6 +251,26 @@ func claimMatches(actual, expected any) bool {
 		}
 	}
 	return false
+}
+
+func validClaimValues(values []any) bool {
+	if len(values) == 0 {
+		return false
+	}
+	// JSON uses string, bool and float64. Also allow concrete numeric scalars
+	// supplied by a validator, preserving their original Go equality semantics.
+	first := reflect.ValueOf(values[0])
+	if first.Kind() != reflect.String && first.Kind() != reflect.Bool &&
+		!first.CanInt() && !first.CanUint() && !first.CanFloat() {
+		return false
+	}
+	scalarType := first.Type()
+	for _, v := range values[1:] {
+		if reflect.TypeOf(v) != scalarType {
+			return false
+		}
+	}
+	return true
 }
 
 func toAnySlice(v any) []any {

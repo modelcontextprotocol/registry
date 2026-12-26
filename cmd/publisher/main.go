@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"os"
+	"os/signal"
 
 	"github.com/modelcontextprotocol/registry/cmd/publisher/commands"
 )
@@ -21,16 +23,20 @@ var (
 	GitCommit = "unknown"
 )
 
+const waitForNPMCommand = "wait-for-npm"
+
 func main() {
 	if len(os.Args) < 2 {
 		printUsage()
 		os.Exit(1)
 	}
 
-	// Check for help flag for subcommands
+	// Check for help flag for subcommands. Commands without an entry in
+	// printCommandHelp handle --help themselves, so fall through to dispatch.
 	if len(os.Args) >= 3 && (os.Args[2] == "--help" || os.Args[2] == "-h") {
-		printCommandHelp(os.Args[1])
-		return
+		if printCommandHelp(os.Args[1]) {
+			return
+		}
 	}
 
 	var err error
@@ -41,8 +47,15 @@ func main() {
 		err = commands.LoginCommand(os.Args[2:])
 	case "logout":
 		err = commands.LogoutCommand()
-	case "publish":
-		err = commands.PublishCommand(os.Args[2:])
+	case "publish", waitForNPMCommand:
+		commands.PublisherVersion = Version
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		if os.Args[1] == waitForNPMCommand {
+			err = commands.WaitForNPM(ctx, os.Args[2:])
+		} else {
+			err = commands.PublishCommandContext(ctx, os.Args[2:])
+		}
+		stop()
 	case "status":
 		err = commands.StatusCommand(os.Args[2:])
 	case "validate":
@@ -74,6 +87,7 @@ func printUsage() {
 	_, _ = fmt.Fprintln(os.Stdout, "  init          Create a server.json file template")
 	_, _ = fmt.Fprintln(os.Stdout, "  login         Authenticate with the registry")
 	_, _ = fmt.Fprintln(os.Stdout, "  logout        Clear saved authentication")
+	_, _ = fmt.Fprintln(os.Stdout, "  wait-for-npm  Wait for public npm versions before login")
 	_, _ = fmt.Fprintln(os.Stdout, "  publish       Publish server.json to the registry")
 	_, _ = fmt.Fprintln(os.Stdout, "  status        Update the status of a server version")
 	_, _ = fmt.Fprintln(os.Stdout, "  validate      Validate server.json without publishing")
@@ -81,7 +95,10 @@ func printUsage() {
 	_, _ = fmt.Fprintln(os.Stdout, "Use 'mcp-publisher <command> --help' for more information about a command.")
 }
 
-func printCommandHelp(command string) {
+// printCommandHelp prints help for a specific command and reports whether it had
+// an entry here. Commands without one parse --help themselves, so the caller
+// should fall through to normal dispatch when this returns false.
+func printCommandHelp(command string) bool {
 	switch command {
 	case "init":
 		_, _ = fmt.Fprintln(os.Stdout, "Create a server.json file template")
@@ -111,6 +128,10 @@ func printCommandHelp(command string) {
 		_, _ = fmt.Fprintln(os.Stdout, "Examples:")
 		_, _ = fmt.Fprintln(os.Stdout, "  mcp-publisher login github")
 		_, _ = fmt.Fprintln(os.Stdout, "  mcp-publisher login dns --domain example.com --private-key <key>")
+		_, _ = fmt.Fprintln(os.Stdout, "  mcp-publisher login dns --domain example.com --private-key-file key.hex")
+		_, _ = fmt.Fprintln(os.Stdout)
+		_, _ = fmt.Fprintln(os.Stdout, "For dns and http, the key can also come from the MCP_PRIVATE_KEY env var.")
+		_, _ = fmt.Fprintln(os.Stdout, "--private-key and --private-key-file are mutually exclusive; either one overrides MCP_PRIVATE_KEY.")
 
 	case "logout":
 		_, _ = fmt.Fprintln(os.Stdout, "Clear saved authentication")
@@ -120,13 +141,18 @@ func printCommandHelp(command string) {
 		_, _ = fmt.Fprintln(os.Stdout)
 		_, _ = fmt.Fprintln(os.Stdout, "This command removes the saved authentication token from your system.")
 
+	case waitForNPMCommand:
+		_, _ = fmt.Fprintln(os.Stdout, "Wait for the exact public npm versions in server.json before login.")
+		_, _ = fmt.Fprintln(os.Stdout, "  mcp-publisher wait-for-npm [--timeout 10m] [server.json]")
 	case "publish":
 		_, _ = fmt.Fprintln(os.Stdout, "Publish server.json to the registry")
 		_, _ = fmt.Fprintln(os.Stdout)
 		_, _ = fmt.Fprintln(os.Stdout, "Usage:")
-		_, _ = fmt.Fprintln(os.Stdout, "  mcp-publisher publish [server.json]")
+		_, _ = fmt.Fprintln(os.Stdout, "  mcp-publisher publish [--skip-existing] [--retry-timeout duration] [server.json]")
 		_, _ = fmt.Fprintln(os.Stdout)
 		_, _ = fmt.Fprintln(os.Stdout, "Arguments:")
+		_, _ = fmt.Fprintln(os.Stdout, "  --skip-existing   Accept an identical active version")
+		_, _ = fmt.Fprintln(os.Stdout, "  --retry-timeout   Package availability retry window (default 4m, 0 disables)")
 		_, _ = fmt.Fprintln(os.Stdout, "  server.json   Path to the server.json file (default: ./server.json)")
 		_, _ = fmt.Fprintln(os.Stdout)
 		_, _ = fmt.Fprintln(os.Stdout, "You must be logged in before publishing. Run 'mcp-publisher login' first.")
@@ -165,7 +191,8 @@ func printCommandHelp(command string) {
 		_, _ = fmt.Fprintln(os.Stdout, "You must be logged in before updating status. Run 'mcp-publisher login' first.")
 
 	default:
-		fmt.Fprintf(os.Stderr, "Unknown command: %s\n", command)
-		printUsage()
+		return false
 	}
+
+	return true
 }

@@ -30,7 +30,7 @@ mcp-publisher status --status deleted --all-versions --message "Project archived
   io.github.my-username/my-server
 ```
 
-Deleted servers are hidden from default API listings but can still be retrieved with `include_deleted=true`. You can restore a deleted server by setting its status back to `active`.
+Deleted servers are hidden from default API listings but can still be retrieved with `include_deleted=true`. You can restore a version you withdrew by setting its status back to `active`. When registry moderators take down a version, only a registry moderator can restore it.
 
 **Note**: Server metadata is never permanently removed from the registry. The `deleted` status hides the server from discovery but preserves the historical record.
 
@@ -52,7 +52,7 @@ There is a 4KB size limit (4096 bytes of JSON). Publishing will fail if this lim
 
 ### What if I need to report a spam or malicious server?
 
-1. Report it as abuse to the underlying package registry (e.g. NPM, PyPi, DockerHub, etc.); and
+1. Report it as abuse to the underlying package registry (e.g. NPM, PyPI, DockerHub, etc.); and
 2. Raise a GitHub issue on the registry repo with a title beginning `Abuse report: `
 
 ### What if I need to report a security vulnerability in the registry itself?

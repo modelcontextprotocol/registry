@@ -4,14 +4,21 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/modelcontextprotocol/registry/internal/config"
+	"github.com/modelcontextprotocol/registry/internal/malware"
 	apiv0 "github.com/modelcontextprotocol/registry/pkg/api/v0"
 	"github.com/modelcontextprotocol/registry/pkg/model"
 )
+
+// malwareCheckTimeout bounds how long a publish waits for OSV before going
+// ahead without its answer.
+const malwareCheckTimeout = 2 * time.Second
 
 // Server name validation patterns
 var (
@@ -51,6 +58,17 @@ var (
 	dottedVersionLikeRe = regexp.MustCompile(`^\s*(?:v?\d+|x|X|\*)(?:\.(?:\d+|x|X|\*)){1,2}(?:-[0-9A-Za-z.-]+)?\s*$`)
 )
 
+// ValidateSubmission checks the generic server.json and the registry's publish
+// and edit requirements. Imported snapshots may contain older, metadata-only entries.
+func ValidateSubmission(serverJSON *apiv0.ServerJSON, opts ValidationOptions) *ValidationResult {
+	result := ValidateServerJSON(serverJSON, opts)
+	if len(serverJSON.Packages) == 0 && len(serverJSON.Remotes) == 0 && serverJSON.WebsiteURL == "" {
+		result.AddIssue(NewValidationIssue(ValidationIssueTypeSemantic, "$",
+			"provide a package, a remote endpoint, or a websiteUrl with setup information", ValidationIssueSeverityError, "missing-install-option"))
+	}
+	return result
+}
+
 // ValidateServerJSON performs exhaustive validation and returns all issues found
 // opts specifies which types of validation to perform. ValidateSchema implies ValidateSchemaVersion.
 // Empty schema is always checked and always produces an error when schema validation is performed.
@@ -62,6 +80,11 @@ func ValidateServerJSON(serverJSON *apiv0.ServerJSON, opts ValidationOptions) *V
 	if opts.ValidateSchemaVersion || opts.ValidateSchema {
 		schemaResult := validateServerJSONSchema(serverJSON, opts.ValidateSchema, opts.NonCurrentSchemaPolicy)
 		result.Merge(schemaResult)
+	}
+
+	if opts.ValidateSubmissionLimits {
+		_, preflightResult := validateWritePreflight(serverJSON, opts, collectAllIssues)
+		result.Merge(preflightResult)
 	}
 
 	// Semantic validation (only if requested)
@@ -109,7 +132,7 @@ func ValidateServerJSON(serverJSON *apiv0.ServerJSON, opts ValidationOptions) *V
 
 	// Validate all remotes
 	for i, remote := range serverJSON.Remotes {
-		remoteResult := validateRemoteTransport(ctx.Field("remotes").Index(i), &remote)
+		remoteResult := validateRemoteTransport(ctx.Field("remotes").Index(i), &remote, opts.AllowPrivateRemoteURLs)
 		result.Merge(remoteResult)
 	}
 
@@ -119,8 +142,32 @@ func ValidateServerJSON(serverJSON *apiv0.ServerJSON, opts ValidationOptions) *V
 func validateRepository(ctx *ValidationContext, obj *model.Repository) *ValidationResult {
 	result := &ValidationResult{Valid: true, Issues: []ValidationIssue{}}
 
-	// Skip validation if repository is nil or empty (optional field)
-	if obj == nil || (obj.URL == "" && obj.Source == "") {
+	// The repository field is optional, but its required fields must be present
+	// when the repository object itself is provided.
+	if obj == nil {
+		return result
+	}
+	if obj.URL == "" {
+		issue := NewValidationIssue(
+			ValidationIssueTypeSemantic,
+			ctx.Field("url").String(),
+			"repository url is required when repository is provided",
+			ValidationIssueSeverityError,
+			"repository-url-required",
+		)
+		result.AddIssue(issue)
+	}
+	if obj.Source == "" {
+		issue := NewValidationIssue(
+			ValidationIssueTypeSemantic,
+			ctx.Field("source").String(),
+			"repository source is required when repository is provided",
+			ValidationIssueSeverityError,
+			"repository-source-required",
+		)
+		result.AddIssue(issue)
+	}
+	if !result.Valid {
 		return result
 	}
 
@@ -193,6 +240,12 @@ func validateWebsiteURL(ctx *ValidationContext, websiteURL string) *ValidationRe
 			"website-url-invalid-scheme",
 		)
 		result.AddIssue(issue)
+	}
+
+	// An opaque HTTPS URI may parse without providing a website to visit.
+	if parsedURL.Scheme == SchemeHTTPS && parsedURL.Hostname() == "" {
+		result.AddIssue(NewValidationIssue(ValidationIssueTypeSemantic, ctx.String(),
+			"websiteUrl must include a host", ValidationIssueSeverityError, "website-url-missing-host"))
 	}
 
 	// Reject characters that aren't valid in a URI per RFC 3986 and that have
@@ -396,7 +449,8 @@ func looksLikeVersionRange(version string) bool {
 func validateArgument(ctx *ValidationContext, obj *model.Argument) *ValidationResult {
 	result := &ValidationResult{Valid: true, Issues: []ValidationIssue{}}
 
-	if obj.Type == model.ArgumentTypeNamed {
+	switch obj.Type {
+	case model.ArgumentTypeNamed:
 		// Validate named argument name format
 		nameResult := validateNamedArgumentName(ctx.Field("name"), obj.Name)
 		result.Merge(nameResult)
@@ -404,6 +458,27 @@ func validateArgument(ctx *ValidationContext, obj *model.Argument) *ValidationRe
 		// Validate value and default don't start with the name
 		valueResult := validateArgumentValueFields(ctx, obj.Name, obj.Value, obj.Default)
 		result.Merge(valueResult)
+	case model.ArgumentTypePositional:
+		// The schema requires value or valueHint to be present; an explicitly
+		// empty value is a valid CLI argument.
+		if !obj.HasValueOrHint() {
+			issue := NewValidationIssueFromError(
+				ValidationIssueTypeSemantic,
+				ctx.String(),
+				ErrPositionalArgumentValueRequired,
+				"positional-argument-value-or-hint-required",
+			)
+			result.AddIssue(issue)
+		}
+	default:
+		// Reject unknown argument types, including the empty string
+		issue := NewValidationIssueFromError(
+			ValidationIssueTypeSemantic,
+			ctx.Field("type").String(),
+			fmt.Errorf("%w: %q", ErrInvalidArgumentType, obj.Type),
+			"invalid-argument-type",
+		)
+		result.AddIssue(issue)
 	}
 	return result
 }
@@ -575,7 +650,7 @@ func validatePackageTransport(ctx *ValidationContext, transport *model.Transport
 }
 
 // validateRemoteTransport validates a remote transport with optional templating
-func validateRemoteTransport(ctx *ValidationContext, obj *model.Transport) *ValidationResult {
+func validateRemoteTransport(ctx *ValidationContext, obj *model.Transport, allowPrivate bool) *ValidationResult {
 	result := &ValidationResult{Valid: true, Issues: []ValidationIssue{}}
 
 	// Validate transport type is supported - remotes only support streamable-http and sse
@@ -591,8 +666,7 @@ func validateRemoteTransport(ctx *ValidationContext, obj *model.Transport) *Vali
 				"remote-transport-url-required",
 			)
 			result.AddIssue(issue)
-		} else if !IsValidRemoteURL(obj.URL) {
-			// Validate URL format (no templates allowed for remotes, no localhost)
+		} else if !validateRemoteTransportURL(obj, allowPrivate) {
 			issue := NewValidationIssueFromError(
 				ValidationIssueTypeSemantic,
 				ctx.Field("url").String(),
@@ -639,38 +713,178 @@ func validateRemoteTransport(ctx *ValidationContext, obj *model.Transport) *Vali
 	return result
 }
 
-// ValidatePublishRequest validates a complete publish request including extensions
-// Note: ValidateServerJSON should be called separately before this function
-func ValidatePublishRequest(ctx context.Context, req apiv0.ServerJSON, cfg *config.Config) error {
-	// Validate publisher extensions in _meta
-	if err := validatePublisherExtensions(req); err != nil {
+type writePreflight struct {
+	ownershipIndices []int
+	remoteTargets    []remoteHostLookupTarget
+}
+
+type preflightMode int
+
+const (
+	stopAtFirstIssue preflightMode = iota
+	collectAllIssues
+)
+
+// validateWritePreflight checks the local rules enforced on writes before any
+// external registry, malware, DNS, or database work begins. Both ValidateServerJSON
+// (/validate) and ValidateWriteRequest (publish, edit, and import) call this single
+// function so local submission and preflight budget rules are defined in one place.
+func validateWritePreflight(req *apiv0.ServerJSON, opts ValidationOptions, mode preflightMode) (writePreflight, *ValidationResult) {
+	result := &ValidationResult{Valid: true, Issues: []ValidationIssue{}}
+
+	if err := validateSubmissionSize(req); err != nil {
+		result.AddIssue(NewValidationIssueFromError(ValidationIssueTypeSemantic, err.path, err, "submission-size"))
+		if mode == stopAtFirstIssue {
+			return writePreflight{}, result
+		}
+	}
+
+	for i, pkg := range req.Packages {
+		for _, field := range packageDotSegmentFields(pkg) {
+			path := fmt.Sprintf("packages[%d].%s", i, field)
+			result.AddIssue(NewValidationIssueFromError(ValidationIssueTypeSemantic, path, ErrPackageDotSegment, "package-field-is-dot-segment"))
+			if mode == stopAtFirstIssue {
+				return writePreflight{}, result
+			}
+		}
+	}
+
+	if !opts.EnableRegistryValidation {
+		return writePreflight{}, result
+	}
+
+	var preflight writePreflight
+	ownershipIndices, pkgIndex, err := ownershipCheckIndices(req.Packages)
+	if err != nil {
+		path := fmt.Sprintf("packages[%d]", pkgIndex)
+		result.AddIssue(NewValidationIssueFromError(ValidationIssueTypeSemantic, path, err, "package-ownership-limit"))
+		if mode == stopAtFirstIssue {
+			return writePreflight{}, result
+		}
+	} else {
+		preflight.ownershipIndices = ownershipIndices
+	}
+
+	remoteTargets, remoteIndex, err := collectRemoteDNSLookupTargets(req.Remotes, opts.AllowPrivateRemoteURLs)
+	if err != nil {
+		path := fmt.Sprintf("remotes[%d].url", remoteIndex)
+		result.AddIssue(NewValidationIssueFromError(ValidationIssueTypeSemantic, path, err, "remote-host-lookup-limit"))
+	} else {
+		preflight.remoteTargets = remoteTargets
+	}
+
+	return preflight, result
+}
+
+// ValidateWriteRequest runs all write-time checks shared by publish, edit, and import.
+// Local submission checks always run; outbound registry, malware, and DNS checks
+// run when cfg.EnableRegistryValidation is true and skipRegistryValidation is false
+// (deleted versions skip outbound checks so takedowns and edits on withdrawn records succeed).
+// Note: ValidateServerJSON should be called separately before this function.
+func ValidateWriteRequest(ctx context.Context, req apiv0.ServerJSON, cfg *config.Config, skipRegistryValidation bool) error {
+	opts := ValidationOptions{}.WithConfig(cfg)
+	if skipRegistryValidation {
+		opts.EnableRegistryValidation = false
+	}
+
+	preflight, preflightResult := validateWritePreflight(&req, opts, stopAtFirstIssue)
+	if err := preflightResult.FirstError(); err != nil {
 		return err
 	}
+	if !opts.EnableRegistryValidation {
+		return nil
+	}
+	return validateRegistryRequest(ctx, req, cfg, preflight)
+}
 
-	// Validate registry ownership for all packages if validation is enabled
-	if cfg.EnableRegistryValidation {
-		if err := validateRegistryOwnership(ctx, req); err != nil {
-			return err
-		}
+func validateRegistryRequest(ctx context.Context, req apiv0.ServerJSON, cfg *config.Config, preflight writePreflight) error {
+	remoteCtx, cancelRemote := context.WithCancel(ctx)
+	defer cancelRemote()
+
+	remoteResult := make(chan error, 1)
+	go func() {
+		remoteResult <- validateRemoteURLs(remoteCtx, req, cfg.AllowPrivateRemoteURLs, preflight.remoteTargets)
+	}()
+
+	pkgErr := validateRegistryPackages(ctx, req, cfg, preflight.ownershipIndices)
+	if pkgErr != nil {
+		cancelRemote()
+		<-remoteResult
+		return pkgErr
+	}
+	return <-remoteResult
+}
+
+// validateRegistryPackages checks the request's packages against OSV's malware
+// records and against their own registries for ownership. The two run side by
+// side, so a request waits for the slower of them and not for both. That is
+// usually OSV: measured in November 2026 it took about 0.3s to answer, against
+// some 15ms for an npm lookup. Malware is reported in preference to an
+// ownership failure, so that the reason given does not depend on timing.
+func validateRegistryPackages(ctx context.Context, req apiv0.ServerJSON, cfg *config.Config, ownershipIndices []int) error {
+	malwareResult := make(chan error, 1)
+	go func() {
+		malwareResult <- ValidateNoKnownMalware(ctx, req, cfg)
+	}()
+	ownershipErr := validateRegistryOwnership(ctx, req, ownershipIndices)
+	if err := <-malwareResult; err != nil {
+		return err
+	}
+	return ownershipErr
+}
+
+// ValidateNoKnownMalware checks a server's packages for one that OSV.dev lists
+// as malware at exactly the version named. One request covers every package.
+// What it does with a match is set by cfg.MalwareCheckMode: every match is
+// logged, and only in enforce mode is the server refused. In report mode it
+// goes through, so that the check can be watched before it is relied on.
+//
+// OSV being slow or unreachable never blocks a publish: the check is skipped
+// and logged, and the scheduled sweep (internal/malware) covers what it missed.
+func ValidateNoKnownMalware(ctx context.Context, req apiv0.ServerJSON, cfg *config.Config) error {
+	enforce := cfg.MalwareCheckMode == config.MalwareCheckEnforce
+	if (!enforce && cfg.MalwareCheckMode != config.MalwareCheckReport) || len(req.Packages) == 0 {
+		return nil
+	}
+	packages := make([]malware.Package, 0, len(req.Packages))
+	for _, pkg := range req.Packages {
+		packages = append(packages, malware.Package{RegistryType: pkg.RegistryType, Identifier: pkg.Identifier, Version: pkg.Version})
 	}
 
+	// The bound is on the whole check, however many requests it takes.
+	checkCtx, cancel := context.WithTimeout(ctx, malwareCheckTimeout)
+	defer cancel()
+	// What OSV did answer is acted on even when the answer is incomplete.
+	found, err := malware.NewClient(cfg.OSVAPIURL, malwareCheckTimeout, 0).Malware(checkCtx, packages)
+	action := "allowed"
+	if enforce {
+		action = "refused"
+	}
+	var refusal error
+	for i, pkg := range packages {
+		ids := found[pkg]
+		if len(ids) == 0 {
+			continue
+		}
+		slog.WarnContext(ctx, malware.PublishMatchMarker, "action", action, "server", req.Name, "version", req.Version,
+			"registry_type", pkg.RegistryType, "package", pkg.Identifier, "package_version", pkg.Version, "osv", strings.Join(ids, ","))
+		if enforce && refusal == nil {
+			refusal = fmt.Errorf("%w: package %d (%s) version %s is listed by OSV as %s, see https://osv.dev/vulnerability/%s",
+				ErrKnownMalware, i, pkg.Identifier, pkg.Version, strings.Join(ids, ", "), ids[0])
+		}
+	}
+	if refusal != nil {
+		return refusal
+	}
+	if err != nil {
+		slog.WarnContext(ctx, "malware check skipped", "server", req.Name, "version", req.Version, "error", err.Error())
+	}
 	return nil
 }
 
-// ValidateUpdateRequest validates an update request including registry ownership
-// Note: ValidateServerJSON should be called separately before this function
-func ValidateUpdateRequest(ctx context.Context, req apiv0.ServerJSON, cfg *config.Config, skipRegistryValidation bool) error {
-	if cfg.EnableRegistryValidation && !skipRegistryValidation {
-		if err := validateRegistryOwnership(ctx, req); err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
-func validateRegistryOwnership(ctx context.Context, req apiv0.ServerJSON) error {
-	for i, pkg := range req.Packages {
+func validateRegistryOwnership(ctx context.Context, req apiv0.ServerJSON, ownershipIndices []int) error {
+	for _, i := range ownershipIndices {
+		pkg := req.Packages[i]
 		if err := ValidatePackage(ctx, pkg, req.Name); err != nil {
 			return fmt.Errorf("registry validation failed for package %d (%s): %w", i, pkg.Identifier, err)
 		}
@@ -678,7 +892,7 @@ func validateRegistryOwnership(ctx context.Context, req apiv0.ServerJSON) error 
 	return nil
 }
 
-func validatePublisherExtensions(req apiv0.ServerJSON) error {
+func validatePublisherExtensions(req *apiv0.ServerJSON) error {
 	const maxExtensionSize = 4 * 1024 // 4KB limit
 
 	// Check size limit for _meta publisher-provided extension

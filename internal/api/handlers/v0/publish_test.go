@@ -56,6 +56,7 @@ func TestPublishEndpoint(t *testing.T) {
 		{
 			name: "successful publish with GitHub auth",
 			requestBody: apiv0.ServerJSON{
+				WebsiteURL:  "https://example.org/setup",
 				Schema:      model.CurrentSchemaURL,
 				Name:        "io.github.example/test-server",
 				Description: "A test server",
@@ -81,6 +82,7 @@ func TestPublishEndpoint(t *testing.T) {
 		{
 			name: "successful publish with no auth (AuthMethodNone)",
 			requestBody: apiv0.ServerJSON{
+				Remotes:     []model.Transport{{Type: model.TransportTypeStreamableHTTP, URL: "https://example.org/mcp"}},
 				Schema:      model.CurrentSchemaURL,
 				Name:        "example/test-server",
 				Description: "A test server without auth",
@@ -101,6 +103,39 @@ func TestPublishEndpoint(t *testing.T) {
 				// Empty registry - no setup needed
 			},
 			expectedStatus: http.StatusOK,
+		},
+		{
+			name: "reject publication with only repository metadata",
+			requestBody: apiv0.ServerJSON{
+				Schema:      model.CurrentSchemaURL,
+				Name:        "example/test-server",
+				Version:     "1.0.0",
+				Description: "Project repository",
+				Repository:  &model.Repository{URL: "https://github.com/example/server", Source: "github"},
+			},
+			tokenClaims:          &auth.JWTClaims{AuthMethod: auth.MethodNone, Permissions: []auth.Permission{{Action: auth.PermissionActionPublish, ResourcePattern: "example/*"}}},
+			setupRegistryService: func(_ service.RegistryService) {},
+			expectedStatus:       http.StatusUnprocessableEntity,
+		},
+		{
+			name: "reject publish with empty repository",
+			requestBody: apiv0.ServerJSON{
+				Remotes:     []model.Transport{{Type: model.TransportTypeStreamableHTTP, URL: "https://example.org/mcp"}},
+				Schema:      model.CurrentSchemaURL,
+				Name:        "example/test-server",
+				Description: "A test server",
+				Repository:  &model.Repository{},
+				Version:     "1.0.0",
+			},
+			tokenClaims: &auth.JWTClaims{
+				AuthMethod: auth.MethodNone,
+				Permissions: []auth.Permission{
+					{Action: auth.PermissionActionPublish, ResourcePattern: "example/*"},
+				},
+			},
+			setupRegistryService: func(_ service.RegistryService) {},
+			expectedStatus:       http.StatusUnprocessableEntity,
+			expectedError:        "Failed to publish server, invalid schema: call /validate for details",
 		},
 		{
 			name:        "missing authorization header",
@@ -168,8 +203,9 @@ func TestPublishEndpoint(t *testing.T) {
 			expectedError:  "You do not have permission to publish this server",
 		},
 		{
-			name: "registry service error",
+			name: "duplicate version includes submitted server identity",
 			requestBody: apiv0.ServerJSON{
+				Remotes:     []model.Transport{{Type: model.TransportTypeStreamableHTTP, URL: "https://example.org/mcp"}},
 				Schema:      model.CurrentSchemaURL,
 				Name:        "example/test-server",
 				Description: "A test server",
@@ -202,7 +238,7 @@ func TestPublishEndpoint(t *testing.T) {
 				_, _ = registry.CreateServer(context.Background(), &existingServer)
 			},
 			expectedStatus: http.StatusBadRequest,
-			expectedError:  "invalid version: cannot publish duplicate version",
+			expectedError:  "invalid version: cannot publish duplicate version: example/test-server@1.0.0 already exists",
 		},
 		{
 			name: "package validation success - MCPB package",
@@ -369,10 +405,46 @@ func TestPublishEndpoint(t *testing.T) {
 		{
 			name: "invalid schema - version range instead of specific version",
 			requestBody: apiv0.ServerJSON{
+				Remotes:     []model.Transport{{Type: model.TransportTypeStreamableHTTP, URL: "https://example.org/mcp"}},
 				Schema:      model.CurrentSchemaURL,
 				Name:        "com.example/test-server",
 				Description: "A test server",
 				Version:     "^1.0.0", // Version range, not allowed
+			},
+			tokenClaims: &auth.JWTClaims{
+				AuthMethod: auth.MethodNone,
+				Permissions: []auth.Permission{
+					{Action: auth.PermissionActionPublish, ResourcePattern: "*"},
+				},
+			},
+			setupRegistryService: func(_ service.RegistryService) {},
+			expectedStatus:       http.StatusUnprocessableEntity,
+			expectedError:        "Failed to publish server, invalid schema: call /validate for details",
+		},
+		{
+			name: "invalid argument - empty type",
+			requestBody: apiv0.ServerJSON{
+				Schema:      model.CurrentSchemaURL,
+				Name:        "com.example/test-server",
+				Description: "A test server",
+				Version:     "1.0.0",
+				Packages: []model.Package{
+					{
+						RegistryType: model.RegistryTypeNPM,
+						Identifier:   "test-package",
+						Version:      "1.0.0",
+						Transport: model.Transport{
+							Type: model.TransportTypeStdio,
+						},
+						RuntimeArguments: []model.Argument{
+							{
+								InputWithVariables: model.InputWithVariables{Input: model.Input{Value: "mcp"}},
+								Type:               "", // type present but empty string, not a missing key
+								Name:               "command",
+							},
+						},
+					},
+				},
 			},
 			tokenClaims: &auth.JWTClaims{
 				AuthMethod: auth.MethodNone,
@@ -399,7 +471,7 @@ func TestPublishEndpoint(t *testing.T) {
 			api := humago.New(mux, huma.DefaultConfig("Test API", "1.0.0"))
 
 			// Register the endpoint with test config
-			v0.RegisterPublishEndpoint(api, "/v0", registryService, testConfig)
+			v0.RegisterPublishEndpoint(api, "/v0", registryService, testConfig, auth.NewJWTManager(testConfig))
 
 			// Prepare request body
 			var requestBody []byte
@@ -498,11 +570,12 @@ func TestPublishEndpoint_MultipleSlashesEdgeCases(t *testing.T) {
 			api := humago.New(mux, huma.DefaultConfig("Test API", "1.0.0"))
 
 			// Register the endpoint
-			v0.RegisterPublishEndpoint(api, "/v0", registryService, testConfig)
+			v0.RegisterPublishEndpoint(api, "/v0", registryService, testConfig, auth.NewJWTManager(testConfig))
 
 			// Create request body
 			requestBody := apiv0.ServerJSON{
 				Schema:      model.CurrentSchemaURL,
+				Remotes:     []model.Transport{{Type: model.TransportTypeStreamableHTTP, URL: "https://example.org/mcp"}},
 				Name:        tc.serverName,
 				Description: "Test server",
 				Version:     "1.0.0",

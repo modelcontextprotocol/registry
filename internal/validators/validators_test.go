@@ -3,9 +3,11 @@ package validators_test
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/modelcontextprotocol/registry/internal/config"
 	"github.com/modelcontextprotocol/registry/internal/validators"
@@ -14,6 +16,30 @@ import (
 )
 
 const websiteURLInvalidCharErrSubstr = "websiteUrl contains an invalid character"
+
+func TestValidateWriteRequest_PublisherExtensionSize(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		enabled bool
+		skip    bool
+	}{
+		{name: "registry validation enabled", enabled: true},
+		{name: "registry validation disabled"},
+		{name: "registry validation skipped", enabled: true, skip: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := &config.Config{EnableRegistryValidation: tt.enabled}
+			// Include the key, quotes, and braces in the serialized size.
+			value := strings.Repeat("x", 4096-len(`{"data":""}`))
+			meta := map[string]any{"data": value}
+			req := apiv0.ServerJSON{Meta: &apiv0.ServerMeta{PublisherProvided: meta}}
+			require.NoError(t, validators.ValidateWriteRequest(t.Context(), req, cfg, tt.skip))
+
+			meta["data"] = value + "x"
+			require.ErrorContains(t, validators.ValidateWriteRequest(t.Context(), req, cfg, tt.skip), "exceeds 4KB limit (4097 bytes)")
+		})
+	}
+}
 
 func TestValidate(t *testing.T) {
 	tests := []struct {
@@ -250,6 +276,16 @@ func TestValidate(t *testing.T) {
 			expectedError: validators.ErrMultipleSlashesInServerName.Error(),
 		},
 		{
+			name: "server without repository",
+			serverDetail: apiv0.ServerJSON{
+				Schema:      model.CurrentSchemaURL,
+				Name:        "com.example/test-server",
+				Description: "A test server",
+				Version:     "1.0.0",
+			},
+			expectedError: "",
+		},
+		{
 			name: "valid server detail with all fields",
 			serverDetail: apiv0.ServerJSON{
 				Schema:      model.CurrentSchemaURL,
@@ -280,6 +316,43 @@ func TestValidate(t *testing.T) {
 				},
 			},
 			expectedError: "",
+		},
+		{
+			name: "server with empty repository",
+			serverDetail: apiv0.ServerJSON{
+				Schema:      model.CurrentSchemaURL,
+				Name:        "com.example/test-server",
+				Description: "A test server",
+				Repository:  &model.Repository{},
+				Version:     "1.0.0",
+			},
+			expectedError: "repository url is required when repository is provided",
+		},
+		{
+			name: "server with repository missing URL",
+			serverDetail: apiv0.ServerJSON{
+				Schema:      model.CurrentSchemaURL,
+				Name:        "com.example/test-server",
+				Description: "A test server",
+				Repository: &model.Repository{
+					Source: "github",
+				},
+				Version: "1.0.0",
+			},
+			expectedError: "repository url is required when repository is provided",
+		},
+		{
+			name: "server with repository missing source",
+			serverDetail: apiv0.ServerJSON{
+				Schema:      model.CurrentSchemaURL,
+				Name:        "com.example/test-server",
+				Description: "A test server",
+				Repository: &model.Repository{
+					URL: "https://github.com/owner/repo",
+				},
+				Version: "1.0.0",
+			},
+			expectedError: "repository source is required when repository is provided",
 		},
 		{
 			name: "server with invalid repository source",
@@ -322,6 +395,20 @@ func TestValidate(t *testing.T) {
 				Version: "1.0.0",
 			},
 			expectedError: validators.ErrInvalidRepositoryURL.Error(),
+		},
+		{
+			name: "server with valid GitLab subgroup URL",
+			serverDetail: apiv0.ServerJSON{
+				Schema:      model.CurrentSchemaURL,
+				Name:        "com.example/test-server",
+				Description: "A test server",
+				Repository: &model.Repository{
+					URL:    "https://gitlab.com/group/subgroup/repo",
+					Source: "gitlab",
+				},
+				Version: "1.0.0",
+			},
+			expectedError: "",
 		},
 		{
 			name: "server with valid repository subfolder",
@@ -1241,8 +1328,8 @@ func TestValidateArgument_ValidNamedArguments(t *testing.T) {
 
 func TestValidateArgument_ValidPositionalArguments(t *testing.T) {
 	positionalCases := []model.Argument{
-		{Type: model.ArgumentTypePositional, Name: "anything with spaces"},
-		{Type: model.ArgumentTypePositional, Name: "anything<with>brackets"},
+		{Type: model.ArgumentTypePositional, Name: "anything with spaces", ValueHint: "target_dir"},
+		{Type: model.ArgumentTypePositional, Name: "anything<with>brackets", ValueHint: "target_dir"},
 		{
 			InputWithVariables: model.InputWithVariables{Input: model.Input{Value: "--port 8080"}},
 			Type:               model.ArgumentTypePositional,
@@ -1394,6 +1481,105 @@ func TestValidateArgument_ValidValueFields(t *testing.T) {
 			assert.NoError(t, err, "Expected valid argument %+v", tc.arg)
 		})
 	}
+}
+
+func TestValidateArgument_InvalidArgumentType(t *testing.T) {
+	invalidTypeCases := []struct {
+		name string
+		arg  model.Argument
+	}{
+		{
+			// Same shape as live entry io.github.Jordan-Horner/symbols@1.0.1
+			// (there under packageArguments): name and value are set, so only
+			// the type check can fire
+			"empty_type",
+			model.Argument{
+				InputWithVariables: model.InputWithVariables{Input: model.Input{Value: "mcp"}},
+				Type:               "",
+				Name:               "command",
+			},
+		},
+		{"literal", model.Argument{Type: "literal"}},
+		{"flag", model.Argument{Type: "flag", Name: "--verbose"}},
+		{"environment", model.Argument{Type: "environment", Name: "API_KEY"}},
+		// Type values are case-sensitive: "Positional" is not "positional"
+		{"uppercase_positional", model.Argument{Type: "Positional"}},
+	}
+
+	for _, tc := range invalidTypeCases {
+		t.Run("Invalid_"+tc.name, func(t *testing.T) {
+			server := createValidServerWithArgument(tc.arg)
+			// ValidateServerJSON returns all validation results; using FirstError() to preserve existing test behavior
+			// In future, consider using result.Issues for comprehensive error reporting
+			result := validators.ValidateServerJSON(&server, validators.ValidationSchemaVersionAndSemantic)
+			err := result.FirstError()
+			require.Error(t, err, "Expected error for invalid argument type: %+v", tc.arg)
+			assert.Contains(t, err.Error(), "argument type must be 'positional' or 'named'")
+		})
+	}
+}
+
+func TestValidateArgument_PositionalValueOrHint(t *testing.T) {
+	positionalCases := []struct {
+		name        string
+		arg         model.Argument
+		expectError bool
+	}{
+		{
+			"missing_value_and_value_hint",
+			model.Argument{Type: model.ArgumentTypePositional},
+			true,
+		},
+		{
+			"value_only",
+			model.Argument{
+				InputWithVariables: model.InputWithVariables{Input: model.Input{Value: "input.txt"}},
+				Type:               model.ArgumentTypePositional,
+			},
+			false,
+		},
+		{
+			"value_hint_only",
+			model.Argument{Type: model.ArgumentTypePositional, ValueHint: "file_path"},
+			false,
+		},
+		{
+			"value_and_value_hint",
+			model.Argument{
+				InputWithVariables: model.InputWithVariables{Input: model.Input{Value: "input.txt"}},
+				Type:               model.ArgumentTypePositional,
+				ValueHint:          "file_path",
+			},
+			false,
+		},
+	}
+
+	for _, tc := range positionalCases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := createValidServerWithArgument(tc.arg)
+			// ValidateServerJSON returns all validation results; using FirstError() to preserve existing test behavior
+			// In future, consider using result.Issues for comprehensive error reporting
+			result := validators.ValidateServerJSON(&server, validators.ValidationSchemaVersionAndSemantic)
+			err := result.FirstError()
+			if tc.expectError {
+				require.Error(t, err, "Expected error for positional argument without value or valueHint: %+v", tc.arg)
+				assert.Contains(t, err.Error(), "positional argument must provide a value or a valueHint")
+			} else {
+				assert.NoError(t, err, "Expected valid positional argument %+v", tc.arg)
+			}
+		})
+	}
+
+	// The same check must apply to arguments under packageArguments
+	t.Run("missing_value_and_value_hint_in_package_arguments", func(t *testing.T) {
+		server := createValidServerWithPackageArgument(model.Argument{Type: model.ArgumentTypePositional})
+		// ValidateServerJSON returns all validation results; using FirstError() to preserve existing test behavior
+		// In future, consider using result.Issues for comprehensive error reporting
+		result := validators.ValidateServerJSON(&server, validators.ValidationSchemaVersionAndSemantic)
+		err := result.FirstError()
+		require.Error(t, err, "Expected error for positional package argument without value or valueHint")
+		assert.Contains(t, err.Error(), "positional argument must provide a value or a valueHint")
+	})
 }
 
 // Helper function to create a valid server with a specific argument for testing
@@ -1937,9 +2123,9 @@ func TestValidate_RegistryTypesAndUrls(t *testing.T) {
 				},
 			}
 
-			err := validators.ValidatePublishRequest(context.Background(), serverJSON, &config.Config{
+			err := validators.ValidateWriteRequest(context.Background(), serverJSON, &config.Config{
 				EnableRegistryValidation: true,
-			})
+			}, false)
 			if tc.expectError {
 				assert.Error(t, err)
 			} else {
@@ -1977,6 +2163,83 @@ func createValidServerWithArgument(arg model.Argument) apiv0.ServerJSON {
 				URL:  "https://example.com/remote",
 			},
 		},
+	}
+}
+
+// createValidServerWithPackageArgument is createValidServerWithArgument with the
+// argument under packageArguments instead of runtimeArguments
+func createValidServerWithPackageArgument(arg model.Argument) apiv0.ServerJSON {
+	server := createValidServerWithArgument(arg)
+	server.Packages[0].RuntimeArguments = nil
+	server.Packages[0].PackageArguments = []model.Argument{arg}
+	return server
+}
+
+func TestValidate_PackageDotSegments(t *testing.T) {
+	const mcpbURL = "https://github.com/example/mcp/releases/download/v1.0.0/server.mcpb"
+	tests := []struct {
+		name         string
+		registryType string
+		identifier   string
+		version      string
+		errorPath    string // empty means the package is valid
+	}{
+		{"identifier is dot", model.RegistryTypeNPM, ".", "1.0.0", "packages[0].identifier"},
+		{"identifier is dot-dot", model.RegistryTypeNPM, "..", "1.0.0", "packages[0].identifier"},
+		{"version is dot", model.RegistryTypeNPM, "test-package", ".", "packages[0].version"},
+		{"version is dot-dot", model.RegistryTypeNPM, "test-package", "..", "packages[0].version"},
+		{"nuget version is dot-dot with build metadata", model.RegistryTypeNuGet, "Test.Package", "..+build", "packages[0].version"},
+		{"nuget version is dot with build metadata", model.RegistryTypeNuGet, "Test.Package", ".+x", "packages[0].version"},
+		{"pypi version is dot-dot", model.RegistryTypePyPI, "test-package", "..", "packages[0].version"},
+		{"nuget version is dot-dot", model.RegistryTypeNuGet, "Test.Package", "..", "packages[0].version"},
+		{"cargo version is dot-dot", model.RegistryTypeCargo, "test-crate", "..", "packages[0].version"},
+		{"mcpb version label with build metadata", model.RegistryTypeMCPB, mcpbURL, ".+build", ""},
+		{"mcpb version is dot-dot", model.RegistryTypeMCPB, mcpbURL, "..", ""},
+		{"identifier is three dots", model.RegistryTypeNPM, "...", "1.0.0", ""},
+		{"identifier with leading dot", model.RegistryTypeNPM, ".pkg", "1.0.0", ""},
+		{"identifier with dots", model.RegistryTypeNPM, "a.b", "1.0.0", ""},
+		{"scoped identifier", model.RegistryTypeNPM, "@scope/pkg", "1.0.0", ""},
+		{"prerelease version", model.RegistryTypeNPM, "test-package", "1.2.3-rc.1", ""},
+	}
+
+	baseURLs := map[string]string{
+		model.RegistryTypeNPM:   model.RegistryURLNPM,
+		model.RegistryTypePyPI:  model.RegistryURLPyPI,
+		model.RegistryTypeNuGet: model.RegistryURLNuGet,
+		model.RegistryTypeCargo: model.RegistryURLCrates,
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := apiv0.ServerJSON{
+				Schema:      model.CurrentSchemaURL,
+				Name:        "com.example/test-server",
+				Description: "A test server",
+				Version:     "1.0.0",
+				Packages: []model.Package{
+					{
+						Identifier:      tt.identifier,
+						RegistryType:    tt.registryType,
+						RegistryBaseURL: baseURLs[tt.registryType],
+						Version:         tt.version,
+						Transport: model.Transport{
+							Type: "stdio",
+						},
+					},
+				},
+			}
+
+			// /validate runs ValidationAll, which includes the write preflight.
+			result := validators.ValidateServerJSON(&server, validators.ValidationAll)
+			if tt.errorPath == "" {
+				assert.NoError(t, result.FirstError())
+				return
+			}
+			require.Len(t, result.Issues, 1)
+			assert.Equal(t, tt.errorPath, result.Issues[0].Path)
+			assert.Equal(t, "package-field-is-dot-segment", result.Issues[0].Reference)
+			assert.Contains(t, result.Issues[0].Message, validators.ErrPackageDotSegment.Error())
+		})
 	}
 }
 

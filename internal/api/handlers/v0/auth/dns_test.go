@@ -64,7 +64,7 @@ func TestDNSAuthHandler_ExchangeToken(t *testing.T) {
 	cfg := &config.Config{
 		JWTPrivateKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}
-	handler := auth.NewDNSAuthHandler(cfg)
+	handler := auth.NewDNSAuthHandler(cfg, intauth.NewJWTManager(cfg))
 
 	// Generate a test key pair
 	publicKey, privateKey, err := ed25519.GenerateKey(nil)
@@ -228,7 +228,7 @@ func TestDNSAuthHandler_Permissions(t *testing.T) {
 	cfg := &config.Config{
 		JWTPrivateKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}
-	handler := auth.NewDNSAuthHandler(cfg)
+	handler := auth.NewDNSAuthHandler(cfg, intauth.NewJWTManager(cfg))
 	jwtManager := intauth.NewJWTManager(cfg)
 
 	// Generate a test key pair
@@ -377,7 +377,7 @@ func TestDNSAuthHandler_PermissionValidation(t *testing.T) {
 	cfg := &config.Config{
 		JWTPrivateKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}
-	handler := auth.NewDNSAuthHandler(cfg)
+	handler := auth.NewDNSAuthHandler(cfg, intauth.NewJWTManager(cfg))
 	jwtManager := intauth.NewJWTManager(cfg)
 
 	// Generate a test key pair
@@ -481,7 +481,7 @@ func TestDNSAuthHandler_ExchangeToken_ECDSAP384(t *testing.T) {
 	cfg := &config.Config{
 		JWTPrivateKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}
-	handler := auth.NewDNSAuthHandler(cfg)
+	handler := auth.NewDNSAuthHandler(cfg, intauth.NewJWTManager(cfg))
 
 	// Generate ECDSA P-384 test key pair
 	compressedPubKey, privateKey := generateECDSAP384KeyPair(t)
@@ -653,7 +653,7 @@ func TestDNSAuthHandler_ECDSAP384_Permissions(t *testing.T) {
 	cfg := &config.Config{
 		JWTPrivateKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}
-	handler := auth.NewDNSAuthHandler(cfg)
+	handler := auth.NewDNSAuthHandler(cfg, intauth.NewJWTManager(cfg))
 	jwtManager := intauth.NewJWTManager(cfg)
 
 	// Generate ECDSA P-384 test key pair
@@ -748,7 +748,7 @@ func TestDNSAuthHandler_ECDSAP384_PermissionValidation(t *testing.T) {
 	cfg := &config.Config{
 		JWTPrivateKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}
-	handler := auth.NewDNSAuthHandler(cfg)
+	handler := auth.NewDNSAuthHandler(cfg, intauth.NewJWTManager(cfg))
 	jwtManager := intauth.NewJWTManager(cfg)
 
 	// Generate ECDSA P-384 test key pair
@@ -832,7 +832,7 @@ func TestDNSAuthHandler_Ed25519_vs_ECDSAP384_Equivalence(t *testing.T) {
 	cfg := &config.Config{
 		JWTPrivateKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}
-	handler := auth.NewDNSAuthHandler(cfg)
+	handler := auth.NewDNSAuthHandler(cfg, intauth.NewJWTManager(cfg))
 	jwtManager := intauth.NewJWTManager(cfg)
 
 	// Generate Ed25519 key pair
@@ -919,7 +919,7 @@ func TestDNSAuthHandler_Mixed_Algorithm_Support(t *testing.T) {
 	cfg := &config.Config{
 		JWTPrivateKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}
-	handler := auth.NewDNSAuthHandler(cfg)
+	handler := auth.NewDNSAuthHandler(cfg, intauth.NewJWTManager(cfg))
 
 	// Generate both key pairs
 	ed25519PubKey, ed25519PrivKey, err := ed25519.GenerateKey(nil)
@@ -1032,7 +1032,7 @@ func TestDNSAuthHandler_WrongSelectorProbe(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			handler := auth.NewDNSAuthHandler(cfg)
+			handler := auth.NewDNSAuthHandler(cfg, intauth.NewJWTManager(cfg))
 			handler.SetResolver(&MockDNSResolver{txtRecords: tt.txtRecords})
 
 			timestamp := time.Now().UTC().Format(time.RFC3339)
@@ -1060,7 +1060,7 @@ func TestDNSAuthHandler_StaleKeyFingerprintInError(t *testing.T) {
 	_, currentPrivateKey, err := ed25519.GenerateKey(nil)
 	require.NoError(t, err)
 
-	handler := auth.NewDNSAuthHandler(cfg)
+	handler := auth.NewDNSAuthHandler(cfg, intauth.NewJWTManager(cfg))
 	handler.SetResolver(&MockDNSResolver{
 		txtRecords: map[string][]string{
 			testDomain: {fmt.Sprintf("v=MCPv1; k=ed25519; p=%s", stalePublicKeyB64)},

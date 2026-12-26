@@ -17,117 +17,6 @@ import (
 	"github.com/modelcontextprotocol/registry/pkg/model"
 )
 
-func TestValidateNoDuplicateRemoteURLs(t *testing.T) {
-	ctx := context.Background()
-
-	// Create test data
-	existingServers := map[string]*apiv0.ServerJSON{
-		"existing1": {
-			Schema:      model.CurrentSchemaURL,
-			Name:        "com.example/existing-server",
-			Description: "An existing server",
-			Version:     "1.0.0",
-			Remotes: []model.Transport{
-				{Type: "streamable-http", URL: "https://api.example.com/mcp"},
-				{Type: "sse", URL: "https://webhook.example.com/sse"},
-			},
-		},
-		"existing2": {
-			Schema:      model.CurrentSchemaURL,
-			Name:        "com.microsoft/another-server",
-			Description: "Another existing server",
-			Version:     "1.0.0",
-			Remotes: []model.Transport{
-				{Type: "streamable-http", URL: "https://api.microsoft.com/mcp"},
-			},
-		},
-	}
-
-	testDB := database.NewTestDB(t)
-	service := NewRegistryService(testDB, &config.Config{EnableRegistryValidation: false})
-
-	// Create existing servers using the new CreateServer method
-	for _, server := range existingServers {
-		_, err := service.CreateServer(ctx, server)
-		require.NoError(t, err, "failed to create server: %v", err)
-	}
-
-	tests := []struct {
-		name         string
-		serverDetail apiv0.ServerJSON
-		expectError  bool
-		errorMsg     string
-	}{
-		{
-			name: "no remote URLs - should pass",
-			serverDetail: apiv0.ServerJSON{
-				Schema:      model.CurrentSchemaURL,
-				Name:        "com.example/new-server",
-				Description: "A new server with no remotes",
-				Version:     "1.0.0",
-				Remotes:     []model.Transport{},
-			},
-			expectError: false,
-		},
-		{
-			name: "new unique remote URLs - should pass",
-			serverDetail: apiv0.ServerJSON{
-				Schema:      model.CurrentSchemaURL,
-				Name:        "com.example/new-server-unique",
-				Description: "A new server",
-				Version:     "1.0.0",
-				Remotes: []model.Transport{
-					{Type: "streamable-http", URL: "https://new.example.com/mcp"},
-					{Type: "sse", URL: "https://unique.example.com/sse"},
-				},
-			},
-			expectError: false,
-		},
-		{
-			name: "duplicate remote URL - should fail",
-			serverDetail: apiv0.ServerJSON{
-				Schema:      model.CurrentSchemaURL,
-				Name:        "com.example/new-server-duplicate",
-				Description: "A new server with duplicate URL",
-				Version:     "1.0.0",
-				Remotes: []model.Transport{
-					{Type: "streamable-http", URL: "https://api.example.com/mcp"}, // This URL already exists
-				},
-			},
-			expectError: true,
-			errorMsg:    "remote URL https://api.example.com/mcp is already used by server com.example/existing-server",
-		},
-		{
-			name: "updating same server with same URLs - should pass",
-			serverDetail: apiv0.ServerJSON{
-				Schema:      model.CurrentSchemaURL,
-				Name:        "com.example/existing-server", // Same name as existing
-				Description: "Updated existing server",
-				Version:     "1.1.0", // Different version
-				Remotes: []model.Transport{
-					{Type: "streamable-http", URL: "https://api.example.com/mcp"}, // Same URL as before
-				},
-			},
-			expectError: false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			impl := service.(*registryServiceImpl)
-
-			err := impl.validateNoDuplicateRemoteURLs(ctx, nil, tt.serverDetail)
-
-			if tt.expectError {
-				assert.Error(t, err)
-				assert.Contains(t, err.Error(), tt.errorMsg)
-			} else {
-				assert.NoError(t, err)
-			}
-		})
-	}
-}
-
 func TestGetServerByName(t *testing.T) {
 	ctx := context.Background()
 	testDB := database.NewTestDB(t)
@@ -531,7 +420,15 @@ func TestUpdateServer(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result, err := service.UpdateServer(ctx, tt.serverName, tt.version, tt.updatedServer, tt.statusChange)
+			previous, err := service.GetServerByNameAndVersion(ctx, tt.serverName, tt.version, true)
+			if tt.expectError {
+				// Simulate a previously observed version that disappeared before commit.
+				require.ErrorIs(t, err, database.ErrNotFound)
+				previous = &apiv0.ServerResponse{Server: *tt.updatedServer, Meta: apiv0.ResponseMeta{Official: &apiv0.RegistryExtensions{Status: model.StatusActive}}}
+			} else {
+				require.NoError(t, err)
+			}
+			result, err := service.UpdateServer(ctx, previous, tt.updatedServer, tt.statusChange)
 
 			if tt.expectError {
 				assert.Error(t, err)
@@ -548,6 +445,36 @@ func TestUpdateServer(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestUpdateServerRejectsStaleEdits(t *testing.T) {
+	ctx := context.Background()
+	svc := NewRegistryService(database.NewTestDB(t), &config.Config{})
+	req := &apiv0.ServerJSON{Name: "com.example/edit-race", Version: "1.0.0", Description: "original"}
+	_, err := svc.CreateServer(ctx, req)
+	require.NoError(t, err)
+	observed, err := svc.GetServerByNameAndVersion(ctx, req.Name, req.Version, false)
+	require.NoError(t, err)
+
+	newer := *req
+	newer.Description = "newer"
+	updated, err := svc.UpdateServer(ctx, observed, &newer, nil)
+	require.NoError(t, err)
+	_, err = svc.UpdateServer(ctx, observed, req, nil)
+	require.ErrorIs(t, err, ErrEditConflict)
+
+	deleted, err := svc.UpdateServerStatus(ctx, req.Name, req.Version, &StatusChangeRequest{NewStatus: model.StatusDeleted})
+	require.NoError(t, err)
+	_, err = svc.UpdateServer(ctx, updated, req, nil)
+	require.ErrorIs(t, err, ErrEditConflict)
+
+	_, err = svc.UpdateServerStatus(ctx, req.Name, req.Version, &StatusChangeRequest{NewStatus: model.StatusActive})
+	require.NoError(t, err)
+	_, err = svc.UpdateServer(ctx, deleted, req, nil)
+	require.ErrorIs(t, err, ErrEditConflict, "an edit that skipped validation for a deleted version must not overwrite a restored one")
+	current, err := svc.GetServerByNameAndVersion(ctx, req.Name, req.Version, false)
+	require.NoError(t, err)
+	require.Equal(t, newer.Description, current.Server.Description)
 }
 
 func TestUpdateServer_SkipValidationForDeletedServers(t *testing.T) {
@@ -586,7 +513,9 @@ func TestUpdateServer_SkipValidationForDeletedServers(t *testing.T) {
 	deletedStatusChange := &StatusChangeRequest{
 		NewStatus: model.StatusDeleted,
 	}
-	_, err = service.UpdateServer(ctx, serverName, version, invalidServer, deletedStatusChange)
+	previous, err := service.GetServerByNameAndVersion(ctx, serverName, version, true)
+	require.NoError(t, err)
+	_, err = service.UpdateServer(ctx, previous, invalidServer, deletedStatusChange)
 	require.NoError(t, err, "should be able to set server to deleted (validation should be skipped)")
 
 	// Verify server is now deleted (need includeDeleted=true to find it)
@@ -611,7 +540,7 @@ func TestUpdateServer_SkipValidationForDeletedServers(t *testing.T) {
 	}
 
 	// This should succeed despite invalid packages because server is deleted
-	result, err := service.UpdateServer(ctx, serverName, version, updatedInvalidServer, nil)
+	result, err := service.UpdateServer(ctx, updatedServer, updatedInvalidServer, nil)
 	assert.NoError(t, err, "updating deleted server should skip registry validation")
 	assert.NotNil(t, result)
 	assert.Equal(t, "Updated description for deleted server", result.Server.Description)
@@ -643,7 +572,9 @@ func TestUpdateServer_SkipValidationForDeletedServers(t *testing.T) {
 	newDeletedStatusChange := &StatusChangeRequest{
 		NewStatus: model.StatusDeleted,
 	}
-	result2, err := service.UpdateServer(ctx, "com.example/being-deleted-test", "1.0.0", activeServer, newDeletedStatusChange)
+	previous, err = service.GetServerByNameAndVersion(ctx, activeServer.Name, activeServer.Version, true)
+	require.NoError(t, err)
+	result2, err := service.UpdateServer(ctx, previous, activeServer, newDeletedStatusChange)
 	assert.NoError(t, err, "updating server being set to deleted should skip registry validation")
 	assert.NotNil(t, result2)
 	assert.Equal(t, model.StatusDeleted, result2.Meta.Official.Status)
@@ -793,163 +724,7 @@ func TestVersionComparison(t *testing.T) {
 	assert.Equal(t, 1, latestCount, "Exactly one version should be marked as latest")
 }
 
-func TestUpdateServerStatus_ValidateRemoteURLsOnRestoreToActive(t *testing.T) {
-	ctx := context.Background()
-	testDB := database.NewTestDB(t)
-	service := NewRegistryService(testDB, &config.Config{EnableRegistryValidation: false})
-
-	remoteURL := "https://api.example.com/mcp"
-
-	// Create Server A with a remote URL
-	serverA := &apiv0.ServerJSON{
-		Schema:      model.CurrentSchemaURL,
-		Name:        "com.example/server-a",
-		Description: "Server A with remote URL",
-		Version:     "1.0.0",
-		Remotes: []model.Transport{
-			{Type: "streamable-http", URL: remoteURL},
-		},
-	}
-	_, err := service.CreateServer(ctx, serverA)
-	require.NoError(t, err)
-
-	// Delete Server A
-	_, err = service.UpdateServerStatus(ctx, "com.example/server-a", "1.0.0", &StatusChangeRequest{
-		NewStatus: model.StatusDeleted,
-	})
-	require.NoError(t, err)
-
-	// Create Server B with the same remote URL (should succeed since A is deleted)
-	serverB := &apiv0.ServerJSON{
-		Schema:      model.CurrentSchemaURL,
-		Name:        "com.example/server-b",
-		Description: "Server B with same remote URL",
-		Version:     "1.0.0",
-		Remotes: []model.Transport{
-			{Type: "streamable-http", URL: remoteURL},
-		},
-	}
-	_, err = service.CreateServer(ctx, serverB)
-	require.NoError(t, err)
-
-	// Try to restore Server A to active - should fail due to URL conflict
-	_, err = service.UpdateServerStatus(ctx, "com.example/server-a", "1.0.0", &StatusChangeRequest{
-		NewStatus: model.StatusActive,
-	})
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "remote URL")
-	assert.Contains(t, err.Error(), "already used by server")
-}
-
-func TestUpdateServerStatus_ValidateRemoteURLsOnRestoreFromDeleted(t *testing.T) {
-	ctx := context.Background()
-	testDB := database.NewTestDB(t)
-	service := NewRegistryService(testDB, &config.Config{EnableRegistryValidation: false})
-
-	remoteURL := "https://api.deleted.com/mcp"
-
-	// Create Server A with a remote URL and delete it
-	serverA := &apiv0.ServerJSON{
-		Schema:      model.CurrentSchemaURL,
-		Name:        "com.example/deleted-server",
-		Description: "Server to be deleted",
-		Version:     "1.0.0",
-		Remotes: []model.Transport{
-			{Type: "streamable-http", URL: remoteURL},
-		},
-	}
-	_, err := service.CreateServer(ctx, serverA)
-	require.NoError(t, err)
-
-	// Delete Server A
-	_, err = service.UpdateServerStatus(ctx, "com.example/deleted-server", "1.0.0", &StatusChangeRequest{
-		NewStatus: model.StatusDeleted,
-	})
-	require.NoError(t, err)
-
-	// Create Server B with the same remote URL (should succeed since A is deleted)
-	serverB := &apiv0.ServerJSON{
-		Schema:      model.CurrentSchemaURL,
-		Name:        "com.example/new-server",
-		Description: "New server with same remote URL",
-		Version:     "1.0.0",
-		Remotes: []model.Transport{
-			{Type: "streamable-http", URL: remoteURL},
-		},
-	}
-	_, err = service.CreateServer(ctx, serverB)
-	require.NoError(t, err)
-
-	// Try to restore deleted server to active - should fail due to URL conflict
-	_, err = service.UpdateServerStatus(ctx, "com.example/deleted-server", "1.0.0", &StatusChangeRequest{
-		NewStatus: model.StatusActive,
-	})
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "remote URL")
-	assert.Contains(t, err.Error(), "already used by server")
-}
-
-func TestUpdateAllVersionsStatus_ValidateRemoteURLsOnRestoreToActive(t *testing.T) {
-	ctx := context.Background()
-	testDB := database.NewTestDB(t)
-	service := NewRegistryService(testDB, &config.Config{EnableRegistryValidation: false})
-
-	remoteURL := "https://api.allversions.com/mcp"
-
-	// Create Server A with multiple versions
-	serverAv1 := &apiv0.ServerJSON{
-		Schema:      model.CurrentSchemaURL,
-		Name:        "com.example/multi-version-server",
-		Description: "Server A version 1",
-		Version:     "1.0.0",
-		Remotes: []model.Transport{
-			{Type: "streamable-http", URL: remoteURL},
-		},
-	}
-	_, err := service.CreateServer(ctx, serverAv1)
-	require.NoError(t, err)
-
-	serverAv2 := &apiv0.ServerJSON{
-		Schema:      model.CurrentSchemaURL,
-		Name:        "com.example/multi-version-server",
-		Description: "Server A version 2",
-		Version:     "2.0.0",
-		Remotes: []model.Transport{
-			{Type: "streamable-http", URL: remoteURL},
-		},
-	}
-	_, err = service.CreateServer(ctx, serverAv2)
-	require.NoError(t, err)
-
-	// Delete all versions of Server A
-	_, err = service.UpdateAllVersionsStatus(ctx, "com.example/multi-version-server", &StatusChangeRequest{
-		NewStatus: model.StatusDeleted,
-	})
-	require.NoError(t, err)
-
-	// Create Server B with the same remote URL
-	serverB := &apiv0.ServerJSON{
-		Schema:      model.CurrentSchemaURL,
-		Name:        "com.example/conflicting-server",
-		Description: "Server B with same remote URL",
-		Version:     "1.0.0",
-		Remotes: []model.Transport{
-			{Type: "streamable-http", URL: remoteURL},
-		},
-	}
-	_, err = service.CreateServer(ctx, serverB)
-	require.NoError(t, err)
-
-	// Try to restore all versions of Server A to active - should fail
-	_, err = service.UpdateAllVersionsStatus(ctx, "com.example/multi-version-server", &StatusChangeRequest{
-		NewStatus: model.StatusActive,
-	})
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "remote URL")
-	assert.Contains(t, err.Error(), "already used by server")
-}
-
-func TestUpdateServerStatus_NoConflictWhenRestoringWithUniqueURLs(t *testing.T) {
+func TestUpdateServerStatus_RestoreToActive(t *testing.T) {
 	ctx := context.Background()
 	testDB := database.NewTestDB(t)
 	service := NewRegistryService(testDB, &config.Config{EnableRegistryValidation: false})
@@ -973,7 +748,7 @@ func TestUpdateServerStatus_NoConflictWhenRestoringWithUniqueURLs(t *testing.T) 
 	})
 	require.NoError(t, err)
 
-	// Restore to active - should succeed since URL is still unique
+	// Restore to active without changing the server configuration.
 	result, err := service.UpdateServerStatus(ctx, "com.example/unique-url-server", "1.0.0", &StatusChangeRequest{
 		NewStatus: model.StatusActive,
 	})

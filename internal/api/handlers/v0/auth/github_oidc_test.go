@@ -30,7 +30,7 @@ func TestGitHubOIDCHandler_ExchangeToken(t *testing.T) {
 		GitHubOIDCAudience: "https://registry.test",
 	}
 
-	handler := auth.NewGitHubOIDCHandler(cfg)
+	handler := auth.NewGitHubOIDCHandler(cfg, internalauth.NewJWTManager(cfg))
 
 	tests := []struct {
 		name            string
@@ -125,7 +125,7 @@ func TestGitHubOIDCHandler_AudienceBinding(t *testing.T) {
 			JWTPrivateKey:      "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 			GitHubOIDCAudience: "",
 		}
-		handler := auth.NewGitHubOIDCHandler(cfg)
+		handler := auth.NewGitHubOIDCHandler(cfg, internalauth.NewJWTManager(cfg))
 		// Validator should never be called — the audience precondition rejects first.
 		handler.SetValidator(&MockOIDCValidator{
 			validateFunc: func(_ context.Context, _ string, _ string) (*auth.GitHubOIDCClaims, error) {
@@ -144,7 +144,7 @@ func TestGitHubOIDCHandler_AudienceBinding(t *testing.T) {
 			JWTPrivateKey:      "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 			GitHubOIDCAudience: "https://registry.example.com",
 		}
-		handler := auth.NewGitHubOIDCHandler(cfg)
+		handler := auth.NewGitHubOIDCHandler(cfg, internalauth.NewJWTManager(cfg))
 
 		var seenAudience string
 		handler.SetValidator(&MockOIDCValidator{
@@ -171,7 +171,7 @@ func TestGitHubOIDCHandler_AudienceBinding(t *testing.T) {
 			JWTPrivateKey:      "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 			GitHubOIDCAudience: "https://registry.modelcontextprotocol.io",
 		}
-		handler := auth.NewGitHubOIDCHandler(cfg)
+		handler := auth.NewGitHubOIDCHandler(cfg, internalauth.NewJWTManager(cfg))
 
 		// The mock validator does what the real one does: reject if the
 		// expected audience is not present in the token's aud claim.
@@ -196,7 +196,7 @@ func TestBuildPermissionsFromOIDC(t *testing.T) {
 		JWTPrivateKey:      "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		GitHubOIDCAudience: "https://registry.test",
 	}
-	handler := auth.NewGitHubOIDCHandler(cfg)
+	handler := auth.NewGitHubOIDCHandler(cfg, internalauth.NewJWTManager(cfg))
 
 	tests := []struct {
 		name          string

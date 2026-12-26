@@ -12,6 +12,7 @@ import (
 
 // Common database errors
 var (
+	ErrModerationHold    = errors.New("this version is held by a registry moderator")
 	ErrNotFound          = errors.New("record not found")
 	ErrAlreadyExists     = errors.New("record already exists")
 	ErrInvalidInput      = errors.New("invalid input")
@@ -23,12 +24,19 @@ var (
 // ServerFilter defines filtering options for server queries
 type ServerFilter struct {
 	Name           *string    // for finding versions of same server
-	RemoteURL      *string    // for duplicate URL detection
+	RemoteURL      *string    // exact remote URL lookup; may match multiple server names
 	UpdatedSince   *time.Time // for incremental sync filtering
 	SubstringName  *string    // for substring search on name
 	Version        *string    // for exact version matching
 	IsLatest       *bool      // for filtering latest versions only
 	IncludeDeleted *bool      // for including deleted packages in results (default: exclude)
+}
+
+// VersionMetadata contains the fields needed to rank versions of a server.
+type VersionMetadata struct {
+	Version     string
+	Status      model.Status
+	PublishedAt time.Time
 }
 
 // Database defines the interface for database operations
@@ -38,9 +46,9 @@ type Database interface {
 	// UpdateServer updates an existing server record
 	UpdateServer(ctx context.Context, tx pgx.Tx, serverName, version string, serverJSON *apiv0.ServerJSON) (*apiv0.ServerResponse, error)
 	// SetServerStatus updates the status of a specific server version
-	SetServerStatus(ctx context.Context, tx pgx.Tx, serverName, version string, status model.Status, statusMessage *string) (*apiv0.ServerResponse, error)
+	SetServerStatus(ctx context.Context, tx pgx.Tx, serverName, version string, status model.Status, statusMessage *string, moderator bool) (*apiv0.ServerResponse, error)
 	// SetAllVersionsStatus updates the status of all versions of a server in a single query
-	SetAllVersionsStatus(ctx context.Context, tx pgx.Tx, serverName string, status model.Status, statusMessage *string) ([]*apiv0.ServerResponse, error)
+	SetAllVersionsStatus(ctx context.Context, tx pgx.Tx, serverName string, status model.Status, statusMessage *string, moderator bool) ([]*apiv0.ServerResponse, error)
 	// ListServers retrieve server entries with optional filtering
 	ListServers(ctx context.Context, tx pgx.Tx, filter *ServerFilter, cursor string, limit int) ([]*apiv0.ServerResponse, string, error)
 	// GetServerByName retrieve a single server by its name
@@ -49,6 +57,7 @@ type Database interface {
 	GetServerByNameAndVersion(ctx context.Context, tx pgx.Tx, serverName string, version string, includeDeleted bool) (*apiv0.ServerResponse, error)
 	// GetAllVersionsByServerName retrieve all versions of a server by server name
 	GetAllVersionsByServerName(ctx context.Context, tx pgx.Tx, serverName string, includeDeleted bool) ([]*apiv0.ServerResponse, error)
+	ListVersionMetadata(ctx context.Context, tx pgx.Tx, serverName string) ([]VersionMetadata, error)
 	// GetCurrentLatestVersion retrieve the current latest version of a server by server name
 	GetCurrentLatestVersion(ctx context.Context, tx pgx.Tx, serverName string) (*apiv0.ServerResponse, error)
 	// CountServerVersions count the number of versions for a server

@@ -1,0 +1,337 @@
+{
+  "title": "Registry Publish Diagnostics",
+  "uid": "registry-publish-diagnostics",
+  "description": "Publish results across v0 and v0.1. Rates by server version cover the selected time window only.",
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "schemaVersion": 41,
+  "timezone": "browser",
+  "panels": [
+    {
+      "id": 1,
+      "title": "First attempt and eventual success",
+      "description": "Distinct server names and versions at the service layer. Initial counts a success on the first observed attempt. Eventual counts a success anywhere in the selected window. Earlier authentication and schema failures are excluded.",
+      "type": "stat",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 8,
+        "h": 6
+      },
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "PD775F2863313E6C7"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "noValue": "No observations"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "PD775F2863313E6C7"
+          },
+          "expr": "(\"publish complete\" OR \"publish failed\") | unpack_logfmt | filter api_version:in(\"/v0\",\"/v0.1\") | stats by (server_name,version) min(_time) as first, min(_time) if (failed_phase:=\"\") as success, count() if (failed_phase:=\"\") as ok | stats count() as attempts, count() if (ok:>0) as completed, count() if (ok:>0 first:eq_field(success)) as immediate | math 100 * immediate / attempts as initial, 100 * completed / attempts as eventual | fields initial, eventual",
+          "legendFormat": "{{__name__}}",
+          "queryType": "stats"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Recovery after validation failures",
+      "description": "Distinct server names and versions at the service validation step, including package, remote URL and malware checks. Recovered means a failed validation followed by a successful write in this window. Unresolved means no success observed yet. Later retries may still succeed. Excludes authentication, schema, version checks and database errors.",
+      "type": "stat",
+      "gridPos": {
+        "x": 8,
+        "y": 0,
+        "w": 8,
+        "h": 6
+      },
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "PD775F2863313E6C7"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No observations"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "PD775F2863313E6C7"
+          },
+          "expr": "(\"publish complete\" OR \"publish failed\") | unpack_logfmt | filter api_version:in(\"/v0\",\"/v0.1\") | filter failed_phase:=\"validate\" OR failed_phase:=\"\" | stats by (server_name,version) min(_time) as first, min(_time) if (failed_phase:=\"\") as success, count() if (failed_phase:=\"\") as ok | stats count() if (ok:>0 !first:eq_field(success)) as recovered, count() if (ok:=0) as unresolved",
+          "legendFormat": "{{__name__}}",
+          "queryType": "stats"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Time to successful retry",
+      "description": "Median and 95th percentile from the first observed service rejection to the first successful write for that name and version. Both events must fall inside the selected window.",
+      "type": "stat",
+      "gridPos": {
+        "x": 16,
+        "y": 0,
+        "w": 8,
+        "h": 6
+      },
+      "datasource": {
+        "type": "victoriametrics-logs-datasource",
+        "uid": "PD775F2863313E6C7"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "No observations"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "datasource": {
+            "type": "victoriametrics-logs-datasource",
+            "uid": "PD775F2863313E6C7"
+          },
+          "expr": "(\"publish complete\" OR \"publish failed\") | unpack_logfmt | filter api_version:in(\"/v0\",\"/v0.1\") | stats by (server_name,version) min(_time) as first, min(_time) if (failed_phase:=\"\") as success, count() if (failed_phase:=\"\") as ok | filter ok:>0 !first:eq_field(success) | math (success-first)/1e9 as delay | stats quantile(0.5, delay) as median, quantile(0.95, delay) as p95",
+          "legendFormat": "{{__name__}}",
+          "queryType": "stats"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Publish responses by HTTP status",
+      "description": "Requests per five minutes including requests rejected before service validation.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "P4169E866C3094E38"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No observations"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "P4169E866C3094E38"
+          },
+          "expr": "sum by (status_code) (increase(mcp_registry_http_requests_total{method=\"POST\",path=~\"/v0(\\\\.1)?/publish\"}[5m]))",
+          "legendFormat": "HTTP {{status_code}}",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Rejections by reason",
+      "description": "Five-minute counts include invalid and expired tokens, permission errors, validation and duplicate versions. Reasons are available after the diagnostics deployment.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "P4169E866C3094E38"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No observations"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "P4169E866C3094E38"
+          },
+          "expr": "sum by (reason) (increase(mcp_registry_publish_rejections_total[5m]))",
+          "legendFormat": "{{reason}}",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Package rejections",
+      "description": "Five-minute counts for failures classified by the package validator.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "P4169E866C3094E38"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No observations"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "P4169E866C3094E38"
+          },
+          "expr": "sum by (registry_type,reason) (increase(mcp_registry_publish_rejections_total{registry_type!=\"\"}[5m]))",
+          "legendFormat": "{{registry_type}} · {{reason}}",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Registry errors",
+      "description": "HTTP 5xx responses per five minutes. Check the service log for internal write failures still mapped to HTTP 400.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "P4169E866C3094E38"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No observations"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "editorMode": "code",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "P4169E866C3094E38"
+          },
+          "expr": "sum by (status_code) (increase(mcp_registry_http_requests_total{method=\"POST\",path=~\"/v0(\\\\.1)?/publish\",status_code=~\"5..\"}[5m]))",
+          "legendFormat": "HTTP {{status_code}}",
+          "range": true
+        }
+      ]
+    }
+  ]
+}

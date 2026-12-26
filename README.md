@@ -11,8 +11,8 @@ The MCP registry provides MCP clients with a list of MCP servers, like an app st
 **2025-09-08 update**: The registry has launched in preview 🎉 ([announcement blog post](https://blog.modelcontextprotocol.io/posts/2025-09-08-mcp-registry-preview/)). While the system is now more stable, this is still a preview release and breaking changes or data resets may occur. A general availability (GA) release will follow later. We'd love your feedback in [GitHub discussions](https://github.com/modelcontextprotocol/registry/discussions/new?category=ideas) or in the [#registry-dev Discord](https://discord.com/channels/1358869848138059966/1369487942862504016) ([joining details here](https://modelcontextprotocol.io/community/communication)).
 
 Registry Working Group:
+- **Radoslav (Rado) Dimitrov** (Stacklok) [@rdimitrov](https://github.com/rdimitrov) - WG Lead
 - **Tadas Antanavicius** (PulseMCP) [@tadasant](https://github.com/tadasant)
-- **Radoslav (Rado) Dimitrov** (Stacklok) [@rdimitrov](https://github.com/rdimitrov)
 - **Bob Dickinson** (TeamSpark) [@BobDickinson](https://github.com/BobDickinson)
 - **Preeti (Pree) Dewani** (Ravenmail) [@pree-dew](https://github.com/pree-dew)
 
@@ -32,9 +32,9 @@ Often (but not always) ideas flow through this pipeline:
 #### Pre-requisites
 
 - **Docker**
-- **Go 1.24.x**
+- **Go** - version per the `go` directive in [go.mod](./go.mod); the Go toolchain fetches it for you
 - **ko** - Container image builder for Go ([installation instructions](https://ko.build/install/))
-- **golangci-lint v2.4.0**
+- **golangci-lint** - version per the `golangci-lint-action` pin in [ci.yml](./.github/workflows/ci.yml), so local lint matches CI
 
 #### Running the server
 
@@ -77,7 +77,29 @@ docker run -p 8080:8080 ghcr.io/modelcontextprotocol/registry:main-20250906-abc1
 
 </details>
 
+#### Experimental AI Catalog
+
+To try remote server discovery locally, start the registry with a small remote seed and the catalog enabled.
+
+```bash
+MCP_REGISTRY_ENABLE_AI_CATALOG=true \
+MCP_REGISTRY_SEED_FROM='https://registry.modelcontextprotocol.io/v0/servers?version=latest&search=github/github-mcp-server' \
+make dev-compose
+```
+
+In another terminal, inspect the first inline card.
+
+```bash
+curl -fsS --compressed http://localhost:8080/.well-known/ai-catalog.json | jq '.entries[0]'
+```
+
+The endpoint is disabled by default. It projects [AI Catalog v0.9](https://github.com/Agent-Card/ai-catalog/blob/v0.9.0/specification/ai-catalog.md) with one inline [MCP Server Card](https://github.com/modelcontextprotocol/ext-server-card/blob/28db12c9b4a379489d46e49bf1bd4a991f05c9b7/schema.ts) per server whose latest version is active and has remotes. The identifier is the registry name. A card includes all remote transports and omits local packages and registry metadata. The registry does not contact the remote servers or verify ownership of their URLs.
+
+By default each process builds its own in-memory snapshot at startup and every 15 minutes. Hosted deployments can [share a snapshot through Cloud Storage](deploy/README.md#shared-ai-catalog). A failed refresh retries after one minute. If the uncompressed catalog exceeds 128 MiB, the refresh fails and preserves the previous snapshot. The endpoint returns HTTP 503 until the first successful build or if the last success is an hour old. Clients can cache responses for 60 seconds and revalidate with `If-None-Match` using the ETag for their chosen encoding.
+
 #### Publishing a server
+
+Publishing an MCP server does **not** happen through a pull request to this repository. Adding a `server.json`, a server directory, or an entry in `data/seed.json` will not publish or list your server, even if the PR is merged. Use the `mcp-publisher` CLI from your server's own project instead.
 
 To publish a server, we've built a simple CLI. You can use it with:
 
@@ -94,7 +116,8 @@ See [the publisher guide](./docs/modelcontextprotocol-io/quickstart.mdx) for mor
 #### Other commands
 
 ```bash
-# Run lint, unit tests and integration tests
+# Run lint, schema validation, and all tests
+# Note: this also runs `make dev-down`, stopping any running dev-compose environment
 make check
 ```
 
@@ -110,7 +133,9 @@ For Claude and other AI tools: Always prefer make targets over custom commands w
 
 ```
 ├── cmd/                     # Application entry points
-│   └── publisher/           # Server publishing tool
+│   ├── publisher/           # Server publishing tool
+│   ├── registry/            # Registry API server
+│   └── usage-collector/     # Daily usage collector for the hosted instance
 ├── data/                    # Seed data
 ├── deploy/                  # Deployment configuration (Pulumi)
 ├── docs/                    # Documentation
@@ -119,8 +144,11 @@ For Claude and other AI tools: Always prefer make targets over custom commands w
 │   ├── auth/                # Authentication (GitHub OAuth, JWT, namespace blocking)
 │   ├── config/              # Configuration management
 │   ├── database/            # Data persistence (PostgreSQL)
+│   ├── importer/            # Seed data import
+│   ├── malware/             # OSV.dev malware checks (on publish and the scheduled sweep)
 │   ├── service/             # Business logic
 │   ├── telemetry/           # Metrics and monitoring
+│   ├── usage/               # Usage collection for the hosted instance
 │   └── validators/          # Input validation
 ├── pkg/                     # Public packages
 │   ├── api/                 # API types and structures

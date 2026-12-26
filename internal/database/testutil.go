@@ -4,22 +4,29 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 )
 
+const testAdminURI = "postgres://mcpregistry:mcpregistry@localhost:5432/postgres?sslmode=disable" //nolint:gosec // G101: test database credentials
 const templateDBName = "mcp_registry_test_template"
 
-// ensureTemplateDB creates a template database with migrations applied
-// Multiple processes may call this, so we handle race conditions
+// ensureTemplateDB creates a template database with migrations applied.
 func ensureTemplateDB(ctx context.Context, adminConn *pgx.Conn) error {
-	// Check if template exists
+	// Separate Go test binaries share this template. CREATE DATABASE makes it
+	// visible before migrations finish, so lock before checking for it. The
+	// template pool closes before this unlock, and clones can run in parallel.
+	if _, err := adminConn.Exec(ctx, "SELECT pg_advisory_lock(hashtext($1))", templateDBName); err != nil {
+		return fmt.Errorf("failed to lock template database: %w", err)
+	}
+	defer func() {
+		_, _ = adminConn.Exec(ctx, "SELECT pg_advisory_unlock(hashtext($1))", templateDBName)
+	}()
+
 	var exists bool
 	err := adminConn.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = $1)", templateDBName).Scan(&exists)
 	if err != nil {
@@ -27,18 +34,12 @@ func ensureTemplateDB(ctx context.Context, adminConn *pgx.Conn) error {
 	}
 
 	if exists {
-		// Template already exists
 		return nil
 	}
 
 	// Create template database
 	_, err = adminConn.Exec(ctx, fmt.Sprintf("CREATE DATABASE %s", templateDBName))
 	if err != nil {
-		// Ignore duplicate database name error - another process created it concurrently
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "pg_database_datname_index" {
-			return nil
-		}
 		return fmt.Errorf("failed to create template database: %w", err)
 	}
 
@@ -64,8 +65,7 @@ func NewTestDB(t *testing.T) Database {
 	defer cancel()
 
 	// Connect to postgres database
-	adminURI := "postgres://mcpregistry:mcpregistry@localhost:5432/postgres?sslmode=disable" //nolint:gosec // G101: test database credentials
-	adminConn, err := pgx.Connect(ctx, adminURI)
+	adminConn, err := pgx.Connect(ctx, testAdminURI)
 	require.NoError(t, err, "Failed to connect to PostgreSQL. Make sure PostgreSQL is running via: docker-compose up -d postgres")
 	defer adminConn.Close(ctx)
 
@@ -99,10 +99,11 @@ func NewTestDB(t *testing.T) Database {
 		_, _ = adminConn.Exec(cleanupCtx, fmt.Sprintf("DROP DATABASE IF EXISTS %s", dbName))
 	})
 
-	// Connect to test database (no migrations needed - copied from template)
+	// Parallel packages share one PostgreSQL server. Avoid reserving idle
+	// connections and leave room for other packages during concurrent writes.
 	testURI := fmt.Sprintf("postgres://mcpregistry:mcpregistry@localhost:5432/%s?sslmode=disable", dbName)
 
-	db, err := NewPostgreSQL(ctx, testURI)
+	db, err := NewPostgreSQLWithPoolLimits(ctx, testURI, PoolLimits{MaxConns: 30})
 	require.NoError(t, err, "Failed to connect to test database")
 
 	// Register cleanup to close connection

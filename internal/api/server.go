@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"net/url"
 	"path"
 	"strings"
 	"time"
@@ -12,9 +13,11 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/rs/cors"
 
+	"github.com/modelcontextprotocol/registry/internal/aicatalog"
 	v0 "github.com/modelcontextprotocol/registry/internal/api/handlers/v0"
 	"github.com/modelcontextprotocol/registry/internal/api/router"
 	"github.com/modelcontextprotocol/registry/internal/config"
+	"github.com/modelcontextprotocol/registry/internal/database"
 	"github.com/modelcontextprotocol/registry/internal/service"
 	"github.com/modelcontextprotocol/registry/internal/telemetry"
 )
@@ -72,11 +75,18 @@ func TrailingSlashMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Only redirect if the path is not "/" and ends with a "/"
 		if r.URL.Path != "/" && strings.HasSuffix(r.URL.Path, "/") {
+			// Build the target from the path and query alone, dropping any
+			// scheme/host the client may have supplied in an absolute-form
+			// request URI ("GET http://evil.com/foo/ HTTP/1.1"), which would
+			// otherwise be echoed back as an off-site redirect.
+			//
 			// path.Clean both removes the trailing slash and collapses any
 			// leading "//" to "/", which prevents an open-redirect via a
 			// protocol-relative path like "//evil.com/" (GHSA-v8vw-gw5j-w7m6).
-			newURL := *r.URL
-			newURL.Path = path.Clean(r.URL.Path)
+			newURL := url.URL{
+				Path:     path.Clean(r.URL.Path),
+				RawQuery: r.URL.RawQuery,
+			}
 
 			// Use 308 Permanent Redirect to preserve the request method
 			http.Redirect(w, r, newURL.String(), http.StatusPermanentRedirect)
@@ -96,11 +106,19 @@ type Server struct {
 }
 
 // NewServer creates a new HTTP server
-func NewServer(cfg *config.Config, registryService service.RegistryService, metrics *telemetry.Metrics, versionInfo *v0.VersionBody) *Server {
+func NewServer(
+	cfg *config.Config, registryService service.RegistryService, metrics *telemetry.Metrics,
+	versionInfo *v0.VersionBody, blocks database.ModerationStore, catalog *aicatalog.Catalog,
+) *Server {
 	// Create HTTP mux and Huma API
 	mux := http.NewServeMux()
 
-	api := router.NewHumaAPI(cfg, registryService, mux, metrics, versionInfo)
+	api := router.NewHumaAPI(cfg, registryService, mux, metrics, versionInfo, blocks)
+	exposedHeaders := []string{"Content-Type", "Content-Length"}
+	if catalog != nil {
+		mux.Handle("GET /.well-known/ai-catalog.json", catalog)
+		exposedHeaders = append(exposedHeaders, "ETag")
+	}
 
 	// Configure CORS with permissive settings for public API
 	corsHandler := cors.New(cors.Options{
@@ -109,11 +127,12 @@ func NewServer(cfg *config.Config, registryService service.RegistryService, metr
 			http.MethodGet,
 			http.MethodPost,
 			http.MethodPut,
+			http.MethodPatch,
 			http.MethodDelete,
 			http.MethodOptions,
 		},
 		AllowedHeaders:   []string{"*"},
-		ExposedHeaders:   []string{"Content-Type", "Content-Length"},
+		ExposedHeaders:   exposedHeaders,
 		AllowCredentials: false, // Must be false when AllowedOrigins is "*"
 		MaxAge:           86400, // 24 hours
 	})
@@ -145,6 +164,12 @@ func NewServer(cfg *config.Config, registryService service.RegistryService, metr
 	}
 
 	return server
+}
+
+// Handler returns the fully wrapped HTTP handler (middleware stack plus routes).
+// Exposed so tests can exercise the middleware, e.g. CORS, without binding a port.
+func (s *Server) Handler() http.Handler {
+	return s.server.Handler
 }
 
 // Start begins listening for incoming HTTP requests
