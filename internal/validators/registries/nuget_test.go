@@ -2,11 +2,17 @@ package registries_test
 
 import (
 	"context"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/registry/internal/validators/registries"
+	apiv0 "github.com/modelcontextprotocol/registry/pkg/api/v0"
 	"github.com/modelcontextprotocol/registry/pkg/model"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestValidateNuGet_RealPackages(t *testing.T) {
@@ -117,6 +123,77 @@ func TestValidateNuGet_RealPackages(t *testing.T) {
 			} else {
 				assert.NoError(t, err)
 			}
+		})
+	}
+}
+
+const nugetTestServiceIndex = `{"resources":[
+	{"@id":"https://nuget.test/{lower_id}/{lower_version}/readme","@type":"ReadmeUriTemplate/6.13.0"},
+	{"@id":"https://nuget.test/content/","@type":"PackageBaseAddress/3.0.0"}
+]}`
+
+// nugetFailure answers like NuGet up to the named endpoint, which fails with
+// status, or with a network error when status is 0.
+type nugetFailure struct {
+	endpoint string
+	status   int
+}
+
+func (f nugetFailure) RoundTrip(r *http.Request) (*http.Response, error) {
+	endpoint, status, body := "service index", http.StatusOK, nugetTestServiceIndex
+	switch {
+	case strings.HasSuffix(r.URL.Path, "/readme"):
+		endpoint, status, body = "README", http.StatusNotFound, ""
+	case strings.HasPrefix(r.URL.Path, "/content/"):
+		endpoint, body = "package index", `{"versions":["1.0.0"]}`
+	}
+	if endpoint == f.endpoint {
+		if f.status == 0 {
+			return nil, errors.New("connection refused")
+		}
+		status, body = f.status, ""
+	}
+	return &http.Response{Request: r, StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+}
+
+func TestValidateNuGet_UpstreamFailures(t *testing.T) {
+	originalTransport := http.DefaultTransport
+	t.Cleanup(func() {
+		http.DefaultTransport = originalTransport
+		registries.ResetNuGetServiceIndexCache()
+	})
+
+	pkg := model.Package{RegistryType: model.RegistryTypeNuGet, Identifier: "Example.Server", Version: "1.0.0"}
+	for _, endpoint := range []string{"service index", "README", "package index"} {
+		for name, status := range map[string]int{
+			"network error": 0,
+			"429":           http.StatusTooManyRequests,
+			"503":           http.StatusServiceUnavailable,
+		} {
+			t.Run(endpoint+" "+name, func(t *testing.T) {
+				registries.ResetNuGetServiceIndexCache()
+				http.DefaultTransport = nugetFailure{endpoint, status}
+
+				err := registries.ValidateNuGet(t.Context(), pkg, "com.example/test")
+
+				var failure *registries.ValidationError
+				require.ErrorAs(t, err, &failure)
+				assert.Equal(t, apiv0.PackageRegistryUnavailable, failure.Code)
+				assert.Equal(t, model.RegistryTypeNuGet, failure.RegistryType)
+				assert.ErrorContains(t, err, endpoint)
+			})
+		}
+
+		// A status we can't call transient keeps its plain error.
+		t.Run(endpoint+" 403", func(t *testing.T) {
+			registries.ResetNuGetServiceIndexCache()
+			http.DefaultTransport = nugetFailure{endpoint, http.StatusForbidden}
+
+			err := registries.ValidateNuGet(t.Context(), pkg, "com.example/test")
+
+			var failure *registries.ValidationError
+			require.ErrorContains(t, err, "returned status 403")
+			assert.False(t, errors.As(err, &failure))
 		})
 	}
 }

@@ -151,6 +151,16 @@ func validateAndNormalizeBaseURL(pkg *model.Package) error {
 	return nil
 }
 
+// nugetStatusError maps an unexpected status from a NuGet endpoint to a
+// caller-actionable error. 429/5xx are transient upstream conditions, so they are
+// reported as the registry being unavailable rather than as an unclassified failure.
+func nugetStatusError(endpoint string, status int) error {
+	if status == http.StatusTooManyRequests || status >= 500 && status < 600 {
+		return failuref(model.RegistryTypeNuGet, apiv0.PackageRegistryUnavailable, "NuGet %s returned status %d. Likely transient, retry later", endpoint, status)
+	}
+	return fmt.Errorf("NuGet %s returned status %d", endpoint, status)
+}
+
 func fetchAndCacheServiceIndex(ctx context.Context, client *http.Client, baseURL string) (*serviceIndex, error) {
 	cacheMu.RLock()
 	if cached, exists := serviceIndexCache[baseURL]; exists {
@@ -179,12 +189,12 @@ func fetchAndCacheServiceIndex(ctx context.Context, client *http.Client, baseURL
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to fetch NuGet service index: %w", err)
+		return nil, failuref(model.RegistryTypeNuGet, apiv0.PackageRegistryUnavailable, "failed to fetch NuGet service index: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("NuGet service index returned status %d", resp.StatusCode)
+		return nil, nugetStatusError("service index", resp.StatusCode)
 	}
 
 	var index serviceIndex
@@ -232,7 +242,7 @@ func validateReadme(ctx context.Context, serverName, lowerID, lowerVersion strin
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return NoReadme, fmt.Errorf("failed to fetch NuGet README: %w", err)
+		return NoReadme, failuref(model.RegistryTypeNuGet, apiv0.PackageRegistryUnavailable, "failed to fetch NuGet README: %w", err)
 	}
 	defer resp.Body.Close()
 
@@ -261,7 +271,7 @@ func validateReadme(ctx context.Context, serverName, lowerID, lowerVersion strin
 		return NoReadme, nil
 	}
 
-	return InvalidReadme, fmt.Errorf("NuGet README request returned status %d", resp.StatusCode)
+	return InvalidReadme, nugetStatusError("README request", resp.StatusCode)
 }
 
 func getPackageContentBaseURL(index *serviceIndex) (string, error) {
@@ -295,7 +305,7 @@ func validatePackageExists(ctx context.Context, lowerID, lowerVersion string, cl
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return PackageIDNotFound, fmt.Errorf("failed to fetch NuGet package index: %w", err)
+		return PackageIDNotFound, failuref(model.RegistryTypeNuGet, apiv0.PackageRegistryUnavailable, "failed to fetch NuGet package index: %w", err)
 	}
 	defer resp.Body.Close()
 
@@ -304,7 +314,7 @@ func validatePackageExists(ctx context.Context, lowerID, lowerVersion string, cl
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return PackageIDNotFound, fmt.Errorf("NuGet package index returned status %d", resp.StatusCode)
+		return PackageIDNotFound, nugetStatusError("package index", resp.StatusCode)
 	}
 
 	var contentIndex packageContentIndex
