@@ -170,6 +170,8 @@ func statusUpdateError(err error) error {
 	switch {
 	case errors.Is(err, database.ErrNotFound):
 		return huma.Error404NotFound("Server not found")
+	case errors.Is(err, service.ErrRestoreBusy):
+		return huma.Error503ServiceUnavailable(err.Error())
 	case errors.Is(err, service.ErrEditConflict):
 		return huma.Error409Conflict("Server changed during restore. Fetch it again before retrying.")
 	case errors.Is(err, database.ErrModerationHold):

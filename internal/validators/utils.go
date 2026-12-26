@@ -13,6 +13,8 @@ const (
 )
 
 var (
+	templatePortRe = regexp.MustCompile(`:(\{[^}]+\})(/|$)`)
+
 	// Regular expressions for validating repository URLs
 	// These regex patterns ensure the URL is in the format of a valid GitHub or GitLab repository
 	// For example:	// - GitHub: https://github.com/user/repo
@@ -42,8 +44,7 @@ func HasNoSpaces(s string) bool {
 // extractTemplateVariables extracts template variables from a URL string
 // e.g., "http://{host}:{port}/mcp" returns ["host", "port"]
 func extractTemplateVariables(url string) []string {
-	re := regexp.MustCompile(`\{([^}]+)\}`)
-	matches := re.FindAllStringSubmatch(url, -1)
+	matches := templateVarTokenRe.FindAllStringSubmatch(url, -1)
 
 	var variables []string
 	for _, match := range matches {
@@ -56,6 +57,10 @@ func extractTemplateVariables(url string) []string {
 
 // replaceTemplateVariables replaces template variables with placeholder values for URL validation
 func replaceTemplateVariables(rawURL string) string {
+	if !strings.Contains(rawURL, "{") {
+		return rawURL
+	}
+
 	// Replace common template variables with valid placeholder values for parsing
 	templateReplacements := map[string]string{
 		"{host}":     "example.com",
@@ -73,12 +78,10 @@ func replaceTemplateVariables(rawURL string) string {
 	// Handle any remaining {variable} patterns with context-appropriate placeholders
 	// If the variable is in a port position (after a colon in the host), use a numeric placeholder
 	// Pattern: :/{variable} or :{variable}/ or :{variable} at end
-	portRe := regexp.MustCompile(`:(\{[^}]+\})(/|$)`)
-	result = portRe.ReplaceAllString(result, ":8080$2")
+	result = templatePortRe.ReplaceAllString(result, ":8080$2")
 
 	// Replace any other remaining {variable} patterns with generic placeholder
-	re := regexp.MustCompile(`\{[^}]+\}`)
-	result = re.ReplaceAllString(result, genericTemplatePlaceholder)
+	result = templateVarTokenRe.ReplaceAllString(result, genericTemplatePlaceholder)
 
 	return result
 }

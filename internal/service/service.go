@@ -9,6 +9,9 @@ import (
 	"github.com/modelcontextprotocol/registry/pkg/model"
 )
 
+// ErrRestoreBusy indicates that this replica is already processing a bulk restore.
+var ErrRestoreBusy = errors.New("another bulk restore is in progress, retry shortly")
+
 // ErrEditConflict indicates that the version changed after the caller read it.
 var ErrEditConflict = errors.New("server version changed during edit")
 

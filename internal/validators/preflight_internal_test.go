@@ -38,6 +38,12 @@ func TestPreflightStopsAtFirstIssueOnlyForWrites(t *testing.T) {
 	require.Equal(t, "package-ownership-limit", write.Issues[0].Reference)
 }
 
+func validPublicRemote(obj *model.Transport) bool {
+	var budget templateBudget
+	_, ok := checkRemoteTransportURL(obj, false, &budget)
+	return ok
+}
+
 func TestAuthorityCombinationsBounded(t *testing.T) {
 	choices := func(n int) model.Input {
 		var in model.Input
@@ -55,12 +61,12 @@ func TestAuthorityCombinationsBounded(t *testing.T) {
 		},
 	}
 	// Repeated variables, duplicate options and paths do not multiply host work.
-	require.True(t, validateRemoteTransportURL(&remote, false))
+	require.True(t, validPublicRemote(&remote))
 	_, _, err := collectRemoteDNSLookupTargets([]model.Transport{remote}, false)
 	require.ErrorContains(t, err, "unique remote hostnames")
 
 	remote.Variables["tenant"] = choices(maxAuthorityCombinations/2 + 1)
-	require.False(t, validateRemoteTransportURL(&remote, false))
+	require.False(t, validPublicRemote(&remote))
 }
 
 func TestAuthorityCombinationsIncludeDefaultsOutsideChoices(t *testing.T) {
@@ -95,15 +101,49 @@ func TestNumericPortsDoNotMultiplyHosts(t *testing.T) {
 		Type: model.TransportTypeStreamableHTTP, URL: "https://{region}.example.com:{p}/mcp",
 		Variables: map[string]model.Input{"region": regions, "p": ports},
 	}
-	require.True(t, validateRemoteTransportURL(&remote, false))
+	require.True(t, validPublicRemote(&remote))
 	targets, _, err := collectRemoteDNSLookupTargets([]model.Transport{remote}, false)
 	require.NoError(t, err)
 	require.Len(t, targets, 16)
 
 	// A token also used in the host must still participate in host expansion.
 	remote.URL = "https://{region}-{p}.example.com:{p}/mcp"
-	require.False(t, validateRemoteTransportURL(&remote, false))
+	require.False(t, validPublicRemote(&remote))
 	remote.URL = "https://{region}.example.com:{p}/mcp"
 	remote.Variables["p"] = model.Input{Choices: []string{"443", "bad-port"}}
-	require.False(t, validateRemoteTransportURL(&remote, false))
+	require.False(t, validPublicRemote(&remote))
+}
+
+func TestOptionalHostInput(t *testing.T) {
+	remote := model.Transport{
+		Type: model.TransportTypeStreamableHTTP, URL: "https://{region}.{prefix}example.org/mcp",
+		Variables: map[string]model.Input{"region": {Default: "west", Choices: []string{"east", "west"}}, "prefix": {}},
+	}
+	targets, _, err := collectRemoteDNSLookupTargets([]model.Transport{remote}, false)
+	require.NoError(t, err)
+	var hosts []string
+	for _, target := range targets {
+		hosts = append(hosts, target.host)
+	}
+	require.ElementsMatch(t, []string{"east.example.org", "west.example.org"}, hosts)
+	remote.Variables["prefix"] = model.Input{IsRequired: true}
+	targets, _, err = collectRemoteDNSLookupTargets([]model.Transport{remote}, false)
+	require.NoError(t, err)
+	require.Empty(t, targets)
+}
+
+func TestTemplateBudgetAcrossRemotes(t *testing.T) {
+	remote := model.Transport{Type: model.TransportTypeStreamableHTTP, URL: "https://service.example/{path}", Variables: map[string]model.Input{}}
+	var paths model.Input
+	for i := range maxTemplateURLs + 1 {
+		paths.Choices = append(paths.Choices, fmt.Sprint(i))
+	}
+	remote.Variables["path"] = paths
+	require.ErrorIs(t, ValidateRemoteURLsOffline([]model.Transport{remote}, false), ErrInvalidRemoteURL)
+	remote.Variables["path"] = model.Input{Choices: paths.Choices[:maxTemplateURLs/2]}
+	pair := []model.Transport{remote, remote}
+	require.NoError(t, ValidateRemoteURLsOffline(pair, false))
+	_, i, err := collectRemoteDNSLookupTargets(append(pair, remote), false)
+	require.ErrorContains(t, err, "expansions")
+	require.Equal(t, 2, i)
 }
