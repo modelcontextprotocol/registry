@@ -32,6 +32,16 @@ var (
 	serverNameRegex = regexp.MustCompile(`^` + namespacePattern + `/` + namePartPattern + `$`)
 )
 
+// Building blocks for the range regexes below
+const (
+	versionPattern    = `v?\d+(?:\.\d+){0,3}(?:-[0-9A-Za-z.-]+)?`
+	comparatorPattern = `(?:\^|~|>=|<=|>|<|=)\s*` + versionPattern
+	// One or more comparators that must all match, separated by spaces (npm) or
+	// commas (Cargo, PyPI)
+	comparatorSetPattern = comparatorPattern + `(?:(?:\s+|\s*,\s*)` + comparatorPattern + `)*`
+	orAlternativePattern = `(?:` + comparatorSetPattern + `|` + versionPattern + `)`
+)
+
 // Regexes to detect semver range syntaxes
 var (
 	// Case 1: comparator ranges
@@ -42,13 +52,16 @@ var (
 	// - ">1.0.0",
 	// - "<1.0.0",
 	// - "=1.0.0",
-	comparatorRangeRe = regexp.MustCompile(`^\s*(?:\^|~|>=|<=|>|<|=)\s*v?\d+(?:\.\d+){0,3}(?:-[0-9A-Za-z.-]+)?\s*$`)
+	// - ">=1.2.3 <2.0.0",
+	// - ">=1.2.3, <2.0.0",
+	comparatorRangeRe = regexp.MustCompile(`^\s*` + comparatorSetPattern + `\s*$`)
 	// Case 2: hyphen ranges
 	// - "1.2.3 - 2.0.0",
-	hyphenRangeRe = regexp.MustCompile(`^\s*v?\d+(?:\.\d+){0,3}(?:-[0-9A-Za-z.-]+)?\s-\s*v?\d+(?:\.\d+){0,3}(?:-[0-9A-Za-z.-]+)?\s*$`)
+	hyphenRangeRe = regexp.MustCompile(`^\s*` + versionPattern + `\s-\s*` + versionPattern + `\s*$`)
 	// Case 3: OR ranges
 	// - "1.2 || 1.3",
-	orRangeRe = regexp.MustCompile(`^\s*(?:v?\d+(?:\.\d+){0,3}(?:-[0-9A-Za-z.-]+)?\s*)(?:\|\|\s*v?\d+(?:\.\d+){0,3}(?:-[0-9A-Za-z.-]+)?\s*)+$`)
+	// - "^1.2.3 || ^2.0.0",
+	orRangeRe = regexp.MustCompile(`^\s*` + orAlternativePattern + `(?:\s*\|\|\s*` + orAlternativePattern + `)+\s*$`)
 	// Case 4: dotted version wildcards
 	// - "1.2.*",
 	// - "1.2.x",

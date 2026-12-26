@@ -254,6 +254,76 @@ func TestValidate(t *testing.T) {
 			},
 			expectedError: validators.ErrVersionLooksLikeRange.Error(),
 		},
+		{
+			name: "Version rejects space-separated comparators",
+			serverDetail: apiv0.ServerJSON{
+				Schema:      model.CurrentSchemaURL,
+				Name:        "com.example/test-server",
+				Description: "A test server",
+				Repository: &model.Repository{
+					URL:    "https://github.com/owner/repo",
+					Source: "github",
+				},
+				Version: ">=1.2.3 <2.0.0",
+			},
+			expectedError: validators.ErrVersionLooksLikeRange.Error(),
+		},
+		{
+			name: "Version rejects comma-separated comparators",
+			serverDetail: apiv0.ServerJSON{
+				Schema:      model.CurrentSchemaURL,
+				Name:        "com.example/test-server",
+				Description: "A test server",
+				Repository: &model.Repository{
+					URL:    "https://github.com/owner/repo",
+					Source: "github",
+				},
+				Version: ">=1.2.3, <2.0.0",
+			},
+			expectedError: validators.ErrVersionLooksLikeRange.Error(),
+		},
+		{
+			name: "Version rejects OR range of comparators",
+			serverDetail: apiv0.ServerJSON{
+				Schema:      model.CurrentSchemaURL,
+				Name:        "com.example/test-server",
+				Description: "A test server",
+				Repository: &model.Repository{
+					URL:    "https://github.com/owner/repo",
+					Source: "github",
+				},
+				Version: "^1.2.3 || ^2.0.0",
+			},
+			expectedError: validators.ErrVersionLooksLikeRange.Error(),
+		},
+		{
+			name: "Version rejects OR range mixing comparator sets and versions",
+			serverDetail: apiv0.ServerJSON{
+				Schema:      model.CurrentSchemaURL,
+				Name:        "com.example/test-server",
+				Description: "A test server",
+				Repository: &model.Repository{
+					URL:    "https://github.com/owner/repo",
+					Source: "github",
+				},
+				Version: ">=1.2.3 <2.0.0 || 3.0.0",
+			},
+			expectedError: validators.ErrVersionLooksLikeRange.Error(),
+		},
+		{
+			name: "Version allows freeform version with a comma",
+			serverDetail: apiv0.ServerJSON{
+				Schema:      model.CurrentSchemaURL,
+				Name:        "com.example/test-server",
+				Description: "A test server",
+				Repository: &model.Repository{
+					URL:    "https://github.com/owner/repo",
+					Source: "github",
+				},
+				Version: "build 2025.09, 2",
+			},
+			expectedError: "",
+		},
 		// Server name validation - multiple slashes
 		{
 			name: "server name with two slashes",
