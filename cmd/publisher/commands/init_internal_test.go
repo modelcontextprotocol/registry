@@ -3,6 +3,7 @@ package commands
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"testing"
 
@@ -97,4 +98,24 @@ func TestDetectRepoID(t *testing.T) {
 		assert.Empty(t, id)
 		assert.Error(t, err)
 	})
+}
+
+func TestDetectRepoURLFromPackageJSON(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, tc := range []struct {
+		repository string
+		want       string
+	}{
+		{`"git@github.com:acme/weather.git"`, "https://github.com/acme/weather"},
+		{`{"type":"git","url":"git+ssh://git@github.com/acme/weather.git"}`, "https://github.com/acme/weather"},
+		{`"github:acme/weather"`, "https://github.com/acme/weather"},
+		{`"git+https://github.com/acme/weather.git"`, "https://github.com/acme/weather"},
+		{`"git+https://gitlab.com/acme/weather.git"`, "https://gitlab.com/acme/weather"},
+	} {
+		require.NoError(t, os.WriteFile("package.json", []byte(`{"repository":`+tc.repository+`}`), 0600))
+		assert.Equal(t, tc.want, detectRepoURL(), tc.repository)
+		if tc.want == "https://github.com/acme/weather" {
+			assert.Equal(t, "io.github.acme/weather", detectServerName(""), tc.repository)
+		}
+	}
 }
