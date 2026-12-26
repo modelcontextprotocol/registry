@@ -12,10 +12,34 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/metric/noop"
 
 	"github.com/modelcontextprotocol/registry/internal/api/router"
+	"github.com/modelcontextprotocol/registry/internal/config"
 	"github.com/modelcontextprotocol/registry/internal/telemetry"
 )
+
+func TestUIContentSecurityPolicyAllowsHTTPSIcons(t *testing.T) {
+	metrics, err := telemetry.NewMetrics(noop.NewMeterProvider().Meter("test"))
+	require.NoError(t, err)
+	cfg := &config.Config{JWTPrivateKey: strings.Repeat("ab", 32)}
+	mux := http.NewServeMux()
+	router.NewHumaAPI(cfg, nil, mux, metrics, nil, unusedNamespaceBlockStore{})
+
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+
+	policy := w.Header().Get("Content-Security-Policy")
+	for directive := range strings.SplitSeq(policy, ";") {
+		fields := strings.Fields(directive)
+		if len(fields) > 0 && fields[0] == "img-src" {
+			require.ElementsMatch(t, []string{"'self'", "data:", "https:"}, fields[1:])
+			return
+		}
+	}
+	t.Fatalf("missing img-src in Content-Security-Policy: %q", policy)
+}
 
 // TestMetricMiddleware_ClientCancelledNotCountedAsError verifies that a request
 // the client gave up on (request-context Canceled) is recorded as 499 in
