@@ -76,6 +76,10 @@ func (d *countingDB) GetAllVersionsByServerName(context.Context, pgx.Tx, string,
 	return nil, errUnexpectedCall
 }
 
+func (d *countingDB) ListRestoreCandidates(context.Context, pgx.Tx, string, *string, bool) ([]database.RestoreCandidate, error) {
+	return nil, errUnexpectedCall
+}
+
 func (d *countingDB) ListVersionMetadata(context.Context, pgx.Tx, string) ([]database.VersionMetadata, error) {
 	return nil, errUnexpectedCall
 }

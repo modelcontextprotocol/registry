@@ -590,6 +590,17 @@ func (db *PostgreSQL) GetServerByNameAndVersion(ctx context.Context, tx pgx.Tx, 
 	return serverResponse, nil
 }
 
+// ListRestoreCandidates omits the JSON payload when rechecking under the publish lock.
+func (db *PostgreSQL) ListRestoreCandidates(ctx context.Context, tx pgx.Tx, name string, version *string, withContent bool) ([]RestoreCandidate, error) {
+	rows, err := db.getExecutor(tx).Query(ctx, `SELECT version, updated_at, moderation_hold, CASE WHEN $3::boolean THEN value END
+		FROM servers WHERE server_name = $1 AND ($2::varchar IS NULL OR version = $2) AND status = 'deleted'
+		ORDER BY published_at DESC`, name, version, withContent)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[RestoreCandidate])
+}
+
 // ListVersionMetadata includes deleted versions for the all-deleted fallback.
 func (db *PostgreSQL) ListVersionMetadata(ctx context.Context, tx pgx.Tx, serverName string) ([]VersionMetadata, error) {
 	rows, err := db.getExecutor(tx).Query(ctx, `SELECT version, status, published_at

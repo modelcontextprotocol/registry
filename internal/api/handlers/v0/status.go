@@ -157,19 +157,26 @@ func RegisterStatusEndpoints(api huma.API, pathPrefix string, registry service.R
 			return nil, huma.Error403Forbidden(database.ErrGitHubOwner.Error())
 		}
 		if err != nil {
-			if errors.Is(err, database.ErrNotFound) {
-				return nil, huma.Error404NotFound("Server not found")
-			}
-			if errors.Is(err, database.ErrModerationHold) {
-				return nil, huma.Error403Forbidden("Only a registry moderator can change a held version")
-			}
-			return nil, huma.Error400BadRequest("Failed to update server status", err)
+			return nil, statusUpdateError(err)
 		}
 
 		return &Response[apiv0.ServerResponse]{
 			Body: *updatedServer,
 		}, nil
 	})
+}
+
+func statusUpdateError(err error) error {
+	switch {
+	case errors.Is(err, database.ErrNotFound):
+		return huma.Error404NotFound("Server not found")
+	case errors.Is(err, service.ErrEditConflict):
+		return huma.Error409Conflict("Server changed during restore. Fetch it again before retrying.")
+	case errors.Is(err, database.ErrModerationHold):
+		return huma.Error403Forbidden("Only a registry moderator can change a held version")
+	default:
+		return huma.Error400BadRequest("Failed to update server status", err)
+	}
 }
 
 func statusModerationContext(ctx context.Context, claims *auth.JWTClaims, reason string, message *string) context.Context {
@@ -294,13 +301,7 @@ func RegisterAllVersionsStatusEndpoints(api huma.API, pathPrefix string, registr
 			return nil, huma.Error403Forbidden(database.ErrGitHubOwner.Error())
 		}
 		if err != nil {
-			if errors.Is(err, database.ErrNotFound) {
-				return nil, huma.Error404NotFound("Server not found")
-			}
-			if errors.Is(err, database.ErrModerationHold) {
-				return nil, huma.Error403Forbidden("Only a registry moderator can change a held version")
-			}
-			return nil, huma.Error400BadRequest("Failed to update server status", err)
+			return nil, statusUpdateError(err)
 		}
 
 		// Convert to response format

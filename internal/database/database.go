@@ -39,6 +39,14 @@ type VersionMetadata struct {
 	PublishedAt time.Time
 }
 
+// RestoreCandidate is a withdrawn version. Server is loaded only for validation.
+type RestoreCandidate struct {
+	Version   string
+	UpdatedAt time.Time
+	Held      bool
+	Server    *apiv0.ServerJSON
+}
+
 // Database defines the interface for database operations
 type Database interface {
 	// CreateServer inserts a new server version with official metadata
@@ -57,6 +65,7 @@ type Database interface {
 	GetServerByNameAndVersion(ctx context.Context, tx pgx.Tx, serverName string, version string, includeDeleted bool) (*apiv0.ServerResponse, error)
 	// GetAllVersionsByServerName retrieve all versions of a server by server name
 	GetAllVersionsByServerName(ctx context.Context, tx pgx.Tx, serverName string, includeDeleted bool) ([]*apiv0.ServerResponse, error)
+	ListRestoreCandidates(ctx context.Context, tx pgx.Tx, name string, version *string, withContent bool) ([]RestoreCandidate, error)
 	ListVersionMetadata(ctx context.Context, tx pgx.Tx, serverName string) ([]VersionMetadata, error)
 	// GetCurrentLatestVersion retrieve the current latest version of a server by server name
 	GetCurrentLatestVersion(ctx context.Context, tx pgx.Tx, serverName string) (*apiv0.ServerResponse, error)

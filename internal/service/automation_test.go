@@ -37,6 +37,34 @@ func TestPublishPolicyWithoutRestart(t *testing.T) {
 	_, err = svc.CreateServer(ctx, &entry)
 	require.ErrorIs(t, err, validators.ErrKnownMalware)
 	require.Equal(t, config.MalwareCheckReport, cfg.MalwareCheckMode)
+	// Seed a previously withdrawn package and a visible sibling under an
+	// older policy. Restores must honor the current publication rule.
+	seed := service.NewRegistryService(db, &config.Config{})
+	withdrawn := entry
+	withdrawn.Name = "com.example/restore"
+	_, err = seed.CreateServer(ctx, &withdrawn)
+	require.NoError(t, err)
+	_, err = seed.UpdateServerStatus(ctx, withdrawn.Name, withdrawn.Version, &service.StatusChangeRequest{NewStatus: model.StatusDeleted})
+	require.NoError(t, err)
+	sibling := withdrawn
+	sibling.Version = "2.0.0"
+	sibling.Packages = nil
+	sibling.WebsiteURL = "https://example.com"
+	_, err = seed.CreateServer(ctx, &sibling)
+	require.NoError(t, err)
+
+	_, err = svc.UpdateServerStatus(ctx, withdrawn.Name, withdrawn.Version, &service.StatusChangeRequest{NewStatus: model.StatusActive})
+	require.ErrorIs(t, err, validators.ErrKnownMalware)
+	_, err = svc.UpdateAllVersionsStatus(ctx, withdrawn.Name, &service.StatusChangeRequest{NewStatus: model.StatusDeprecated})
+	require.ErrorIs(t, err, validators.ErrKnownMalware)
+	hidden, err := svc.GetServerByNameAndVersion(ctx, withdrawn.Name, withdrawn.Version, true)
+	require.NoError(t, err)
+	require.Equal(t, model.StatusDeleted, hidden.Meta.Official.Status)
+	latest, err := svc.GetServerByName(ctx, sibling.Name, false)
+	require.NoError(t, err)
+	require.Equal(t, sibling.Version, latest.Server.Version)
+	require.Equal(t, model.StatusActive, latest.Meta.Official.Status)
+
 	_, err = db.SetAutomationRule(ctx, 2, "pause", true, "admin", "test pause")
 	require.NoError(t, err)
 	_, err = svc.CreateServer(ctx, &entry)

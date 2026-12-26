@@ -386,7 +386,7 @@ func pickLatestVersion(versions []database.VersionMetadata, allowDeleted bool) s
 	return winner.Version
 }
 
-// Evaluate the current admin switch for each publish and edit. An explicit
+// Evaluate the current admin switch for each publish, edit and restore. An explicit
 // installation-wide off or enforce mode remains authoritative.
 func (s *registryServiceImpl) validateWrite(ctx context.Context, req apiv0.ServerJSON, skip bool) error {
 	cfg := s.cfg
@@ -406,11 +406,49 @@ func (s *registryServiceImpl) validateWrite(ctx context.Context, req apiv0.Serve
 	return validators.ValidateWriteRequest(ctx, req, cfg, skip)
 }
 
+// A status-only restore has no submission handler to enforce local URL rules.
+// With registry validation enabled, validateWrite already checks these URLs.
+func (s *registryServiceImpl) validateRestore(ctx context.Context, req apiv0.ServerJSON) error {
+	if err := s.validateWrite(ctx, req, false); err != nil {
+		return err
+	}
+	if !s.cfg.EnableRegistryValidation {
+		return validators.ValidateRemoteURLsOffline(req.Remotes, s.cfg.AllowPrivateRemoteURLs)
+	}
+	return nil
+}
+
+// Check the entire batch for holds before starting any external validation.
+// The database still enforces holds atomically at write time.
+func (s *registryServiceImpl) restoreCandidates(ctx context.Context, name string, version *string, moderator, withContent bool) ([]database.RestoreCandidate, error) {
+	rows, err := s.db.ListRestoreCandidates(ctx, nil, name, version, withContent)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		if row.Held && !moderator {
+			return nil, database.ErrModerationHold
+		}
+	}
+	return rows, nil
+}
+
 // UpdateServer validates against the version read by the caller before opening a transaction.
 func (s *registryServiceImpl) UpdateServer(ctx context.Context, previous *apiv0.ServerResponse, req *apiv0.ServerJSON, statusChange *StatusChangeRequest) (*apiv0.ServerResponse, error) {
-	meta := previous.Meta.Official
-	skipRegistryValidation := meta.Status == model.StatusDeleted || (statusChange != nil && statusChange.NewStatus == model.StatusDeleted)
-	if err := s.validateWrite(ctx, *req, skipRegistryValidation); err != nil {
+	// An edit may also restore a withdrawn version. Validate the new contents
+	// unless the version will remain hidden.
+	status := previous.Meta.Official.Status
+	if statusChange != nil {
+		status = statusChange.NewStatus
+	}
+	if previous.Meta.Official.Status == model.StatusDeleted && status != model.StatusDeleted {
+		if _, err := s.restoreCandidates(ctx, previous.Server.Name, &previous.Server.Version, statusChange.Moderator, false); err != nil {
+			return nil, err
+		}
+		if err := s.validateRestore(ctx, *req); err != nil {
+			return nil, err
+		}
+	} else if err := s.validateWrite(ctx, *req, status == model.StatusDeleted); err != nil {
 		return nil, err
 	}
 
@@ -455,54 +493,85 @@ func (s *registryServiceImpl) updateServerInTransaction(ctx context.Context, tx 
 	return updatedServerResponse, nil
 }
 
-// UpdateServerStatus updates only the status metadata of a server version
-func (s *registryServiceImpl) UpdateServerStatus(ctx context.Context, serverName, version string, statusChange *StatusChangeRequest) (*apiv0.ServerResponse, error) {
-	// Wrap the entire operation in a transaction
-	return database.InTransactionT(ctx, s.db, func(ctx context.Context, tx pgx.Tx) (*apiv0.ServerResponse, error) {
-		return s.updateServerStatusInTransaction(ctx, tx, serverName, version, statusChange)
-	})
+// UpdateServerStatus updates the status metadata of a single version.
+func (s *registryServiceImpl) UpdateServerStatus(ctx context.Context, serverName, version string, change *StatusChangeRequest) (*apiv0.ServerResponse, error) {
+	rows, err := s.changeStatus(ctx, serverName, &version, change)
+	if err != nil {
+		return nil, err
+	}
+	return rows[0], nil
 }
 
-// updateServerStatusInTransaction contains the actual UpdateServerStatus logic within a transaction
-func (s *registryServiceImpl) updateServerStatusInTransaction(ctx context.Context, tx pgx.Tx, serverName, version string, statusChange *StatusChangeRequest) (*apiv0.ServerResponse, error) {
-	// Acquire advisory lock to prevent concurrent edits of servers with same name
-	if err := s.db.AcquirePublishLock(ctx, tx, serverName); err != nil {
-		return nil, err
-	}
-
-	// Update only the status metadata
-	if _, err := s.db.SetServerStatus(ctx, tx, serverName, version, statusChange.NewStatus, statusChange.StatusMessage, statusChange.Moderator); err != nil {
-		return nil, err
-	}
-	if err := s.recalculateLatest(ctx, tx, serverName); err != nil {
-		return nil, err
-	}
-	// Re-read to pick up the possibly updated is_latest flag.
-	return s.db.GetServerByNameAndVersion(ctx, tx, serverName, version, true)
+// UpdateAllVersionsStatus changes all versions in one transaction.
+func (s *registryServiceImpl) UpdateAllVersionsStatus(ctx context.Context, serverName string, change *StatusChangeRequest) ([]*apiv0.ServerResponse, error) {
+	return s.changeStatus(ctx, serverName, nil, change)
 }
 
-// UpdateAllVersionsStatus updates the status metadata of all versions of a server in a single transaction
-func (s *registryServiceImpl) UpdateAllVersionsStatus(ctx context.Context, serverName string, statusChange *StatusChangeRequest) ([]*apiv0.ServerResponse, error) {
-	// Wrap the entire operation in a transaction
+func (s *registryServiceImpl) statusTargets(ctx context.Context, tx pgx.Tx, name string, version *string) ([]*apiv0.ServerResponse, error) {
+	if version == nil {
+		return s.db.GetAllVersionsByServerName(ctx, tx, name, true)
+	}
+	row, err := s.db.GetServerByNameAndVersion(ctx, tx, name, *version, true)
+	if err != nil {
+		return nil, err
+	}
+	return []*apiv0.ServerResponse{row}, nil
+}
+
+// Run publication checks before taking the publish lock or holding a database
+// connection. Only versions becoming visible again need to be revalidated.
+func (s *registryServiceImpl) changeStatus(ctx context.Context, name string, version *string, change *StatusChangeRequest) ([]*apiv0.ServerResponse, error) {
+	checked := make(map[string]time.Time)
+	if change.NewStatus != model.StatusDeleted {
+		rows, err := s.restoreCandidates(ctx, name, version, change.Moderator, true)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if row.Server == nil {
+				return nil, fmt.Errorf("cannot restore version %s: missing server data", row.Version)
+			}
+			if err := s.validateRestore(ctx, *row.Server); err != nil {
+				return nil, fmt.Errorf("cannot restore version %s: %w", row.Version, err)
+			}
+			checked[row.Version] = row.UpdatedAt
+		}
+	}
+
 	return database.InTransactionT(ctx, s.db, func(ctx context.Context, tx pgx.Tx) ([]*apiv0.ServerResponse, error) {
-		return s.updateAllVersionsStatusInTransaction(ctx, tx, serverName, statusChange)
+		if err := s.db.AcquirePublishLock(ctx, tx, name); err != nil {
+			return nil, err
+		}
+		// A concurrent edit or withdrawal may have changed what this operation
+		// would restore. Never make an unchecked version visible.
+		if change.NewStatus != model.StatusDeleted {
+			current, err := s.db.ListRestoreCandidates(ctx, tx, name, version, false)
+			if err != nil {
+				return nil, err
+			}
+			for _, row := range current {
+				at, ok := checked[row.Version]
+				if !ok || !at.Equal(row.UpdatedAt) {
+					return nil, ErrEditConflict
+				}
+			}
+		}
+
+		var err error
+		if version == nil {
+			_, err = s.db.SetAllVersionsStatus(ctx, tx, name, change.NewStatus, change.StatusMessage, change.Moderator)
+		} else {
+			_, err = s.db.SetServerStatus(ctx, tx, name, *version, change.NewStatus, change.StatusMessage, change.Moderator)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err := s.recalculateLatest(ctx, tx, name); err != nil {
+			return nil, err
+		}
+		return s.statusTargets(ctx, tx, name, version)
 	})
-}
-
-// updateAllVersionsStatusInTransaction contains the actual UpdateAllVersionsStatus logic within a transaction
-func (s *registryServiceImpl) updateAllVersionsStatusInTransaction(ctx context.Context, tx pgx.Tx, serverName string, statusChange *StatusChangeRequest) ([]*apiv0.ServerResponse, error) {
-	// Acquire advisory lock to prevent concurrent edits of servers with same name
-	if err := s.db.AcquirePublishLock(ctx, tx, serverName); err != nil {
-		return nil, err
-	}
-
-	// Update all versions' status in a single database call
-	if _, err := s.db.SetAllVersionsStatus(ctx, tx, serverName, statusChange.NewStatus, statusChange.StatusMessage, statusChange.Moderator); err != nil {
-		return nil, err
-	}
-	if err := s.recalculateLatest(ctx, tx, serverName); err != nil {
-		return nil, err
-	}
-	// Re-read to pick up the possibly updated is_latest flags.
-	return s.db.GetAllVersionsByServerName(ctx, tx, serverName, true)
 }

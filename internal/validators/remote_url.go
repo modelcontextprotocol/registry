@@ -751,18 +751,26 @@ func collectRemoteDNSLookupTargets(remotes []model.Transport, allowPrivate bool)
 	return targets, -1, nil
 }
 
-// validateRemoteURLs performs write-time validation on req.Remotes.
-// When allowPrivate is false, pre-collected concrete remote hostnames are
-// resolved with a trailing root dot under bounded concurrency and an overall deadline.
-func validateRemoteURLs(ctx context.Context, req apiv0.ServerJSON, allowPrivate bool, targets []remoteHostLookupTarget) error {
-	for i := range req.Remotes {
-		remote := &req.Remotes[i]
+// ValidateRemoteURLsOffline checks stored remote URLs without resolving DNS.
+func ValidateRemoteURLsOffline(remotes []model.Transport, allowPrivate bool) error {
+	for i := range remotes {
+		remote := &remotes[i]
 		if remote.URL == "" {
 			continue
 		}
 		if !validateRemoteTransportURL(remote, allowPrivate) {
 			return fmt.Errorf("remote %d (%s): %w", i, remote.URL, ErrInvalidRemoteURL)
 		}
+	}
+	return nil
+}
+
+// validateRemoteURLs performs write-time validation on req.Remotes.
+// When allowPrivate is false, pre-collected concrete remote hostnames are
+// resolved with a trailing root dot under bounded concurrency and an overall deadline.
+func validateRemoteURLs(ctx context.Context, req apiv0.ServerJSON, allowPrivate bool, targets []remoteHostLookupTarget) error {
+	if err := ValidateRemoteURLsOffline(req.Remotes, allowPrivate); err != nil {
+		return err
 	}
 
 	if allowPrivate || len(targets) == 0 {
