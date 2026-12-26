@@ -25,7 +25,7 @@ func TestWebsiteSetupHints(t *testing.T) {
 		{200, "application/octet-stream", "MCP setup", malware.WebsiteUnavailable},
 		{302, "text/html", "MCP setup", malware.WebsiteUnavailable},
 		{401, "text/html", "MCP setup", malware.WebsiteAuth},
-		{404, "text/html", "MCP setup", malware.WebsiteUnavailable},
+		{404, "text/html", "MCP setup", malware.WebsiteNotFound},
 		{429, "text/html", "MCP setup", malware.WebsiteUnavailable},
 	} {
 		calls := 0

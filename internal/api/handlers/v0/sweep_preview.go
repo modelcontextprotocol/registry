@@ -32,6 +32,10 @@ func RegisterSweepPreview(api huma.API, prefix string, mgr *auth.JWTManager, sto
 		if plan == nil {
 			return nil, huma.Error404NotFound("No signed sweep has been received")
 		}
+		plan.CoverageUpdates, err = store.CoverageUpdates(ctx, plan)
+		if err != nil {
+			return nil, huma.Error503ServiceUnavailable("Could not reconcile coverage with moderation history")
+		}
 		if time.Since(plan.ObservedAt) > 36*time.Hour {
 			plan.Paused = append(plan.Paused, "stale report")
 		}

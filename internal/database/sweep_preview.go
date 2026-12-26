@@ -15,6 +15,7 @@ import (
 // SweepPreview is a point-in-time recommendation. It cannot be submitted
 // as a review, listing edit or takedown.
 type SweepPreview struct {
+	CoverageUpdates  []CoverageUpdate       `json:"coverageUpdates,omitempty"`
 	Hosted           malware.HostedEvidence `json:"hosted,omitempty"`
 	Coverage         *malware.Coverage      `json:"coverage,omitempty"`
 	PolicyRevision   int64                  `json:"policyRevision,omitempty"`

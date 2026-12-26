@@ -16,17 +16,21 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type npmFixture int
+type npmFixture struct {
+	status  int
+	headers http.Header
+}
 
-func (status npmFixture) RoundTrip(req *http.Request) (*http.Response, error) {
+func (fixture npmFixture) RoundTrip(req *http.Request) (*http.Response, error) {
+	var headers http.Header
 	code, body := http.StatusBadRequest, "{}"
 	switch req.URL.Path {
 	case "/@org/demo":
 		code, body = http.StatusOK, `{"name":"@org/demo","versions":{"2.0.0":{"version":"2.0.0","dist":{"tarball":"https://example.org/a"}}}}`
 	case "/@org/demo/1.0.0":
-		code = int(status)
+		code, headers = fixture.status, fixture.headers
 	}
-	return &http.Response{Request: req, StatusCode: code, Body: io.NopCloser(strings.NewReader(body))}, nil
+	return &http.Response{Request: req, StatusCode: code, Header: headers, Body: io.NopCloser(strings.NewReader(body))}, nil
 }
 
 // Exercise both signed-sweep stages, including the live npm recheck, the
@@ -37,17 +41,19 @@ func TestConfirmedMissingReleaseLifecycle(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		enabled bool
-		status  int
+		fixture npmFixture
 		want    string
 		applied int
 	}{
-		{"preview", false, 404, previewHold, 0},
-		{"restored", true, 200, previewReview, 0},
-		{"throttled", true, 429, previewReview, 0},
-		{"hold", true, 404, previewHold, 1},
+		{"preview", false, npmFixture{status: 404}, previewHold, 0},
+		{"restored", true, npmFixture{status: 200}, previewReview, 0},
+		{"throttled", true, npmFixture{status: 429}, previewReview, 0},
+		{"retry after", true, npmFixture{404, http.Header{"Retry-After": {"60"}}}, previewReview, 0},
+		{"quota exhausted", true, npmFixture{410, http.Header{"X-Ratelimit-Remaining": {"0"}}}, previewReview, 0},
+		{"hold", true, npmFixture{status: 404}, previewHold, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			http.DefaultTransport = npmFixture(tc.status)
+			http.DefaultTransport = tc.fixture
 			ctx := t.Context()
 			db := database.NewTestDB(t).(*database.PostgreSQL)
 			cfg := &config.Config{SweepMaxHolds: 20, SweepMaxEdits: 100}
@@ -95,6 +101,16 @@ func TestConfirmedMissingReleaseLifecycle(t *testing.T) {
 			require.Equal(t, tc.applied, v.Applied)
 			require.Equal(t, v.RunID, deliver(now).Verification.RunID)
 			_, err = registry.GetServerByNameAndVersion(ctx, listing.Name, listing.Version, false)
+			if !tc.enabled && tc.want == previewHold {
+				selection, err := plan.SelectApproval(v.RunID, []int64{plan.Decisions[0].ID})
+				require.NoError(t, err)
+				verifier, _ := newSweepVerifier(db, registry, cfg, nil)
+				require.True(t, verifier.recheckApproval(ctx, selection))
+				// The package provider begins throttling between preview and apply.
+				http.DefaultTransport = npmFixture{404, http.Header{"Retry-After": {"60"}}}
+				verifier, _ = newSweepVerifier(db, registry, cfg, nil)
+				require.False(t, verifier.recheckApproval(ctx, selection))
+			}
 			if tc.applied == 0 {
 				require.NoError(t, err)
 				require.Zero(t, v.Decisions[0].ActionID)

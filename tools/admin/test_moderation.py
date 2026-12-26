@@ -70,6 +70,28 @@ class SweepCommandsTest(unittest.TestCase):
         self.assertEqual([r["url"] for r in result["versions"][0]["remove"]], ["url", "url2"])
         self.assertEqual(result["warnings"], ["would-remove-reference exceeds maxEdits"])
 
+    def test_image_preview_links_audit_and_never_applies(self):
+        image = dict(server="demo", version="1", registryType="oci", identifier="docker.io/demo/app:1",
+                     reason="missing-release", updatedAt="date", recommendation="review-alternatives",
+                     imageControl="docker.io/demo/app:2")
+        plan = dict(observedAt="date", coverageComplete=True,
+                    coverage=dict(omitted=0, issues=[image, dict(image, version="2"), dict(image, version="3")]),
+                    verification=dict(coverageChecks=[
+                        dict(issue=i, imageIssues=[i], recommendation="would-hold", reason="confirmed")
+                        for i in range(3)], policy=dict(maxHolds=20)),
+                    coverageUpdates=[dict(issue=0, historyId=42, state="held"), dict(issue=1, historyId=43, state="changed")])
+        with patch.object(mod, "api", return_value=plan) as api, patch("sys.argv", ["cli", "image-preview"]), \
+             patch.dict("os.environ", REGISTRY_TOKEN="test", REGISTRY_URL=mod.PROD), redirect_stdout(io.StringIO()) as out:
+            mod.main()
+            api.assert_called_once_with(mod.PROD, "test", "sweep-preview")
+        result = json.loads(out.getvalue())
+        self.assertTrue(result["previewOnly"])
+        self.assertEqual(result["counts"], {"resolved": 1, "review": 1, "would-hold": 1})
+        self.assertEqual(result["versions"][0]["references"][0]["update"]["historyId"], 42)
+        self.assertEqual(result["versions"][2]["references"][0]["control"], image["imageControl"])
+        with patch("sys.argv", ["cli", "image-preview", "--apply"]), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            mod.main()
+
     def test_coverage_reads_only_signed_preview(self):
         with self.assertRaisesRegex(ValueError, "no ecosystem preview"):
             mod.show_coverage({}, False)

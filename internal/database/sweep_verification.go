@@ -34,6 +34,7 @@ type VerifiedDecision struct {
 // CoverageCheck points to an observation in coverage.issues. No finding ID,
 // action rule or revision can be supplied through this channel.
 type CoverageCheck struct {
+	ImageIssues      []int    `json:"imageIssues,omitempty"`
 	BundleIssues     []int    `json:"bundleIssues,omitempty"`
 	VerifiedPackages []int    `json:"verifiedPackages,omitempty"`
 	Issue            int      `json:"issue"`

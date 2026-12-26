@@ -339,7 +339,7 @@ func (v *sweepVerifier) checkCoverage(ctx context.Context, plan *database.SweepP
 		}
 		f, found := advisory[[5]string{o.RegistryType, o.Identifier, o.Pin, o.Server, o.Version}]
 		security := found && o.Reason == malware.ReasonMalware
-		if o.RegistryType == model.RegistryTypeMCPB || !security && o.Recommendation != "review-alternatives" {
+		if o.RegistryType == model.RegistryTypeMCPB || o.RegistryType == model.RegistryTypeOCI || !security && o.Recommendation != "review-alternatives" {
 			continue
 		}
 		budget--
@@ -360,7 +360,7 @@ func (v *sweepVerifier) checkCoverage(ctx context.Context, plan *database.SweepP
 		v.removal(entry, &d)
 		checks = append(checks, database.CoverageCheck{Issue: i, Recommendation: d.Recommendation, Reason: d.Reason, HostedProtocols: d.HostedProtocols})
 	}
-	return append(checks, v.checkBundles(ctx, plan, budget)...)
+	return append(checks, v.checkArtifacts(ctx, plan, budget)...)
 }
 
 func matchesObservation(entry *apiv0.ServerResponse, o malware.Observation) bool {

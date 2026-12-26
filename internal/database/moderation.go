@@ -18,6 +18,7 @@ type ModerationStore interface {
 	AutomationStore
 	RecordSweep(context.Context, malware.Submission) error
 	SweepCache(context.Context) (*malware.ArtifactCache, error)
+	CoverageUpdates(context.Context, *SweepPreview) ([]CoverageUpdate, error)
 	LatestSweepPreview(context.Context) (*SweepPreview, error)
 	NamespaceBlockStore
 	ModerationHistory(ctx context.Context, before, findingID int64, limit int) ([]ModerationEntry, error)

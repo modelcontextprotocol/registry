@@ -1338,7 +1338,7 @@ the existing plan. Only the rolling snapshot stores the full image map.
 - Confirmed missing evidence requires a second matching, unchanged observation. Confirmation pauses for an ecosystem
   when over 10% of attempted checks in either sweep are inconclusive, or over 10% and at least 50 appear missing.
   Supplemental listing and advisory checks use up to six seconds of the existing verification budget after the
-  normal decisions. The registry checks up to 100 entries and rotates through eligible bundle groups.
+  normal decisions. The registry checks up to 100 entries and rotates through eligible image and bundle groups.
   The registry can promote a [confirmed missing npm release](../docs/administration/admin-operations.md#confirm-missing-npm-releases)
   to a normal finding under the existing `broken` rule. Deploying this code extends that rule
   wherever it is enabled. To rehearse first, put `broken` in manual mode or disable it before deployment.
@@ -1359,6 +1359,10 @@ backoff with jitter and respect Retry-After seconds or dates. The package and OS
 the sweep deadline. Shared artifact workers defer waits longer than five seconds to serve other providers.
 Each job starts with fresh limits. Docker manifest GETs have a separate budget of 40 attempts per run.
 
+The sweep defers a 404 or 410 received on a retry. The sweep, live enforcement and admin approval
+also treat a 404 or 410 with `Retry-After` or zero remaining quota as inconclusive. The listing stays
+active until a later check independently confirms the missing package or release.
+
 Set the optional Pulumi string `mcp-registry:malwareSweepLimits` to a JSON object or pass it directly as
 `MCP_REGISTRY_MALWARE_SWEEP_LIMITS` to the sweep process. The following example changes only sweep traffic.
 
@@ -1370,6 +1374,15 @@ Rates are integers from 1 through 100 except for Cargo, which stays at 1. The ba
 per artifact type. Cache hours range from 0 to 168 and Docker manifest GETs from 0 to 80.
 Zero disables reuse or manifest GETs respectively. Invalid settings stop the job before network access.
 These settings leave the schedule and moderation controls unchanged.
+
+The [image preview](../docs/administration/admin-operations.md#preview-missing-container-tags)
+uses the same eight-hour batch. The next batch prioritizes listed siblings in repositories with a
+missing tag. Each pass reuses live sibling digests and allows up to 32 additional HEAD rechecks
+within 15 seconds under the existing provider gates. The rechecks rotate by 16 positions per slot
+when the candidate list exceeds 32. A throttle or exhausted quota invalidates that provider’s
+image confirmations for the pass. The registry checks listing state without making image requests.
+Deploy the registry reader before the sweep image so the new website classification is accepted.
+Old reports without a control tag cannot supply the first confirmation.
 
 MCPB rechecks share the forge rate limit. For GitHub, each sweep budgets at most
 32 anonymous metadata requests to `api.github.com`, subject to a 45-second deadline
