@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -33,6 +34,10 @@ const (
 	maxRemoteHostLookupsPerRequest = 32
 
 	remoteDNSLookupConcurrency = 4
+
+	// Bound expansion before rendering URLs. The separate DNS budget still
+	// applies to unique hosts across the whole submission.
+	maxAuthorityCombinations = 128
 )
 
 // HostResolver resolves a DNS hostname to IP addresses during publish/update validation.
@@ -259,17 +264,33 @@ func isCompleteHostCandidate(h string) bool {
 	return true
 }
 
-func extractSchemeAndAuthorityVariables(rawURL string) []string {
+func schemeAndAuthority(rawURL string) string {
 	schemeSep := strings.Index(rawURL, "://")
 	if schemeSep < 0 {
-		return extractTemplateVariables(rawURL)
+		return rawURL
 	}
 	rest := rawURL[schemeSep+3:]
 	prefix := rawURL
 	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
 		prefix = rawURL[:schemeSep+3+end]
 	}
-	return extractTemplateVariables(prefix)
+	return prefix
+}
+
+// A numeric port can be checked independently unless the same token also
+// occurs elsewhere in the authority (for example, in the hostname).
+func independentPort(authority, name string, values []string) bool {
+	token := "{" + name + "}"
+	prefix, ok := strings.CutSuffix(authority, ":"+token)
+	if !ok || strings.Contains(prefix, token) {
+		return false
+	}
+	for _, value := range values {
+		if _, err := strconv.ParseUint(value, 10, 16); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // validateRemoteTransportURL validates both obj.URL and any concrete URL
@@ -281,7 +302,10 @@ func validateRemoteTransportURL(obj *model.Transport, allowPrivate bool) bool {
 	if hasUnsafeAuthorityVariableValues(obj) {
 		return false
 	}
-	strictURLs, structuralOnlyURLs := instantiateRemoteVariableURLs(obj)
+	strictURLs, structuralOnlyURLs, ok := instantiateRemoteVariableURLs(obj)
+	if !ok {
+		return false
+	}
 	for _, u := range strictURLs {
 		if !isValidRemoteURL(u, allowPrivate) {
 			return false
@@ -301,7 +325,7 @@ func hasUnsafeAuthorityVariableValues(obj *model.Transport) bool {
 	if len(obj.Variables) == 0 {
 		return false
 	}
-	for _, v := range extractSchemeAndAuthorityVariables(obj.URL) {
+	for _, v := range extractTemplateVariables(schemeAndAuthority(obj.URL)) {
 		in, ok := obj.Variables[v]
 		if !ok {
 			continue
@@ -334,41 +358,80 @@ func containsAuthorityInjectionChars(s string) bool {
 //     standalone {host} template (e.g. "https://{host}/mcp"), Default is checked
 //     for structural HTTPS/no-userinfo validity so user-overridable self-hosted
 //     templates defaulting to "localhost" or "127.0.0.1:9090" remain valid.
-func instantiateRemoteVariableURLs(obj *model.Transport) (strictURLs []string, structuralOnlyURLs []string) {
+func instantiateRemoteVariableURLs(obj *model.Transport) (strictURLs, structuralOnlyURLs []string, ok bool) {
 	vars := extractTemplateVariables(obj.URL)
 	if len(vars) == 0 || len(obj.Variables) == 0 {
-		return nil, nil
+		return nil, nil, true
 	}
 
 	pureHostVar, isPureHost := pureAuthorityHostVariable(obj.URL)
-	baseVals, hasStrictConcrete := buildBaseTemplateValues(obj, vars, pureHostVar, isPureHost)
+	base, hasStrict := buildBaseTemplateValues(obj, vars, pureHostVar, isPureHost)
+	authority := schemeAndAuthority(obj.URL)
 
-	if hasStrictConcrete {
-		strictURLs = append(strictURLs, substituteTemplateMap(obj.URL, baseVals))
+	// Only variables before the path can combine to change the destination.
+	// Use a single choice per name even if a token appears multiple times.
+	type variable struct {
+		name   string
+		values []string
 	}
-
-	for _, v := range vars {
-		in, ok := obj.Variables[v]
-		if !ok {
+	var varying []variable
+	combinations := 1
+	seen := make(map[string]bool)
+	for _, name := range vars {
+		if seen[name] {
 			continue
 		}
+		seen[name] = true
+		in := obj.Variables[name]
+		values := slices.Clone(in.Choices)
 		if in.Value != "" {
-			strictURLs = append(strictURLs, substituteTemplateOverride(obj.URL, baseVals, v, in.Value))
-		}
-		for _, choice := range in.Choices {
-			strictURLs = append(strictURLs, substituteTemplateOverride(obj.URL, baseVals, v, choice))
+			values = append(values, in.Value)
 		}
 		if in.Default != "" {
-			instantiated := substituteTemplateOverride(obj.URL, baseVals, v, in.Default)
-			if isPureHostVarName(isPureHost, pureHostVar, v) {
-				structuralOnlyURLs = append(structuralOnlyURLs, instantiated)
+			if isPureHostVarName(isPureHost, pureHostVar, name) {
+				structuralOnlyURLs = append(structuralOnlyURLs, substituteTemplateOverride(obj.URL, base, name, in.Default))
 			} else {
-				strictURLs = append(strictURLs, instantiated)
+				values = append(values, in.Default)
 			}
 		}
+		slices.Sort(values)
+		values = slices.Compact(values)
+		if len(values) < 2 {
+			continue // The only strict value, if any, is already in base.
+		}
+		if !strings.Contains(authority, "{"+name+"}") || independentPort(authority, name, values) {
+			for _, value := range values {
+				if value != base[name] {
+					strictURLs = append(strictURLs, substituteTemplateOverride(obj.URL, base, name, value))
+				}
+			}
+			continue
+		}
+		// A single variable is linear and retains its existing limits.
+		if len(varying) > 0 && len(values) > maxAuthorityCombinations/combinations {
+			return nil, nil, false
+		}
+		combinations *= len(values)
+		varying = append(varying, variable{name, values})
 	}
 
-	return strictURLs, structuralOnlyURLs
+	// Expand all combinations, including defaults and non-default choices.
+	// Each level has at least two values, so the budget also bounds depth.
+	var expand func([]variable)
+	expand = func(rest []variable) {
+		if len(rest) == 0 {
+			strictURLs = append(strictURLs, substituteTemplateMap(obj.URL, base))
+			return
+		}
+		for _, value := range rest[0].values {
+			base[rest[0].name] = value
+			expand(rest[1:])
+		}
+	}
+	if hasStrict {
+		expand(varying)
+	}
+	return strictURLs, structuralOnlyURLs, true
 }
 
 func isPureHostVarName(isPureHost bool, pureHostVar, varName string) bool {
@@ -732,11 +795,12 @@ func collectConcreteRemoteDNSLookupHosts(remote *model.Transport) []string {
 		addHost(stripped)
 	}
 
-	if !allAuthorityVarsHaveStrictValues(remote, pureHostVar, isPureHost) {
+	// An editable port does not make a concrete hostname unknown.
+	if !allHostVarsHaveStrictValues(remote, rawHost, pureHostVar, isPureHost) {
 		return hosts
 	}
 
-	strictURLs, _ := instantiateRemoteVariableURLs(remote)
+	strictURLs, _, _ := instantiateRemoteVariableURLs(remote) // Already checked by validateRemoteTransportURL.
 	for _, uStr := range strictURLs {
 		if u, err := url.Parse(uStr); err == nil {
 			addHost(u.Hostname())
@@ -746,12 +810,12 @@ func collectConcreteRemoteDNSLookupHosts(remote *model.Transport) []string {
 	return hosts
 }
 
-func allAuthorityVarsHaveStrictValues(remote *model.Transport, pureHostVar string, isPureHost bool) bool {
-	authVars := extractSchemeAndAuthorityVariables(remote.URL)
-	if len(authVars) == 0 {
+func allHostVarsHaveStrictValues(remote *model.Transport, rawHost, pureHostVar string, isPureHost bool) bool {
+	hostVars := extractTemplateVariables(rawHost)
+	if len(hostVars) == 0 {
 		return false
 	}
-	for _, v := range authVars {
+	for _, v := range hostVars {
 		in, ok := remote.Variables[v]
 		if !ok {
 			return false
