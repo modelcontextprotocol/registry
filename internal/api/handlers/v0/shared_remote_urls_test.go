@@ -40,7 +40,7 @@ func TestPublishSharedRemoteURLPreservesValidation(t *testing.T) {
 				token, err := generateTestJWTToken(cfg, auth.JWTClaims{
 					AuthMethod: auth.MethodGitHubAT,
 					Permissions: []auth.Permission{{
-						Action: auth.PermissionActionPublish, ResourcePattern: namespace + "/*",
+						Action: auth.PermissionActionPublish, ResourcePattern: namespace + "/*", GitHubOwnerID: 101,
 					}},
 				})
 				require.NoError(t, err)

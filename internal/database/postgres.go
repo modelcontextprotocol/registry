@@ -1007,6 +1007,15 @@ func (db *PostgreSQL) AcquirePublishLock(ctx context.Context, tx pgx.Tx, serverN
 	}
 
 	lockID := hashServerName(serverName)
+	// All publisher writes take this lock. Scope the ownership check to the
+	// server being written, leaving unrelated transactions side-effect free.
+	if owner, ok := ctx.Value(githubOwnerKey{}).(githubOwner); ok {
+		namespace, _, found := strings.Cut(serverName, "/")
+		if tx == nil || !found || strings.ToLower(namespace) != owner.namespace {
+			return ErrGitHubOwner
+		}
+		return acquireGitHubPublishLock(ctx, tx, owner, lockID)
+	}
 
 	if _, err := db.getExecutor(tx).Exec(ctx, "SELECT pg_advisory_xact_lock($1)", lockID); err != nil {
 		return fmt.Errorf("failed to acquire publish lock: %w", err)

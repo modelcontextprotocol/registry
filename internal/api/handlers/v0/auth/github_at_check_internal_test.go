@@ -55,7 +55,7 @@ func newFakeGitHub(t *testing.T, cfg *config.Config, check http.HandlerFunc) *fa
 		case r.URL.Path == "/user":
 			_, _ = w.Write([]byte(`{"login":"testuser","id":1}`))
 		case r.URL.Path == "/user/memberships/orgs":
-			_, _ = w.Write([]byte(`[{"state":"active","role":"admin","organization":{"login":"test-org"}}]`))
+			_, _ = w.Write([]byte(`[{"state":"active","role":"admin","organization":{"login":"test-org","id":9}}]`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -117,8 +117,8 @@ func TestGitHubTokenCheck_Accepts(t *testing.T) {
 			claims, err := auth.NewJWTManager(cfg).ValidateToken(context.Background(), response.RegistryToken)
 			require.NoError(t, err)
 			assert.Equal(t, []auth.Permission{
-				{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*"},
-				{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.test-org/*"},
+				{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*", GitHubOwnerID: 1},
+				{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.test-org/*", GitHubOwnerID: 9},
 			}, claims.Permissions)
 		})
 	}

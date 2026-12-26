@@ -208,6 +208,7 @@ func TestGitHubHandler_ExchangeToken(t *testing.T) {
 		for i, perm := range claims.Permissions {
 			assert.Equal(t, auth.PermissionActionPublish, perm.Action)
 			assert.Equal(t, expectedPatterns[i], perm.ResourcePattern)
+			assert.Equal(t, []int64{12345, 1, 2}[i], perm.GitHubOwnerID)
 		}
 	})
 

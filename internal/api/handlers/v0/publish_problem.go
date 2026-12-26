@@ -50,6 +50,8 @@ func publishServiceProblem(err error) error {
 	p := publishProblem("publish_failed", huma.Error400BadRequest("Failed to publish server", err))
 	var failure *registries.ValidationError
 	switch {
+	case errors.Is(err, database.ErrGitHubOwner):
+		return publishProblem(apiv0.PermissionDenied, huma.Error403Forbidden(database.ErrGitHubOwner.Error()))
 	case errors.Is(err, database.ErrInvalidVersion):
 		p.Code = apiv0.VersionAlreadyExists
 	case errors.Is(err, database.ErrMaxServersReached):

@@ -9,6 +9,7 @@ import (
 	"io"
 	"math/big"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -30,7 +31,8 @@ type GitHubOIDCTokenExchangeInput struct {
 // GitHubOIDCClaims represents the claims we need from a GitHub OIDC token
 type GitHubOIDCClaims struct {
 	jwt.RegisteredClaims
-	RepositoryOwner string `json:"repository_owner"` // e.g., "octo-org"
+	RepositoryOwnerID string `json:"repository_owner_id"`
+	RepositoryOwner   string `json:"repository_owner"` // e.g., "octo-org"
 }
 
 // JWKS represents a JSON Web Key Set
@@ -419,7 +421,8 @@ func (h *GitHubOIDCHandler) buildPermissions(claims *GitHubOIDCClaims) []auth.Pe
 	permissions := []auth.Permission{}
 
 	// Validate repository owner name
-	if !isValidGitHubName(claims.RepositoryOwner) {
+	ownerID, err := strconv.ParseInt(claims.RepositoryOwnerID, 10, 64)
+	if err != nil || ownerID <= 0 || !isValidGitHubName(claims.RepositoryOwner) {
 		return nil
 	}
 
@@ -429,6 +432,7 @@ func (h *GitHubOIDCHandler) buildPermissions(claims *GitHubOIDCClaims) []auth.Pe
 	permissions = append(permissions, auth.Permission{
 		Action:          auth.PermissionActionPublish,
 		ResourcePattern: fmt.Sprintf("io.github.%s/*", claims.RepositoryOwner),
+		GitHubOwnerID:   ownerID,
 	})
 
 	return permissions

@@ -142,7 +142,7 @@ func (h *GitHubHandler) ExchangeToken(ctx context.Context, githubToken string) (
 	}
 
 	// Build permissions based on user and organizations
-	permissions := h.buildPermissions(user.Login, orgs)
+	permissions := h.buildPermissions(*user, orgs)
 
 	// Create JWT claims with GitHub user info
 	claims := auth.JWTClaims{
@@ -389,18 +389,19 @@ func (h *GitHubHandler) fetchOrgMembershipsPage(ctx context.Context, token strin
 }
 
 // buildPermissions builds permissions based on GitHub user and their organizations
-func (h *GitHubHandler) buildPermissions(username string, orgs []GitHubUserOrOrg) []auth.Permission {
+func (h *GitHubHandler) buildPermissions(user GitHubUserOrOrg, orgs []GitHubUserOrOrg) []auth.Permission {
 	// Assert the username matches the expected regex, to harden against people doing
 	// weird things in names. The username is the caller's own identity, so if it is
 	// invalid we grant nothing.
-	if !isValidGitHubName(username) {
+	if user.ID <= 0 || !isValidGitHubName(user.Login) {
 		return nil
 	}
 
 	// Add permission for user's own namespace
 	permissions := []auth.Permission{{
 		Action:          auth.PermissionActionPublish,
-		ResourcePattern: fmt.Sprintf("io.github.%s/*", username),
+		ResourcePattern: fmt.Sprintf("io.github.%s/*", user.Login),
+		GitHubOwnerID:   int64(user.ID),
 	}}
 
 	// Add permissions for each organization the user administers (Owner role). Skip
@@ -408,12 +409,13 @@ func (h *GitHubHandler) buildPermissions(username string, orgs []GitHubUserOrOrg
 	// unexpected org name can't strip the caller's personal namespace or their other
 	// (valid) org grants.
 	for _, org := range orgs {
-		if !isValidGitHubName(org.Login) {
+		if org.ID <= 0 || !isValidGitHubName(org.Login) {
 			continue
 		}
 		permissions = append(permissions, auth.Permission{
 			Action:          auth.PermissionActionPublish,
 			ResourcePattern: fmt.Sprintf("io.github.%s/*", org.Login),
+			GitHubOwnerID:   int64(org.ID),
 		})
 	}
 

@@ -64,6 +64,7 @@ func RegisterPublishEndpoint(api huma.API, pathPrefix string, registry service.R
 		// route it arrived on. /v0 and /v0.1 share one service instance, so nothing
 		// below this point can tell them apart otherwise.
 		ctx = service.ContextWithAPIVersion(ctx, pathPrefix)
+		ctx = githubWriteContext(ctx, claims, input.Body.Name)
 
 		// Publish the server with extensions
 		publishedServer, err := registry.CreateServer(ctx, &input.Body)

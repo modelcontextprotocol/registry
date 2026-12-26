@@ -151,7 +151,11 @@ func RegisterStatusEndpoints(api huma.API, pathPrefix string, registry service.R
 		statusChange := buildStatusChangeRequestFromBody(input.Body, moderator)
 
 		// Update the server status using the service
+		ctx = githubWriteContext(ctx, claims, serverName)
 		updatedServer, err := registry.UpdateServerStatus(ctx, serverName, version, statusChange)
+		if errors.Is(err, database.ErrGitHubOwner) {
+			return nil, huma.Error403Forbidden(database.ErrGitHubOwner.Error())
+		}
 		if err != nil {
 			if errors.Is(err, database.ErrNotFound) {
 				return nil, huma.Error404NotFound("Server not found")
@@ -284,7 +288,11 @@ func RegisterAllVersionsStatusEndpoints(api huma.API, pathPrefix string, registr
 		statusChange := buildStatusChangeRequestFromBody(input.Body, moderator)
 
 		// Update all versions' status using the service
+		ctx = githubWriteContext(ctx, claims, serverName)
 		updatedServers, err := registry.UpdateAllVersionsStatus(ctx, serverName, statusChange)
+		if errors.Is(err, database.ErrGitHubOwner) {
+			return nil, huma.Error403Forbidden(database.ErrGitHubOwner.Error())
+		}
 		if err != nil {
 			if errors.Is(err, database.ErrNotFound) {
 				return nil, huma.Error404NotFound("Server not found")
