@@ -1376,12 +1376,18 @@ Zero disables reuse or manifest GETs respectively. Invalid settings stop the job
 These settings leave the schedule and moderation controls unchanged.
 
 The [image preview](../docs/administration/admin-operations.md#preview-missing-container-tags)
-uses the same eight-hour batch. The next batch prioritizes listed siblings in repositories with a
-missing tag. Each pass reuses live sibling digests and allows up to 32 additional HEAD rechecks
-within 15 seconds under the existing provider gates. The rechecks rotate by 16 positions per slot
-when the candidate list exceeds 32. A throttle or exhausted quota invalidates that provider’s
+uses the same eight-hour batch. Up to 16 previously missing tags get the first checks
+from the recent share before integrity sampling can spend the Docker manifest GET budget.
+Overflow stays eligible for the regular rotation. Listed siblings still receive priority.
+
+For Docker Hub and GHCR, when a live listed sibling is unavailable, the job can check one
+public page of up to 100 tags (64 KiB) per repository for up to eight repositories per run.
+It verifies one distinct version tag with an authenticated anonymous HEAD. These control
+HEADs share the existing 32 HEAD checks and 15-second deadline with final missing-tag
+rechecks. Larger groups rotate by four positions per slot to overlap consecutive checks.
+All lookups use the provider gates. A throttle or exhausted quota invalidates that provider’s
 image confirmations for the pass. The registry checks listing state without making image requests.
-Deploy the registry reader before the sweep image so the new website classification is accepted.
+Deploy the registry reader before the sweep image so it accepts the signed `imageControlDigest`.
 Old reports without a control tag cannot supply the first confirmation.
 
 MCPB rechecks share the forge rate limit. For GitHub, each sweep budgets at most

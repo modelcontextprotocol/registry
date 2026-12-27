@@ -142,8 +142,13 @@ A confirmed tag needs two complete signed sweeps 6 to 36 hours apart with an unc
 listing. Each sweep requires an anonymous pull grant, an explicit `MANIFEST_UNKNOWN`
 response to GET, a healthy separate tag in the same repository and a final 404 from HEAD.
 A missing control, incomplete digest index, omitted evidence, provider throttle or exhausted
-quota prevents confirmation. The sweep prioritizes other listed tags in that repository
-in the next batch. Each tag still needs its own evidence.
+quota prevents confirmation. The next sweep reserves space for repeat checks and
+prioritizes other listed tags in the same repository.
+
+If the sample has no healthy sibling, the sweep can look up a version tag on Docker Hub
+or GHCR. It must verify that tag separately with a successful HEAD and a valid digest.
+The tag list cannot establish absence. The sibling proves the repository is reachable
+and never counts as an alternative installation or a replacement for the missing tag.
 
 - `would-hold` requires a historical active version with a single missing image and no remote or website.
 - `would-remove-reference` lists the exact references proposed for removal. Check the retained
