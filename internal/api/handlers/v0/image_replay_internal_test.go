@@ -37,6 +37,17 @@ func (images replayImages) RoundTrip(r *http.Request) (*http.Response, error) {
 	path := strings.TrimPrefix(r.URL.Path, "/v2/")
 	repo, ref, _ := strings.Cut(path, "/manifests/")
 	host := strings.ReplaceAll(r.URL.Host, "registry-1.docker.io", "docker.io")
+	if path, list := strings.CutSuffix(path, "/tags/list"); list {
+		var tags []string
+		for image, live := range images {
+			if tag, match := strings.CutPrefix(image, host+"/"+path+":"); match && live {
+				tags = append(tags, tag)
+			}
+		}
+		body, _ := json.Marshal(map[string]any{"name": path, "tags": tags})
+		resp.Body = io.NopCloser(strings.NewReader(string(body)))
+		return resp, nil
+	}
 	if strings.HasPrefix(ref, "sha256:") {
 		resp.StatusCode = 404
 		return resp, nil
@@ -55,24 +66,43 @@ func (images replayImages) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func TestImagePreviewReplay(t *testing.T) {
-	ctx := t.Context()
 	db := database.NewTestDB(t).(*database.PostgreSQL)
-	cfg := &config.Config{SweepMaxHolds: 20, SweepMaxEdits: 100}
-	registry := service.NewRegistryService(db, cfg)
-	for i, rule := range []string{database.RuleBroken, database.RuleRemove, database.RuleDismiss, database.RuleMalware} {
-		_, err := db.SetAutomationRule(ctx, int64(i+1), rule, true, "local", "isolation test")
-		require.NoError(t, err)
-	}
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	images, listings, files, expected := replayInventory(t, db, now)
-	const key = "local-replay"
-	submitted := make(chan malware.Submission, 1)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	plan, registry := runImageReplay(t, db, images, listings, files, len(expected), `{"requestsPerSecond":{"docker":100,"ghcr":100}}`)
+	checkImageReplay(t, plan, expected)
+	replayManualCleanup(t, db, registry, plan)
+}
+
+func imageReplayServer(t *testing.T, db *database.PostgreSQL, listings []*apiv0.ServerResponse, files []map[string]string, key string, submitted chan<- malware.Submission) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v0/servers":
 			_ = json.NewEncoder(w).Encode(map[string]any{"servers": listings, "metadata": map[string]string{}})
 		case "/v1/querybatch":
-			fmt.Fprint(w, `{"results":[{},{},{},{},{},{},{},{}]}`)
+			var batch struct{ Queries []json.RawMessage }
+			_ = json.NewDecoder(r.Body).Decode(&batch)
+			_ = json.NewEncoder(w).Encode(map[string]any{"results": make([]struct{}, len(batch.Queries))})
+		case "/v0.1/admin/sweep-cache":
+			cache, err := db.SweepCache(r.Context())
+			stamp := r.Header.Get("X-Sweep-At")
+			if err != nil || r.Header.Get(malware.SweepSignatureHeader) != malware.CacheSignature(key, stamp, nil) {
+				t.Error("invalid cache request", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			w.Header().Set(malware.SweepSignatureHeader, malware.CacheSignature(key, stamp, cache))
+			_ = json.NewEncoder(w).Encode(cache)
+		case "/@neverinfamous/postgres-mcp", "/@oleksandrkucherenko/mcp-obsidian":
+			version := "1.0.2"
+			if strings.Contains(r.URL.Path, "obsidian") {
+				version = "1.3.3"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name": r.URL.Path[1:], "dist-tags": map[string]string{"latest": version},
+				"versions": map[string]any{version: map[string]any{"version": version, "dist": map[string]string{"tarball": "https://example.org/a"}}},
+			})
 		case "/simple/" + replayPython + "/":
 			_ = json.NewEncoder(w).Encode(map[string]any{"name": replayPython, "files": files})
 		case "/v0.1/admin/sweep-reports":
@@ -88,20 +118,35 @@ func TestImagePreviewReplay(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 		}
 	}))
+}
+
+func runImageReplay(t *testing.T, db *database.PostgreSQL, images replayImages, listings []*apiv0.ServerResponse, files []map[string]string, count int, limits string) (*database.SweepPreview, service.RegistryService) {
+	t.Helper()
+	ctx := t.Context()
+	cfg := &config.Config{SweepMaxHolds: 20, SweepMaxEdits: 100}
+	registry := service.NewRegistryService(db, cfg)
+	for i, rule := range []string{database.RuleBroken, database.RuleRemove, database.RuleDismiss, database.RuleMalware} {
+		_, err := db.SetAutomationRule(ctx, int64(i+1), rule, true, "local", "isolation test")
+		require.NoError(t, err)
+	}
+	const key = "local-replay-fixture-signing-key-only"
+	submitted := make(chan malware.Submission, 1)
+	srv := imageReplayServer(t, db, listings, files, key, submitted)
 	defer srv.Close()
-	sweep := malware.SweepConfig{RegistryURL: srv.URL, OSV: malware.NewClient(srv.URL, 2*time.Second, 0), SigningKey: key, CheckPackagesExist: true, CoveragePreview: true, ArtifactTransport: images, PackageRegistryURLs: map[string]string{"pypi": srv.URL},
-		Limits: `{"requestsPerSecond":{"docker":100,"ghcr":100}}`,
+	sweep := malware.SweepConfig{RegistryURL: srv.URL, OSV: malware.NewClient(srv.URL, 2*time.Second, 0), SigningKey: key, CheckPackagesExist: true, CoveragePreview: true, ArtifactTransport: images, PackageRegistryURLs: map[string]string{"pypi": srv.URL, "npm": srv.URL},
+		Limits: limits,
 		ProbeWebsite: func(_ context.Context, raw string) malware.WebsiteResult {
 			switch raw {
 			case "https://raw.githubusercontent.com/shukoilab/web-research-mcp/HEAD/README.md":
 				return malware.WebsiteResult{Check: malware.WebsiteNotFound, Status: 404}
-			case "https://rstream.io":
+			case "https://rstream.io", "https://schemacrawler.github.io", "https://raw.githubusercontent.com/OleksandrKucherenko/mcp-obsidian-via-rest/HEAD/README.md":
 				return malware.WebsiteResult{Check: malware.WebsiteNoHints, Status: 200}
 			default:
 				t.Errorf("unexpected website %s", raw)
 				return malware.WebsiteResult{}
 			}
 		}}
+	now := time.Now().UTC().Truncate(time.Microsecond)
 	var plan *database.SweepPreview
 	for pass := range 2 {
 		_, err := malware.Sweep(ctx, sweep, io.Discard)
@@ -113,7 +158,8 @@ func TestImagePreviewReplay(t *testing.T) {
 			t.Fatal("no signed report delivered")
 		}
 		s.ObservedAt = now.Add(time.Duration(pass-1) * 8 * time.Hour)
-		require.Len(t, s.Coverage.Issues, 22)
+		require.Len(t, s.Coverage.Issues, count)
+		require.Empty(t, s.Entries)
 		require.NoError(t, db.RecordSweep(ctx, s))
 		require.NoError(t, verifySweep(ctx, db, registry, cfg, s.ObservedAt))
 		plan, err = db.LatestSweepPreview(ctx)
@@ -125,13 +171,12 @@ func TestImagePreviewReplay(t *testing.T) {
 			require.Empty(t, plan.Verification.CoverageChecks)
 		}
 	}
-	checkImageReplay(t, plan, expected)
 	history, err := db.ModerationHistory(ctx, 0, 0, 100)
 	require.NoError(t, err)
 	for _, h := range history {
 		require.NotContains(t, []string{"takedown", "edit", "remove-package"}, h.Action)
 	}
-	replayManualCleanup(t, db, registry, plan)
+	return plan, registry
 }
 
 // Reapply the reviewed outcomes only to the disposable test database.
@@ -280,4 +325,69 @@ func TestImagePreviewProtectsLatestAndAmbiguousOptions(t *testing.T) {
 	require.Equal(t, previewReview, check())
 	entry.Meta.Official.UpdatedAt = now.Add(time.Hour)
 	require.Empty(t, v.checkCoverage(t.Context(), plan, nil))
+}
+
+// Recreate the six missing tags from sweep 39 with no sampled siblings.
+// Only the registry's public tags page and a live HEAD can supply controls.
+func TestImageUpstreamReplay(t *testing.T) {
+	db := database.NewTestDB(t).(*database.PostgreSQL)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	updated := now.Add(-48 * time.Hour)
+	images := replayImages{}
+	var listings []*apiv0.ServerResponse
+	expected := map[string]string{}
+	for _, g := range []struct {
+		name, version, id, control, website, alternative string
+		latest                                           bool
+	}{
+		{"nsphung/mcp-snowflake-server", "0.10.0", "docker.io/nsphung/mcp-snowflake-server-nsp:0.10.0", "0.18.0", "", replayPython, false},
+		{"rstreamlabs/rstream", "1.27.3", "docker.io/rstream/rstream:1.27.3", "1.40.1", "https://rstream.io", "", false},
+		{"schemacrawler/schemacrawler-ai", "v17.1.7-1", "docker.io/schemacrawler/schemacrawler-ai:v17.1.7-1", "18.1.0-1", "https://schemacrawler.github.io", "", false},
+		{"neverinfamous/memory-journal-mcp", "1.1.3", "docker.io/writenotenow/memory-journal-mcp:v1.1.3", "v9.1.0", "", "", true},
+		{"neverinfamous/postgres-mcp", "1.0.2", "docker.io/writenotenow/postgres-mcp:v1.0.2", "v3.1.0", "", "@neverinfamous/postgres-mcp", true},
+		{"OleksandrKucherenko/mcp-obsidian-via-rest", "1.3.3", "ghcr.io/oleksandrkucherenko/obsidian-mcp:1.3.3", "1.3.4", "https://github.com/OleksandrKucherenko/mcp-obsidian-via-rest#readme", "@oleksandrkucherenko/mcp-obsidian", true},
+	} {
+		repo, _, _ := strings.Cut(g.id, ":")
+		images[g.id], images[repo+":"+g.control] = false, true
+		stdio := model.Transport{Type: model.TransportTypeStdio}
+		s := apiv0.ServerJSON{Name: "io.github." + g.name, Version: g.version, Description: "Offline image verification", Schema: model.CurrentSchemaURL, WebsiteURL: g.website}
+		expected[g.id] = previewReview
+		if g.alternative != "" {
+			kind := "npm"
+			if g.alternative == replayPython {
+				kind = "pypi"
+			}
+			s.Packages = append(s.Packages, model.Package{RegistryType: kind, Identifier: g.alternative, Version: g.version, Transport: stdio})
+			expected[g.id] = previewEdit
+		}
+		if strings.HasPrefix(g.id, "ghcr.io/") {
+			s.Packages = append(s.Packages, s.Packages[0])
+		}
+		s.Packages = append(s.Packages, model.Package{RegistryType: "oci", Identifier: g.id, Transport: stdio})
+		if strings.HasPrefix(g.id, "ghcr.io/") {
+			alt := strings.Replace(g.id, "ghcr.io/", "docker.io/", 1)
+			images[alt] = true
+			s.Packages = append(s.Packages, model.Package{RegistryType: "oci", Identifier: alt, Transport: stdio})
+		}
+		entry, err := db.CreateServer(t.Context(), nil, &s, &apiv0.RegistryExtensions{Status: model.StatusActive, IsLatest: g.latest, PublishedAt: updated, UpdatedAt: updated, StatusChangedAt: updated})
+		require.NoError(t, err)
+		listings = append(listings, entry)
+	}
+	files := []map[string]string{{"filename": "mcp_snowflake_server_nsp-0.10.0-py3-none-any.whl"}}
+	plan, _ := runImageReplay(t, db, images, listings, files, len(expected), "")
+	require.Empty(t, plan.Verification.Paused)
+	require.Equal(t, 6, plan.Coverage.Ecosystems["oci"].Confirmed)
+	require.Len(t, plan.Verification.CoverageChecks, 6)
+	for _, check := range plan.Verification.CoverageChecks {
+		o := plan.Coverage.Issues[check.Issue]
+		t.Log(o.Identifier, o.ImageControl, check.Recommendation, check.Reason)
+		require.NotEmpty(t, o.ImageControlDigest)
+		require.Equal(t, []int{check.Issue}, check.ImageIssues)
+		require.Equal(t, expected[o.Identifier], check.Recommendation)
+		if check.Recommendation == previewEdit {
+			require.Contains(t, check.VerifiedPackages, 0)
+		}
+		delete(expected, o.Identifier)
+	}
+	require.Empty(t, expected)
 }
