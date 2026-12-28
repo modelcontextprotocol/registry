@@ -78,6 +78,11 @@ func TestBackupRetirementPreservesProductionArchiveJob(t *testing.T) {
 				if inputs["metadata"].ObjectValue()["name"].StringValue() != "registry-database-backup" {
 					t.Fatal("production backup identity changed")
 				}
+				template := spec["jobTemplate"].ObjectValue()["spec"].ObjectValue()["template"].ObjectValue()
+				annotations := template["metadata"].ObjectValue()["annotations"]
+				if !annotations.IsObject() || annotations.ObjectValue()["cluster-autoscaler.kubernetes.io/safe-to-evict"].V != "false" {
+					t.Fatal("node scale-down can interrupt the backup while it holds a repository lock")
+				}
 				b, err := json.Marshal(inputs.Mappable())
 				if err != nil {
 					t.Fatal(err)
