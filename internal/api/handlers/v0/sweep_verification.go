@@ -319,12 +319,9 @@ func (v *sweepVerifier) removal(entry *apiv0.ServerResponse, d *database.Verifie
 	}
 }
 
-// Only use the remaining verification budget, after processing all existing
-// decisions. A failed check leaves the coverage observation up for review.
-func (v *sweepVerifier) checkCoverage(ctx context.Context, plan *database.SweepPreview, confirm func(context.Context, malware.Finding) bool) []database.CoverageCheck {
-	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
-	defer cancel()
-	var checks []database.CoverageCheck
+// Keep explicit security checks ahead of all supplemental availability
+// checks. The budget counts attempted listing reads, including stale rows.
+func coverageQueue(plan *database.SweepPreview) ([][]int, map[int]malware.Finding) {
 	advisory := map[[5]string]malware.Finding{}
 	for _, d := range plan.Decisions {
 		f := d.Evidence
@@ -332,25 +329,52 @@ func (v *sweepVerifier) checkCoverage(ctx context.Context, plan *database.SweepP
 			advisory[[5]string{f.RegistryType, f.Package, f.PackageVersion, f.Server, f.Version}] = f
 		}
 	}
-	budget := 100
+	const budget = 100
+	matched := map[int]malware.Finding{}
+	var security, packages [][]int
 	for i, o := range plan.Coverage.Issues {
-		if ctx.Err() != nil || budget <= 0 {
-			break
-		}
-		f, found := advisory[[5]string{o.RegistryType, o.Identifier, o.Pin, o.Server, o.Version}]
-		security := found && o.Reason == malware.ReasonMalware
-		if o.RegistryType == model.RegistryTypeMCPB || o.RegistryType == model.RegistryTypeOCI || !security && o.Recommendation != "review-alternatives" {
+		if o.RegistryType == model.RegistryTypeMCPB || o.RegistryType == model.RegistryTypeOCI {
 			continue
 		}
-		budget--
+		f, found := advisory[[5]string{o.RegistryType, o.Identifier, o.Pin, o.Server, o.Version}]
+		if found && o.Reason == malware.ReasonMalware {
+			matched[i] = f
+			security = append(security, []int{i})
+		} else if o.Recommendation == "review-alternatives" {
+			packages = append(packages, []int{i})
+		}
+	}
+	images := artifactGroups(plan.Coverage, model.RegistryTypeOCI)
+	bundles := artifactGroups(plan.Coverage, model.RegistryTypeMCPB)
+	security = security[:min(budget, len(security))]
+	return append(security, coverageWindow(plan.ObservedAt, budget-len(security), images, bundles, packages)...), matched
+}
+
+// Only use the remaining verification budget, after processing all existing
+// decisions. A failed check leaves the coverage observation up for review.
+func (v *sweepVerifier) checkCoverage(ctx context.Context, plan *database.SweepPreview, confirm func(context.Context, malware.Finding) bool) []database.CoverageCheck {
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	var checks []database.CoverageCheck
+	order, matched := coverageQueue(plan)
+	for _, ids := range order {
+		if ctx.Err() != nil {
+			break
+		}
+		i := ids[0]
+		o := plan.Coverage.Issues[i]
 		entry, err := v.listings.GetServerByNameAndVersion(ctx, o.Server, o.Version, false)
 		if err != nil || !matchesObservation(entry, o) {
 			continue
 		}
-		if security {
+		if f, security := matched[i]; security {
 			if confirm(ctx, f) {
 				checks = append(checks, database.CoverageCheck{Issue: i, Recommendation: previewHold, Reason: "Explicit malware advisory confirmed for this release"})
 			}
+			continue
+		}
+		if o.RegistryType == model.RegistryTypeMCPB || o.RegistryType == model.RegistryTypeOCI {
+			checks = append(checks, v.artifactPreview(entry, plan.Coverage, ids))
 			continue
 		}
 		if len(entry.Server.Packages) != 1 || len(entry.Server.Remotes) == 0 {
@@ -360,7 +384,7 @@ func (v *sweepVerifier) checkCoverage(ctx context.Context, plan *database.SweepP
 		v.removal(entry, &d)
 		checks = append(checks, database.CoverageCheck{Issue: i, Recommendation: d.Recommendation, Reason: d.Reason, HostedProtocols: d.HostedProtocols})
 	}
-	return append(checks, v.checkArtifacts(ctx, plan, budget)...)
+	return checks
 }
 
 func matchesObservation(entry *apiv0.ServerResponse, o malware.Observation) bool {
