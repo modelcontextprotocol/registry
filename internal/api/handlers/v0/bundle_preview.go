@@ -1,7 +1,6 @@
 package v0
 
 import (
-	"context"
 	"time"
 
 	"github.com/modelcontextprotocol/registry/internal/database"
@@ -11,38 +10,55 @@ import (
 	"github.com/modelcontextprotocol/registry/pkg/model"
 )
 
-// Group by listing version and artifact kind. Never turn checks into decisions,
-// even if all existing moderation switches are enabled.
-func (v *sweepVerifier) checkArtifacts(ctx context.Context, plan *database.SweepPreview, budget int) []database.CoverageCheck {
-	type version struct{ server, version, kind string }
-	groups := map[version][]int{}
-	var order []version
-	for i, o := range plan.Coverage.Issues {
-		if (o.RegistryType != model.RegistryTypeMCPB && o.RegistryType != model.RegistryTypeOCI) || o.Reason != "missing-release" || o.Recommendation != "review-alternatives" {
+// Keep each listing's confirmed references together. A single check can
+// then validate the exact options left after removing all affected references.
+func artifactGroups(c *malware.Coverage, kind string) [][]int {
+	type version struct{ server, version string }
+	groups := map[version]int{}
+	var ordered [][]int
+	for i, o := range c.Issues {
+		if o.RegistryType != kind || o.Reason != malware.ReasonMissingRelease || o.Recommendation != "review-alternatives" {
 			continue
 		}
-		key := version{o.Server, o.Version, o.RegistryType}
-		if len(groups[key]) == 0 {
-			order = append(order, key)
+		key := version{o.Server, o.Version}
+		idx, ok := groups[key]
+		if !ok {
+			idx = len(ordered)
+			groups[key] = idx
+			ordered = append(ordered, nil)
 		}
-		groups[key] = append(groups[key], i)
+		ordered[idx] = append(ordered[idx], i)
 	}
-	// Rotate across large batches instead of always inspecting the first page.
-	slot := max(0, plan.ObservedAt.Unix()/int64(8*time.Hour/time.Second))
-	var checks []database.CoverageCheck
-	for i := range min(budget, len(order)) {
-		if ctx.Err() != nil {
+	return ordered
+}
+
+// After security checks, share the supplemental window between images,
+// bundles and other packages (1:1:2). Unused slots flow to the other queues.
+// Rotate each queue independently so large backlogs cannot pin the first page.
+func coverageWindow(at time.Time, budget int, images, bundles, packages [][]int) [][]int {
+	slot := max(0, at.Unix()/int64(8*time.Hour/time.Second))
+	queues := [3][][]int{images, bundles, packages}
+	var order [][]int
+	var used [3]int
+	for len(order) < budget {
+		before := len(order)
+		for _, k := range []int{0, 1, 2, 2} {
+			q := queues[k]
+			if used[k] == len(q) || len(order) == budget {
+				continue
+			}
+			step := max(1, budget/4)
+			if k == 2 {
+				step *= 2
+			}
+			order = append(order, q[(int(slot)*step+used[k])%len(q)])
+			used[k]++
+		}
+		if len(order) == before {
 			break
 		}
-		key := order[(int(slot)*budget+i)%len(order)]
-		ids := groups[key]
-		entry, err := v.listings.GetServerByNameAndVersion(ctx, key.server, key.version, false)
-		if err != nil || !matchesObservation(entry, plan.Coverage.Issues[ids[0]]) {
-			continue
-		}
-		checks = append(checks, v.artifactPreview(entry, plan.Coverage, ids))
 	}
-	return checks
+	return order
 }
 
 func (v *sweepVerifier) artifactPreview(entry *apiv0.ServerResponse, c *malware.Coverage, ids []int) database.CoverageCheck {

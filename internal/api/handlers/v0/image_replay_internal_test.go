@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -27,6 +28,15 @@ type replayImages map[string]bool
 
 func (images replayImages) RoundTrip(r *http.Request) (*http.Response, error) {
 	resp := &http.Response{Request: r, StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody}
+	if r.URL.Host == "gitlab.com" {
+		if strings.Contains(r.URL.Path, "/missing/") {
+			resp.StatusCode = http.StatusNotFound
+		} else {
+			resp.ContentLength = 2
+			resp.Body = io.NopCloser(strings.NewReader("ok"))
+		}
+		return resp, nil
+	}
 	if r.URL.Host == "auth.docker.io" || r.URL.Path == "/token" {
 		resp.Body = io.NopCloser(strings.NewReader(`{"token":"fixture"}`))
 		return resp, nil
@@ -52,6 +62,10 @@ func (images replayImages) RoundTrip(r *http.Request) (*http.Response, error) {
 		resp.StatusCode = 404
 		return resp, nil
 	}
+	if strings.HasPrefix(repo, "fixture/") {
+		resp.Header.Set("Docker-Content-Digest", "sha256:"+strings.Repeat("a", 64))
+		return resp, nil
+	}
 	available, ok := images[host+"/"+repo+":"+ref]
 	if !ok {
 		return nil, fmt.Errorf("unexpected image %q", path)
@@ -69,17 +83,17 @@ func TestImagePreviewReplay(t *testing.T) {
 	db := database.NewTestDB(t).(*database.PostgreSQL)
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	images, listings, files, expected := replayInventory(t, db, now)
-	plan, registry := runImageReplay(t, db, images, listings, files, len(expected), `{"requestsPerSecond":{"docker":100,"ghcr":100}}`)
+	plan, registry := runImageReplay(t, db, images, listings, files, replayConfig{count: len(expected), limits: `{"requestsPerSecond":{"docker":100,"ghcr":100}}`})
 	checkImageReplay(t, plan, expected)
 	replayManualCleanup(t, db, registry, plan)
 }
 
-func imageReplayServer(t *testing.T, db *database.PostgreSQL, listings []*apiv0.ServerResponse, files []map[string]string, key string, submitted chan<- malware.Submission) *httptest.Server {
+func imageReplayServer(t *testing.T, db *database.PostgreSQL, page http.HandlerFunc, files []map[string]string, key string, submitted chan<- malware.Submission) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v0/servers":
-			_ = json.NewEncoder(w).Encode(map[string]any{"servers": listings, "metadata": map[string]string{}})
+			page(w, r)
 		case "/v1/querybatch":
 			var batch struct{ Queries []json.RawMessage }
 			_ = json.NewDecoder(r.Body).Decode(&batch)
@@ -120,7 +134,13 @@ func imageReplayServer(t *testing.T, db *database.PostgreSQL, listings []*apiv0.
 	}))
 }
 
-func runImageReplay(t *testing.T, db *database.PostgreSQL, images replayImages, listings []*apiv0.ServerResponse, files []map[string]string, count int, limits string) (*database.SweepPreview, service.RegistryService) {
+type replayConfig struct {
+	count  int
+	scale  bool
+	limits string
+}
+
+func runImageReplay(t *testing.T, db *database.PostgreSQL, images replayImages, listings []*apiv0.ServerResponse, files []map[string]string, replay replayConfig) (*database.SweepPreview, service.RegistryService) {
 	t.Helper()
 	ctx := t.Context()
 	cfg := &config.Config{SweepMaxHolds: 20, SweepMaxEdits: 100}
@@ -131,10 +151,18 @@ func runImageReplay(t *testing.T, db *database.PostgreSQL, images replayImages, 
 	}
 	const key = "local-replay-fixture-signing-key-only"
 	submitted := make(chan malware.Submission, 1)
-	srv := imageReplayServer(t, db, listings, files, key, submitted)
+	page := func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"servers": listings, "metadata": map[string]string{}})
+	}
+	if replay.scale {
+		page = productionReplayPages(listings)
+		// Only the in-memory provider transport uses accelerated pacing.
+		replay.limits = `{"requestsPerSecond":{"docker":100,"ghcr":100,"gitlab":100}}`
+	}
+	srv := imageReplayServer(t, db, page, files, key, submitted)
 	defer srv.Close()
 	sweep := malware.SweepConfig{RegistryURL: srv.URL, OSV: malware.NewClient(srv.URL, 2*time.Second, 0), SigningKey: key, CheckPackagesExist: true, CoveragePreview: true, ArtifactTransport: images, PackageRegistryURLs: map[string]string{"pypi": srv.URL, "npm": srv.URL},
-		Limits: limits,
+		Limits: replay.limits,
 		ProbeWebsite: func(_ context.Context, raw string) malware.WebsiteResult {
 			switch raw {
 			case "https://raw.githubusercontent.com/shukoilab/web-research-mcp/HEAD/README.md":
@@ -158,7 +186,11 @@ func runImageReplay(t *testing.T, db *database.PostgreSQL, images replayImages, 
 			t.Fatal("no signed report delivered")
 		}
 		s.ObservedAt = now.Add(time.Duration(pass-1) * 8 * time.Hour)
-		require.Len(t, s.Coverage.Issues, count)
+		if replay.scale {
+			checkReplayScale(t, s)
+		} else {
+			require.Len(t, s.Coverage.Issues, replay.count)
+		}
 		require.Empty(t, s.Entries)
 		require.NoError(t, db.RecordSweep(ctx, s))
 		require.NoError(t, verifySweep(ctx, db, registry, cfg, s.ObservedAt))
@@ -330,9 +362,24 @@ func TestImagePreviewProtectsLatestAndAmbiguousOptions(t *testing.T) {
 // Recreate the six missing tags from sweep 39 with no sampled siblings.
 // Only the registry's public tags page and a live HEAD can supply controls.
 func TestImageUpstreamReplay(t *testing.T) {
+	replaySixImages(t, false)
+}
+
+func TestImageProductionScaleReplay(t *testing.T) {
+	if os.Getenv("REGISTRY_SCALE_REPLAY") != "1" {
+		t.Skip("set REGISTRY_SCALE_REPLAY=1 to run the full offline inventory")
+	}
+	replaySixImages(t, true)
+}
+
+func replaySixImages(t *testing.T, scale bool) {
+	t.Helper()
 	db := database.NewTestDB(t).(*database.PostgreSQL)
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	updated := now.Add(-48 * time.Hour)
+	if scale {
+		updated = now.Add(-18 * time.Hour)
+	}
 	images := replayImages{}
 	var listings []*apiv0.ServerResponse
 	expected := map[string]string{}
@@ -374,8 +421,11 @@ func TestImageUpstreamReplay(t *testing.T) {
 		listings = append(listings, entry)
 	}
 	files := []map[string]string{{"filename": "mcp_snowflake_server_nsp-0.10.0-py3-none-any.whl"}}
-	plan, _ := runImageReplay(t, db, images, listings, files, len(expected), "")
+	plan, _ := runImageReplay(t, db, images, listings, files, replayConfig{count: len(expected), scale: scale})
 	require.Empty(t, plan.Verification.Paused)
+	if scale {
+		require.Equal(t, 117, plan.Coverage.Ecosystems["npm"].Confirmed)
+	}
 	require.Equal(t, 6, plan.Coverage.Ecosystems["oci"].Confirmed)
 	require.Len(t, plan.Verification.CoverageChecks, 6)
 	for _, check := range plan.Verification.CoverageChecks {

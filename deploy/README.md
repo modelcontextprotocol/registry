@@ -1338,7 +1338,10 @@ the existing plan. Only the rolling snapshot stores the full image map.
 - Confirmed missing evidence requires a second matching, unchanged observation. Confirmation pauses for an ecosystem
   when over 10% of attempted checks in either sweep are inconclusive, or over 10% and at least 50 appear missing.
   Supplemental listing and advisory checks use up to six seconds of the existing verification budget after the
-  normal decisions. The registry checks up to 100 entries and rotates through eligible image and bundle groups.
+  normal decisions. The registry checks up to 100 entries. Explicit malware advisory checks go first.
+  The remaining checks rotate across image groups, bundle groups and other packages. With all queues
+  full and no advisories, these receive 25, 25 and 50 attempts respectively. Each group covers one
+  server version and artifact kind. Unused slots go to other queues. Even failed listing reads count.
   The registry can promote a [confirmed missing npm release](../docs/administration/admin-operations.md#confirm-missing-npm-releases)
   to a normal finding under the existing `broken` rule. Deploying this code extends that rule
   wherever it is enabled. To rehearse first, put `broken` in manual mode or disable it before deployment.
@@ -1376,9 +1379,22 @@ Zero disables reuse or manifest GETs respectively. Invalid settings stop the job
 These settings leave the schedule and moderation controls unchanged.
 
 The [image preview](../docs/administration/admin-operations.md#preview-missing-container-tags)
-uses the same eight-hour batch. Up to 16 previously missing tags get the first checks
-from the recent share before integrity sampling can spend the Docker manifest GET budget.
-Overflow stays eligible for the regular rotation. Listed siblings still receive priority.
+uses the same eight-hour batch. Up to 16 repeat candidates get the first checks from the
+recent share. Larger repeat groups rotate with overlap between slots, and overflow stays
+eligible for regular sampling. Listed siblings still receive priority. The cache can carry
+up to 64 hashed retry hints for skipped or inconclusive tags, including a deferred manifest
+GET after a scoped negative HEAD. Hints affect scheduling only. A gap breaks confirmation.
+
+Docker Hub availability checks run before Docker Hub ownership lookups. When the batch
+includes deep Docker Hub samples, the sweep reserves one fifth of the manifest GET budget
+(8 of 40 by default) for integrity. Ownership checks can use all remaining attempts.
+The provider gates, retry accounting and overall limit apply to both phases.
+
+To replay the six historical image cases locally with a disposable test PostgreSQL server,
+run `REGISTRY_SCALE_REPLAY=1 go test -count=1 -v ./internal/malware ./internal/api/handlers/v0 -run '^TestImage(ColdRotation|ProductionScaleReplay)$'`.
+The cold run uses virtual time and normal request limits. The signed replay streams synthetic
+pages for 407,521 versions with the six tags in the recent sample, reuses package fixtures
+and accelerates only simulated artifact requests. Both tests run without live registries.
 
 For Docker Hub and GHCR, when a live listed sibling is unavailable, the job can check one
 public page of up to 100 tags (64 KiB) per repository for up to eight repositories per run.

@@ -143,7 +143,13 @@ listing. Each sweep requires an anonymous pull grant, an explicit `MANIFEST_UNKN
 response to GET, a healthy separate tag in the same repository and a final 404 from HEAD.
 A missing control, incomplete digest index, omitted evidence, provider throttle or exhausted
 quota prevents confirmation. The next sweep reserves space for repeat checks and
-prioritizes other listed tags in the same repository.
+prioritizes other listed tags in the same repository. A skipped or inconclusive tag
+can retain priority, but confirmation still requires two consecutive qualifying reports.
+An older tag without a priority hint may take several sweeps to enter the sample.
+
+After security checks, the registry shares live listing checks among container images,
+MCPB bundles and other packages. A confirmed tag without a current listing check stays
+in manual review. Its preview can change once the registry verifies the remaining options.
 
 If the sample has no healthy sibling, the sweep can look up a version tag on Docker Hub
 or GHCR. It must verify that tag separately with a successful HEAD and a valid digest.

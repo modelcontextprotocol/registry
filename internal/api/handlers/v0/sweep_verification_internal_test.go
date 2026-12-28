@@ -2,6 +2,7 @@ package v0
 
 import (
 	"context"
+	"strconv"
 	"testing"
 	"time"
 
@@ -177,4 +178,68 @@ func TestBundlePreviewGroupsSiblingsAndPreservesOptions(t *testing.T) {
 	require.Empty(t, plan.Decisions)
 	entry.Meta.Official.UpdatedAt = now.Add(time.Hour)
 	require.Empty(t, v.checkCoverage(t.Context(), plan, nil))
+}
+
+func TestCoverageQueueSharesAndRotatesListingBudget(t *testing.T) {
+	plan := &database.SweepPreview{Coverage: &malware.Coverage{}}
+	for _, kind := range []string{"npm", "mcpb", "oci"} {
+		for i := range 117 {
+			o := malware.Observation{Server: "org.example/fixture", Version: strconv.Itoa(i), RegistryType: kind, Identifier: "a", Recommendation: "review-alternatives", Reason: malware.ReasonMissingRelease}
+			plan.Coverage.Issues = append(plan.Coverage.Issues, o)
+			if kind != "npm" {
+				o.Identifier = "b"
+				plan.Coverage.Issues = append(plan.Coverage.Issues, o)
+			}
+		}
+	}
+	seen := map[int]bool{}
+	for slot := range 5 {
+		plan.ObservedAt = time.Unix(int64(slot)*28800, 0)
+		groups, _ := coverageQueue(plan)
+		require.Len(t, groups, 100)
+		counts := map[string]int{}
+		unique := map[int]bool{}
+		for _, group := range groups {
+			kind := plan.Coverage.Issues[group[0]].RegistryType
+			counts[kind]++
+			if kind != "npm" {
+				require.Len(t, group, 2)
+			}
+			for _, i := range group {
+				require.False(t, unique[i])
+				unique[i], seen[i] = true, true
+			}
+		}
+		require.Equal(t, map[string]int{"oci": 25, "mcpb": 25, "npm": 50}, counts)
+	}
+	require.Len(t, seen, len(plan.Coverage.Issues))
+
+	// A full ordinary queue cannot displace an explicit advisory at the end.
+	f := malware.Finding{Reason: malware.ReasonMalware, RegistryType: "cargo", Package: "demo", PackageVersion: "1.0.0"}
+	plan.Decisions = []database.SweepDecision{{Observed: true, Evidence: f}}
+	id := len(plan.Coverage.Issues)
+	plan.Coverage.Issues = append(plan.Coverage.Issues, malware.Observation{Reason: f.Reason, RegistryType: f.RegistryType, Identifier: f.Package, Pin: f.PackageVersion})
+	groups, matched := coverageQueue(plan)
+	require.Len(t, groups, 100)
+	require.Equal(t, []int{id}, groups[0])
+	require.Equal(t, f, matched[id])
+}
+
+func TestCoverageQueueReclaimsUnusedSlots(t *testing.T) {
+	c := &malware.Coverage{}
+	for _, kind := range []string{"npm", "mcpb", "oci"} {
+		count := 117
+		if kind != "npm" {
+			count = 6
+		}
+		for i := range count {
+			c.Issues = append(c.Issues, malware.Observation{Server: "org.example/test", Version: strconv.Itoa(i), RegistryType: kind, Recommendation: "review-alternatives", Reason: malware.ReasonMissingRelease})
+		}
+	}
+	groups, _ := coverageQueue(&database.SweepPreview{Coverage: c})
+	counts := map[string]int{}
+	for _, group := range groups {
+		counts[c.Issues[group[0]].RegistryType]++
+	}
+	require.Equal(t, map[string]int{"oci": 6, "mcpb": 6, "npm": 88}, counts)
 }
