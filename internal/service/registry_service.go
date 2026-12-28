@@ -136,6 +136,10 @@ func NewRegistryService(db database.Database, cfg *config.Config) RegistryServic
 	}
 }
 
+func (s *registryServiceImpl) GitHubServerOwnerID(ctx context.Context, serverName string) (int64, error) {
+	return s.db.GitHubServerOwnerID(ctx, serverName)
+}
+
 // ListServers returns registry entries with cursor-based pagination and optional filtering
 func (s *registryServiceImpl) ListServers(ctx context.Context, filter *database.ServerFilter, cursor string, limit int) ([]*apiv0.ServerResponse, string, error) {
 	// If limit is not set or negative, use a default limit

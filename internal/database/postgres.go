@@ -1034,6 +1034,12 @@ func (db *PostgreSQL) AcquirePublishLock(ctx context.Context, tx pgx.Tx, serverN
 		if tx == nil || !found || strings.ToLower(namespace) != owner.namespace {
 			return ErrGitHubOwner
 		}
+		if owner.existingServer != "" {
+			if owner.existingServer != serverName {
+				return ErrGitHubOwner
+			}
+			return acquireExistingGitHubLock(ctx, tx, owner, lockID)
+		}
 		return acquireGitHubPublishLock(ctx, tx, owner, lockID)
 	}
 

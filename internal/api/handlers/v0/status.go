@@ -133,9 +133,11 @@ func RegisterStatusEndpoints(api huma.API, pathPrefix string, registry service.R
 		}
 
 		// Verify publish or edit permissions for this server
-		hasPublish := jwtManager.HasPermission(currentServer.Server.Name, auth.PermissionActionPublish, claims.Permissions)
-		hasEdit := jwtManager.HasPermission(currentServer.Server.Name, auth.PermissionActionEdit, claims.Permissions)
-		if !hasPublish && !hasEdit {
+		ctx, allowed, err := publisherContext(ctx, registry, jwtManager, claims, currentServer.Server.Name, true)
+		if err != nil {
+			return nil, registryTokenError(err)
+		}
+		if !allowed {
 			return nil, huma.Error403Forbidden("You do not have publish or edit permissions for this server")
 		}
 
@@ -151,7 +153,6 @@ func RegisterStatusEndpoints(api huma.API, pathPrefix string, registry service.R
 		statusChange := buildStatusChangeRequestFromBody(input.Body, moderator)
 
 		// Update the server status using the service
-		ctx = githubWriteContext(ctx, claims, serverName)
 		updatedServer, err := registry.UpdateServerStatus(ctx, serverName, version, statusChange)
 		if errors.Is(err, database.ErrGitHubOwner) {
 			return nil, huma.Error403Forbidden(database.ErrGitHubOwner.Error())
@@ -270,9 +271,11 @@ func RegisterAllVersionsStatusEndpoints(api huma.API, pathPrefix string, registr
 		}
 
 		// Verify publish or edit permissions for this server
-		hasPublish := jwtManager.HasPermission(currentServer.Server.Name, auth.PermissionActionPublish, claims.Permissions)
-		hasEdit := jwtManager.HasPermission(currentServer.Server.Name, auth.PermissionActionEdit, claims.Permissions)
-		if !hasPublish && !hasEdit {
+		ctx, allowed, err := publisherContext(ctx, registry, jwtManager, claims, currentServer.Server.Name, true)
+		if err != nil {
+			return nil, registryTokenError(err)
+		}
+		if !allowed {
 			return nil, huma.Error403Forbidden("You do not have publish or edit permissions for this server")
 		}
 
@@ -297,7 +300,6 @@ func RegisterAllVersionsStatusEndpoints(api huma.API, pathPrefix string, registr
 		statusChange := buildStatusChangeRequestFromBody(input.Body, moderator)
 
 		// Update all versions' status using the service
-		ctx = githubWriteContext(ctx, claims, serverName)
 		updatedServers, err := registry.UpdateAllVersionsStatus(ctx, serverName, statusChange)
 		if errors.Is(err, database.ErrGitHubOwner) {
 			return nil, huma.Error403Forbidden(database.ErrGitHubOwner.Error())

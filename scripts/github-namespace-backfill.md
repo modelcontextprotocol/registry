@@ -1,6 +1,6 @@
 # Phased GitHub namespace protection
 
-After activation, a GitHub write needs its existing name permission and a numeric ID. Use the user's ID for personal grants, the organization's ID for its owners and the repository owner's ID for Actions. Client requests, public reads, non-GitHub permissions and moderation are unchanged.
+After activation, a GitHub write needs a name permission and a numeric ID. Existing servers can retain their exact names after a GitHub login changes, as described below. Use the user's ID for personal grants, the organization's ID for its owners and the repository owner's ID for Actions. Client requests, public reads, non-GitHub permissions and moderation are unchanged.
 
 | State | GitHub write access |
 | --- | --- |
@@ -38,8 +38,8 @@ Create a **separate** `reviewed-cutover.csv` with header `namespace,decision,log
 
 | Decision | login_id | When to use |
 | --- | --- | --- |
-| `match` | Positive ID | Stable, reviewed identity with the exact grant spelling. |
-| `defer` | Empty | Missing evidence, changed account, spelling conflict, unresolved transfer or other uncertainty. Existing access continues. |
+| `match` | Positive ID | Stable, reviewed identity with exact grant spelling or an approved case-only difference. |
+| `defer` | Empty | Missing evidence, changed account, unresolved spelling conflict, unresolved transfer or other uncertainty. Existing access continues. |
 | `review` | Empty | Only for a separately approved write pause with a recovery plan. A failed lookup alone never authorizes a pause. |
 
 Keep an access-controlled record of the file, approvals, exceptions, reviewer and next review date. Deferred rows retain null ownership and cutover fields. Use the following query after activation to reconcile the exact pending set before and after each batch.
@@ -49,6 +49,14 @@ SELECT namespace FROM github_namespace_owners
 WHERE owner_id IS NULL AND cutover_at IS NULL
 ORDER BY namespace;
 ```
+
+## Renames and capitalization changes
+
+The observation script flags spelling differences for review. Check every exact server name, including withdrawn listings and keys that differ only by case. Resolve historical ownership and transfer conflicts independently. Preserve the stored keys and versions. Do not merge or rewrite them.
+
+After a rename or capitalization change, a current GitHub publish grant can publish new versions and manage status for an exact existing server name when its numeric ID matches the verified owner or, if absent, the reviewed cutover ID. An exact grant still takes precedence. Unbound and paused rows gain no additional access. New servers require the exact current grant spelling. Edit permissions, blocks and moderation are unchanged.
+
+Wait for all writers to support this behavior before approving a case-only match. Older replicas can reject these updates during a rollout or rollback. Publishers should sign in again after a rename. Previously issued tokens retain their ordinary grants until expiry.
 
 ## Apply a reviewed batch
 
@@ -60,7 +68,7 @@ ORDER BY namespace;
 
 Record the namespace, previous and intended IDs, evidence, approval and results. Verify current account control or organization administration. Require a trusted record linking the original registry write to its authenticated owner or an approved recovery establishing a legitimate transfer. Public events, a login, repository ID or release alone are insufficient.
 
-A rename does not give the new login access to the old name. Retain the reservation and coordinate the transition privately. For a transfer of the same login, verify both parties or follow maintainer-approved recovery if the prior owner is unavailable.
+A rename never transfers a reservation to another ID. Recover unresolved reservations separately. For a transfer of the same login, verify both parties or follow maintainer-approved recovery if the prior owner is unavailable.
 
 | Operation | Script and private input |
 | --- | --- |

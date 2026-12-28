@@ -160,3 +160,59 @@ func TestGitHubCutoverReview(t *testing.T) {
 	_, err = svc.UpdateServerStatus(ctx, name, "1.0.0", &service.StatusChangeRequest{NewStatus: model.StatusDeleted, Moderator: true})
 	require.NoError(t, err)
 }
+
+// Simulate ownership and policy changes between request authorization and the
+// write transaction. The fallback never grants a new server.
+func TestGitHubExistingServer(t *testing.T) {
+	ctx := t.Context()
+	db := database.NewTestDB(t).(*database.PostgreSQL)
+	svc := service.NewRegistryService(db, &config.Config{})
+	const name = "io.github.former/server"
+	const ns = "io.github.former"
+	publish := func(ctx context.Context, name, version string) error {
+		_, err := svc.CreateServer(ctx, &apiv0.ServerJSON{Name: name, Version: version})
+		return err
+	}
+	change := func(sql string) {
+		t.Helper()
+		require.NoError(t, db.InTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, sql)
+			return err
+		}))
+	}
+	check := func(expected int64) {
+		t.Helper()
+		id, err := svc.GitHubServerOwnerID(ctx, name)
+		require.NoError(t, err)
+		require.Equal(t, expected, id)
+	}
+	scoped := database.WithGitHubExistingServer(ctx, name, 101)
+	require.NoError(t, publish(ctx, name, "1.0.0"))
+	require.ErrorIs(t, publish(scoped, name, "2.0.0"), database.ErrGitHubOwner)
+	change("INSERT INTO github_namespace_owners(namespace) VALUES ('io.github.former')")
+	check(0)
+	require.ErrorIs(t, publish(scoped, name, "2.0.0"), database.ErrGitHubOwner)
+	change("UPDATE github_namespace_owners SET cutover_at=now()")
+	check(0)
+	require.ErrorIs(t, publish(scoped, name, "2.0.0"), database.ErrGitHubOwner)
+	change("UPDATE github_namespace_owners SET cutover_id=101")
+	check(101)
+	require.ErrorIs(t, publish(database.WithGitHubExistingServer(ctx, name, 202), name, "2.0.0"), database.ErrGitHubOwner)
+	change("INSERT INTO github_namespace_rollout DEFAULT VALUES")
+	check(0)
+	require.ErrorIs(t, publish(scoped, name, "2.0.0"), database.ErrGitHubOwner)
+	change("DELETE FROM github_namespace_rollout")
+	require.NoError(t, publish(scoped, name, "2.0.0"))
+	require.ErrorIs(t, publish(scoped, ns+"/new", "1.0.0"), database.ErrGitHubOwner)
+	require.ErrorIs(t, publish(database.WithGitHubExistingServer(ctx, ns+"/new", 101), ns+"/new", "1.0.0"), database.ErrGitHubOwner)
+	require.NoError(t, db.SetNamespaceBlocked(ctx, "io.github", true))
+	check(0)
+	require.ErrorIs(t, publish(scoped, name, "3.0.0"), database.ErrGitHubOwner)
+	require.NoError(t, db.SetNamespaceBlocked(ctx, "io.github", false))
+	check(101)
+	// Recovery must supersede the reviewed ID even after a successful preflight.
+	change("UPDATE github_namespace_owners SET owner_id=202 WHERE owner_id IS NULL AND cutover_id=101")
+	check(202)
+	require.ErrorIs(t, publish(scoped, name, "3.0.0"), database.ErrGitHubOwner)
+	require.NoError(t, publish(database.WithGitHubExistingServer(ctx, name, 202), name, "3.0.0"))
+}
