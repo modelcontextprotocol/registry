@@ -47,7 +47,11 @@ func RegisterPublishEndpoint(api huma.API, pathPrefix string, registry service.R
 		}
 
 		// Verify that the token has permission to publish the server
-		if !jwtManager.HasPermission(input.Body.Name, auth.PermissionActionPublish, claims.Permissions) {
+		ctx, allowed, err := publisherContext(ctx, registry, jwtManager, claims, input.Body.Name, false)
+		if err != nil {
+			return nil, publishTokenProblem(err)
+		}
+		if !allowed {
 			return nil, publishProblem(apiv0.PermissionDenied, huma.Error403Forbidden(buildPermissionErrorMessage(input.Body.Name, claims.Permissions)))
 		}
 
@@ -64,7 +68,6 @@ func RegisterPublishEndpoint(api huma.API, pathPrefix string, registry service.R
 		// route it arrived on. /v0 and /v0.1 share one service instance, so nothing
 		// below this point can tell them apart otherwise.
 		ctx = service.ContextWithAPIVersion(ctx, pathPrefix)
-		ctx = githubWriteContext(ctx, claims, input.Body.Name)
 
 		// Publish the server with extensions
 		publishedServer, err := registry.CreateServer(ctx, &input.Body)

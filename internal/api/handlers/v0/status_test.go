@@ -101,7 +101,12 @@ func TestUpdateServerStatusEndpoint(t *testing.T) {
 
 	// Create the test servers
 	for _, server := range testServers {
-		_, err := registryService.CreateServer(database.WithGitHubOwner(t.Context(), strings.SplitN(server.Name, "/", 2)[0], 101), server)
+		namespace, _, _ := strings.Cut(server.Name, "/")
+		ownerID := int64(101)
+		if namespace == "io.github.otheruser" {
+			ownerID = 102
+		}
+		_, err := registryService.CreateServer(database.WithGitHubOwner(t.Context(), namespace, ownerID), server)
 		require.NoError(t, err)
 	}
 

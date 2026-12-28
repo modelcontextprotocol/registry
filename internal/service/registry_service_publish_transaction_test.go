@@ -102,6 +102,10 @@ func (d *countingDB) SetLatestVersion(context.Context, pgx.Tx, string, string) e
 	return errUnexpectedCall
 }
 
+func (d *countingDB) GitHubServerOwnerID(context.Context, string) (int64, error) {
+	return 0, errUnexpectedCall
+}
+
 func (d *countingDB) AcquirePublishLock(context.Context, pgx.Tx, string) error {
 	return errUnexpectedCall
 }

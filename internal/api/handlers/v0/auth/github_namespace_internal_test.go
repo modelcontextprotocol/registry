@@ -81,6 +81,15 @@ func TestGitHubCutoverExchange(t *testing.T) {
 				return err
 			}))
 			original, successor := exchange(12345), exchange(54321)
+			// A second exact spelling exists, but neither spelling is trusted yet.
+			cased, err := mgr.GenerateTokenResponse(ctx, auth.JWTClaims{
+				AuthMethod:  auth.MethodGitHubAT,
+				Permissions: []auth.Permission{{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.Octo-Org/*", GitHubOwnerID: 12345}},
+			})
+			require.NoError(t, err)
+			publish(cased.RegistryToken, "Octo-Org", "0.1.0", http.StatusOK)
+			publish(original, "Octo-Org", "0.2.0", http.StatusForbidden)
+
 			// A deferred namespace keeps its existing grants. Neither a user nor
 			// an Actions publish can reserve it for the first ID seen.
 			publish(successor, "octo-org", "0.1.0", http.StatusOK)
@@ -91,6 +100,10 @@ func TestGitHubCutoverExchange(t *testing.T) {
 				require.EqualValues(t, 1, tag.RowsAffected())
 				return err
 			}))
+			// Both exchanges can now maintain either exact server key.
+			publish(original, "Octo-Org", "0.2.0", http.StatusOK)
+			publish(oidc.RegistryToken, "Octo-Org", "1.0.0", http.StatusOK)
+			publish(successor, "Octo-Org", "2.0.0", http.StatusForbidden)
 			publish(original, "octo-org", "1.0.0", http.StatusOK)
 			publish(oidc.RegistryToken, "octo-org", "2.0.0", http.StatusOK)
 			publish(successor, "octo-org", "3.0.0", http.StatusForbidden)
@@ -103,6 +116,8 @@ func TestGitHubCutoverExchange(t *testing.T) {
 				require.EqualValues(t, 1, tag.RowsAffected())
 				return err
 			}))
+			publish(oidc.RegistryToken, "Octo-Org", "2.0.0", http.StatusForbidden)
+			publish(successor, "Octo-Org", "2.0.0", http.StatusOK)
 			publish(original, "octo-org", "3.0.0", http.StatusForbidden)
 			publish(oidc.RegistryToken, "octo-org", "3.0.0", http.StatusForbidden)
 			publish(successor, "octo-org", "3.0.0", http.StatusOK)

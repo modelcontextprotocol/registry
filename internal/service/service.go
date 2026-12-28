@@ -32,6 +32,8 @@ type RegistryService interface {
 	GetServerByNameAndVersion(ctx context.Context, serverName string, version string, includeDeleted bool) (*apiv0.ServerResponse, error)
 	// GetAllVersionsByServerName retrieve all versions of a server by server name
 	GetAllVersionsByServerName(ctx context.Context, serverName string, includeDeleted bool) ([]*apiv0.ServerResponse, error)
+	// GitHubServerOwnerID returns the ID allowed to maintain an existing server, or zero.
+	GitHubServerOwnerID(ctx context.Context, serverName string) (int64, error)
 	// CreateServer creates a new server version
 	CreateServer(ctx context.Context, req *apiv0.ServerJSON) (*apiv0.ServerResponse, error)
 	// UpdateServer edits the previously read server version and optionally its status.
