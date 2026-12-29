@@ -33,6 +33,7 @@ func WithGitHubExistingServer(ctx context.Context, name string, id int64) contex
 // Verified ownership supersedes the reviewed ID. Deferred and paused rows have neither.
 const githubServerOwnerIDSQL = `SELECT COALESCE(o.owner_id, o.cutover_id) FROM github_namespace_owners o
 	WHERE o.namespace = lower(split_part($1::text, '/', 1))
+	  AND NOT o.require_login
 	  AND (o.owner_id IS NOT NULL OR o.cutover_id IS NOT NULL)
 	  AND NOT EXISTS (SELECT 1 FROM github_namespace_rollout)
 	  AND EXISTS (SELECT 1 FROM servers WHERE server_name = $1)
@@ -64,7 +65,7 @@ func acquireExistingGitHubLock(ctx context.Context, tx pgx.Tx, owner githubOwner
 
 // A binding and the first publish commit together. The namespace primary key
 // also serializes first publishes of different servers under the same login.
-func acquireGitHubPublishLock(ctx context.Context, tx pgx.Tx, owner githubOwner, lockID int64) error {
+func acquireGitHubPublishLock(ctx context.Context, tx pgx.Tx, owner githubOwner, lockID int64, serverName string) error {
 	// Send one batch, but keep separate READ COMMITTED snapshots. A writer
 	// that waits for activation must see the reservations in the next statement.
 	batch := &pgx.Batch{}
@@ -87,11 +88,12 @@ func acquireGitHubPublishLock(ctx context.Context, tx pgx.Tx, owner githubOwner,
 		WHERE EXISTS (SELECT 1 FROM github_namespace_rollout)
 		   OR ($2::bigint > 0 AND (
 			SELECT CASE
+				WHEN $4::text = ANY(reserved_servers) THEN false
 				WHEN owner_id IS NOT NULL THEN owner_id = $2
 				WHEN cutover_at IS NULL THEN true
 				ELSE cutover_id = $2 END
 			FROM github_namespace_owners WHERE namespace = $1 FOR SHARE
-		))`, owner.namespace, owner.id, lockID).Exec(func(tag pgconn.CommandTag) error {
+		))`, owner.namespace, owner.id, lockID, serverName).Exec(func(tag pgconn.CommandTag) error {
 		locked = tag.RowsAffected() == 1
 		return nil
 	})

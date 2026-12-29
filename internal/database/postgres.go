@@ -1040,7 +1040,7 @@ func (db *PostgreSQL) AcquirePublishLock(ctx context.Context, tx pgx.Tx, serverN
 			}
 			return acquireExistingGitHubLock(ctx, tx, owner, lockID)
 		}
-		return acquireGitHubPublishLock(ctx, tx, owner, lockID)
+		return acquireGitHubPublishLock(ctx, tx, owner, lockID, serverName)
 	}
 
 	if _, err := db.getExecutor(tx).Exec(ctx, "SELECT pg_advisory_xact_lock($1)", lockID); err != nil {
