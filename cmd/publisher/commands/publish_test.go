@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/registry/cmd/publisher/commands"
@@ -481,4 +482,41 @@ func TestPublishCommandInlineErrors(t *testing.T) {
 			require.NotContains(t, err.Error(), "\x1b")
 		})
 	}
+}
+
+func TestPublishCommand_LegacyTokenWarning(t *testing.T) {
+	server := SetupMockRegistryServer(t, nil, nil)
+	SetupTestToken(t, server.URL, "test-token")
+	dir, serverFile := CreateTestServerJSON(t, apiv0.ServerJSON{
+		Schema: model.CurrentSchemaURL, Name: "com.example/test-server",
+		Description: "A test server", Version: "1.0.0",
+	})
+	t.Chdir(t.TempDir())
+
+	output, err := os.CreateTemp(t.TempDir(), "stderr")
+	require.NoError(t, err)
+	previous := os.Stderr
+	os.Stderr = output
+	t.Cleanup(func() {
+		os.Stderr = previous
+		_ = output.Close()
+	})
+
+	require.NoError(t, commands.PublishCommand([]string{serverFile}))
+	info, err := output.Stat()
+	require.NoError(t, err)
+	require.Zero(t, info.Size())
+
+	for _, path := range []string{filepath.Join(dir, ".mcpregistry_registry_token"), ".mcpregistry_github_token"} {
+		require.NoError(t, os.WriteFile(path, []byte("private-fixture"), 0600))
+		require.NoError(t, commands.PublishCommand([]string{serverFile}))
+		assert.FileExists(t, path)
+		require.NoError(t, os.Remove(path))
+	}
+	_, err = output.Seek(0, io.SeekStart)
+	require.NoError(t, err)
+	data, err := io.ReadAll(output)
+	require.NoError(t, err)
+	assert.Equal(t, 2, strings.Count(string(data), "warning: legacy"))
+	assert.NotContains(t, string(data), "private-fixture")
 }

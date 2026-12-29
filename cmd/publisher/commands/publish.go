@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -75,11 +76,29 @@ func readSubmission(serverFile string) ([]byte, apiv0.ServerJSON, error) {
 	return serverData, serverJSON, nil
 }
 
+// Warn once per invocation without reading credentials or changing the submission.
+func warnLegacyTokens(serverFile string) {
+	dirs := []string{"."}
+	if dir := filepath.Dir(serverFile); dir != "." {
+		dirs = append(dirs, dir)
+	}
+	for _, dir := range dirs {
+		for _, name := range legacyIntermediateFiles {
+			if info, err := os.Lstat(filepath.Join(dir, name)); err == nil && !info.IsDir() {
+				_, _ = fmt.Fprintf(os.Stderr, "warning: legacy token file %s found. Remove it before packaging and revoke any exposed credentials.\n", name)
+				return
+			}
+		}
+	}
+}
+
 func publishFile(ctx context.Context, serverFile string, skip bool, timeout time.Duration) error {
 	serverData, serverJSON, err := readSubmission(serverFile)
 	if err != nil {
 		return err
 	}
+
+	warnLegacyTokens(serverFile)
 
 	// Load saved token
 	tokenPath, err := tokenFilePath()
