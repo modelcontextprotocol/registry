@@ -50,7 +50,7 @@ func checkWebsite(ctx context.Context, tr http.RoundTripper, raw string) malware
 		return malware.WebsiteResult{Check: malware.WebsiteUnavailable, Status: status}
 	}
 	const maxPage = 256 << 10
-	reader := io.LimitReader(resp.Body, maxPage)
+	reader := &io.LimitedReader{R: resp.Body, N: maxPage + 1}
 	media, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	var text string
 	switch media {
@@ -71,6 +71,9 @@ func checkWebsite(ctx context.Context, tr http.RoundTripper, raw string) malware
 	result := malware.WebsiteResult{Check: malware.WebsiteNoHints, Status: status, Packages: malware.WebsitePackages(text)}
 	if mcpMention.MatchString(text) && setupHint.MatchString(text) {
 		result.Check = malware.WebsiteSetup
+		if reader.N > 0 && malware.UsableSetupResponse(resp) {
+			result.Setup = malware.ParseSetup(text)
+		}
 	}
 	return result
 }

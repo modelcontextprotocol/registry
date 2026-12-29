@@ -228,10 +228,15 @@ func TestWebsiteSetupRequiresReviewOnBrokenPackages(t *testing.T) {
 		p := buildPreview(s, &initial, rows)
 		require.Equal(t, review, p.Decisions[0].Recommendation)
 		require.Equal(t, check.ReviewReason(), p.Decisions[0].Reason)
+		if check != "" {
+			require.Equal(t, 0, *p.Decisions[0].SetupIssue)
+		}
+		require.Nil(t, p.Decisions[1].SetupIssue)
 		require.Equal(t, wouldHold, p.Decisions[1].Recommendation)
 	}
 	s.Coverage.Issues[0].WebsiteCheck = malware.WebsiteSetup
 	s.Coverage.Issues[0].UpdatedAt = s.ObservedAt
+	require.Nil(t, buildPreview(s, &initial, rows).Decisions[0].SetupIssue)
 	require.Equal(t, malware.WebsiteUnchecked.ReviewReason(), buildPreview(s, &initial, rows).Decisions[0].Reason)
 	s.Coverage = nil
 	require.Equal(t, review, buildPreview(s, &initial, rows).Decisions[0].Recommendation)

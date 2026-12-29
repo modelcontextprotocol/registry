@@ -50,6 +50,52 @@ class SweepCommandsTest(unittest.TestCase):
                 mod.main()
             api.assert_not_called()
 
+    def test_setup_preview_groups_65_reviews_without_approving(self):
+        issues, decisions = [], []
+        for i in range(65):
+            local = i < 44
+            proof = dict(source="site", historical=i != 0, page="unpinned",
+                         readme="local-app" if local else "unpinned",
+                         release="installer" if local else "no-assets")
+            issues.append(dict(server="org.one/demo" if local else "org.two/demo",
+                               identifier="demo", registryType="npm" if local else "pypi",
+                               version=str(i), pin=str(i % 14 if local else i), updatedAt="date",
+                               websiteCheck="setup-hints", setup=proof,
+                               reason="missing-package" if local else "pinned_release_has_no_files",
+                               recommendation="wait" if local else "review-alternatives"))
+            decisions.append(dict(setupIssue=i, id=i+1, revision=1, recommendation="review", observed=True))
+        plan = dict(observedAt="now", coverageComplete=True, decisions=decisions,
+                    coverage=dict(issues=issues), verification=dict(decisions=decisions))
+        with patch.object(mod, "api", return_value=plan) as api, patch("sys.argv", ["cli", "setup-preview"]), \
+             patch.dict("os.environ", REGISTRY_TOKEN="test", REGISTRY_URL=mod.PROD), redirect_stdout(io.StringIO()) as out:
+            mod.main()
+            api.assert_called_once_with(mod.PROD, "test", "sweep-preview")
+        result = json.loads(out.getvalue())
+        self.assertTrue(result["previewOnly"])
+        self.assertEqual(result["counts"], {"wait": 44, "would-hold": 21})
+        self.assertEqual([len(g["versions"]) for g in result["groups"]], [44, 21])
+        for issue in issues:
+            issue["recommendation"] = "review-alternatives"
+        self.assertEqual(mod.setup_preview(plan)["counts"], {"would-remove-reference": 44, "would-hold": 21})
+        for guard in (dict(coverageComplete=False), dict(existenceUnknown=1), dict(paused=["stale report"]),
+                      dict(verification={}), dict(coverage=dict(issues=issues, omitted=1))):
+            self.assertEqual(mod.setup_preview(dict(plan, **guard))["counts"], {"review": 65})
+        plan["coverageUpdates"] = [dict(issue=0, state="changed"), dict(issue=44, state="held")]
+        self.assertEqual(mod.setup_preview(plan)["counts"],
+                         {"review": 1, "resolved": 1, "would-remove-reference": 43, "would-hold": 20})
+        self.assertTrue(all(d["recommendation"] == "review" for d in decisions))
+
+    def test_setup_proposals_require_agreeing_evidence(self):
+        issue = dict(recommendation="review-alternatives", reason="pinned_release_has_no_files",
+                     registryType="pypi", version="1", pin="1", websiteCheck="setup-hints")
+        proof = dict(source="site", historical=True, page="unpinned", readme="unpinned", release="no-assets")
+        for change in (dict(historical=False), dict(page="exact-pin"), dict(readme="other-pin"),
+                       dict(release="other-assets"), dict(release=None), dict(readme="local-app")):
+            self.assertEqual(mod.setup_action(issue, dict(proof, **change)), "review")
+        for change in (dict(version="2"), dict(onlyOption=True), dict(websiteCheck="unavailable"),
+                       dict(recommendation="review"), dict(reason="missing-package")):
+            self.assertEqual(mod.setup_action(dict(issue, **change), proof), "review")
+
     def test_bundle_preview_is_read_only_and_groups_versions(self):
         issue = dict(server="demo", version="1", registryType="mcpb", identifier="url",
                      reason="missing-release", updatedAt="date", recommendation="review-alternatives")

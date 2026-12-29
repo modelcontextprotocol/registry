@@ -1255,8 +1255,11 @@ and URL templates are ineligible. JSON and SSE responses are limited to 1 MiB pe
 Session IDs stay in memory for the handshake.
 
 After hosted discovery, the signed sweep samples setup websites on active versions.
-It prioritizes sites associated with current malware hits, then rotates among
-missing packages, new and older website-only versions, and other listings.
+It prioritizes sites associated with current malware hits. The next six slots
+favor repeated and new broken npm and PyPI findings. The sweep then rotates
+among all pools, including website-only versions and other missing references.
+The previous signed cache carries opaque scheduling hints only. It cannot
+confirm a missing release.
 For a GitHub repository root the probe reads the default branch’s `README.md`
 from `raw.githubusercontent.com`. It makes one anonymous GET using the public
 HTTPS and DNS safeguards, follows no redirects or links, runs no scripts, and
@@ -1267,6 +1270,20 @@ seconds per page, one request per second, four per host and 16 per run. It stops
 checking a host on a connection failure, HTTP 429 or 5xx. Aggregate counts
 appear under `REGISTRY_SWEEP_WEBSITES`. A missing package with a website and
 no declared remote retains its `websiteCheck` classification.
+
+A separate 45-second preview checks tagged GitHub READMEs and release metadata
+for eligible single-package reviews. It reserves 15 seconds for delivery and
+uses the GitHub provider gate. Up to four of the existing 32 metadata requests
+are reserved when the previous cache contains pending setup checks. Each
+repository uses one page of up to 100 releases. A GitHub move to a numeric
+repository ID can consume one additional request. The only other requests
+are for tagged READMEs on `raw.githubusercontent.com` (up to 72, two per
+second, 256 KiB each). The sweep only constructs paths for the listing's
+GitHub publisher and a numeric three-part tag, optionally prefixed by `v`.
+Quota or transient errors stop the pass. Missing tags, partial results and
+absent READMEs supply no proof. See `REGISTRY_SWEEP_SETUP` for aggregate
+counts and [setup-preview](../docs/administration/admin-operations.md#preview-setup-alternatives)
+for grouped manual review. These hints never enter enforcement.
 
 For each page, the sweep extracts up to eight distinct literal package
 references from common Python, npm, Cargo and .NET commands or simple

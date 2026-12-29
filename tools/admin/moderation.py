@@ -260,6 +260,60 @@ def apply_dismissals(url, token, filename):
 
 
 
+def setup_preview(plan):
+    """Report only review decisions matched to the live listing by the registry."""
+    coverage = plan.get("coverage") or {}
+    issues = coverage.get("issues", [])
+    verification = plan.get("verification") or {}
+    warnings = list(plan.get("paused") or []) + list(verification.get("paused") or [])
+    if not plan.get("coverageComplete") or plan.get("existenceUnknown") or coverage.get("omitted"):
+        warnings.append("Incomplete sweep evidence")
+    verified = {(v["id"], v["revision"]) for v in verification.get("decisions", [])
+                if v.get("recommendation") == "review" and not v.get("actionId")}
+    updates = {u["issue"]: u["state"] for u in plan.get("coverageUpdates", [])}
+    groups, counts = {}, {}
+    for d in plan.get("decisions", []):
+        i = d.get("setupIssue")
+        if i is None or d["recommendation"] != "review" or not d.get("observed"):
+            continue
+        issue = issues[i]
+        proof = issue.get("setup") or {}
+        key = (issue["server"], issue["registryType"], issue["identifier"], proof.get("source"),
+               proof.get("page"), proof.get("readme"))
+        group = groups.setdefault(key, dict(server=key[0], registryType=key[1], package=key[2],
+                                            source=key[3], page=key[4], readme=key[5], versions=[]))
+        action = "review"
+        if updates.get(i) in ("held", "reference-removed"):
+            action = "resolved"
+        elif not warnings and i not in updates and (d["id"], d["revision"]) in verified:
+            action = setup_action(issue, proof)
+        counts[action] = counts.get(action, 0) + 1
+        group["versions"].append(dict(finding=d["id"], revision=d["revision"], version=issue["version"],
+                                      pin=issue.get("pin"), updatedAt=issue["updatedAt"],
+                                      websiteCheck=issue.get("websiteCheck"), release=proof.get("release"),
+                                      historical=proof.get("historical", False), recommendation=action))
+    return dict(previewOnly=True, runId=verification.get("runId"), observedAt=plan["observedAt"],
+                counts=counts, warnings=warnings, groups=list(groups.values()))
+
+
+def setup_action(issue, proof):
+    # Only Coverage.Compare can establish a repeat. Missing metadata, a generic
+    # page alone or the absence of an installer cannot establish a broken listing.
+    if issue["recommendation"] == "wait":
+        return "wait"
+    if (issue["recommendation"] != "review-alternatives" or issue.get("onlyOption")
+            or issue.get("websiteCheck") != "setup-hints" or not proof.get("source")):
+        return "review"
+    if (proof.get("release") == "installer" and proof.get("readme") == "local-app"
+            and proof.get("page") in ("unpinned", "local-app")):
+        return "would-remove-reference"
+    if (proof.get("historical") and proof.get("page") == proof.get("readme") == "unpinned"
+            and proof.get("release") == "no-assets" and issue["reason"] == "pinned_release_has_no_files"
+            and issue["registryType"] == "pypi" and issue["version"] == issue.get("pin")):
+        return "would-hold"
+    return "review"
+
+
 def artifact_preview(plan, kind):
     """Group signed coverage by version. This has no apply or import path."""
     coverage = plan.get("coverage")
@@ -357,6 +411,7 @@ def main():
     commands.add_parser("summary", help="Summarize the latest hosted sweep and current review decisions")
     coverage = commands.add_parser("coverage", help="Read the signed ecosystem coverage preview")
     coverage.add_argument("--details", action="store_true", help="Show JSON evidence and preview checks")
+    commands.add_parser("setup-preview", help="Group website and release evidence for manual review only")
     commands.add_parser("image-preview", help="Preview Docker tag cleanup and later admin actions without applying changes")
     commands.add_parser("bundle-preview", help="Preview MCPB cleanup by listing version without applying changes")
     commands.add_parser("automation-preview", help="Read the last automatic sweep plan without syncing or applying it")
@@ -443,6 +498,8 @@ def main():
         print(f"Reversed action {args.action_id} and reopened the finding for review.")
     elif args.command == "coverage":
         show_coverage(api(url, token, "sweep-preview"), args.details)
+    elif args.command == "setup-preview":
+        print(json.dumps(setup_preview(api(url, token, "sweep-preview")), indent=2))
     elif args.command in ("bundle-preview", "image-preview"):
         kind = "oci" if args.command == "image-preview" else "mcpb"
         print(json.dumps(artifact_preview(api(url, token, "sweep-preview"), kind), indent=2))

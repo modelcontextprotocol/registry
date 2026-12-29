@@ -33,6 +33,8 @@ type SweepPreview struct {
 }
 
 type SweepDecision struct {
+	// Index into the signed coverage snapshot, never an enforcement input.
+	SetupIssue       *int            `json:"setupIssue,omitempty"`
 	RequiresApproval bool            `json:"requiresApproval,omitempty"`
 	ID               int64           `json:"id"`
 	Revision         int64           `json:"revision"`
@@ -201,6 +203,12 @@ func buildPreview(s malware.Submission, prior *SweepPreview, open []previewRow) 
 		}
 		repeated := prior != nil && previous[r.ID] == r.Revision && r.UpdatedAt != nil && !r.UpdatedAt.After(prior.ObservedAt)
 		d.Recommendation, d.Reason = r.recommend(d.Observed, p.CoverageComplete, repeated, len(matches), p.Coverage)
+		if d.Recommendation == review && d.Observed && r.Listing != nil && r.singleActivePin(len(matches)) &&
+			r.Listing.WebsiteURL != "" && len(r.Listing.Remotes) == 0 {
+			if i := r.websiteIssue(s.Coverage); i >= 0 && s.Coverage.Issues[i].WebsiteCheck != "" {
+				d.SetupIssue = &i
+			}
+		}
 		p.Counts[d.Recommendation]++
 		p.Decisions = append(p.Decisions, d)
 	}
@@ -312,11 +320,16 @@ func (r previewRow) recommend(observed, complete, repeated bool, matches int, co
 		return review, "No exact release could be checked."
 	case !complete || !observed:
 		return review, "No matching observation in a complete current sweep."
-	case matches != 1 || r.Status == nil || *r.Status != string(model.StatusActive) || f.Status != *r.Status || !f.ExactBrokenPin(r.Listing.Packages):
+	case !r.singleActivePin(matches):
 		return review, "Multiple findings, inactive listing or ambiguous package reference."
 	default:
 		return r.brokenOption(repeated, coverage)
 	}
+}
+
+func (r previewRow) singleActivePin(matches int) bool {
+	return matches == 1 && r.Status != nil && *r.Status == string(model.StatusActive) &&
+		r.Evidence.Status == *r.Status && r.Evidence.ExactBrokenPin(r.Listing.Packages)
 }
 
 func (r previewRow) brokenOption(repeated bool, coverage *malware.Coverage) (string, string) {
@@ -345,14 +358,21 @@ func (r previewRow) brokenOption(repeated bool, coverage *malware.Coverage) (str
 // The live website alone prevents a hold, including for an older or truncated
 // report. Only use page hints for the exact observed listing and package.
 func (r previewRow) websiteCheck(c *malware.Coverage) malware.WebsiteCheck {
+	if i := r.websiteIssue(c); i >= 0 {
+		return c.Issues[i].WebsiteCheck
+	}
+	return malware.WebsiteUnchecked
+}
+
+func (r previewRow) websiteIssue(c *malware.Coverage) int {
 	if c != nil && r.UpdatedAt != nil {
 		f := r.Evidence
-		for _, o := range c.Issues {
+		for i, o := range c.Issues {
 			if o.Server == f.Server && o.Version == f.Version && o.UpdatedAt.Equal(*r.UpdatedAt) &&
 				o.RegistryType == f.RegistryType && o.Identifier == f.Package && o.Pin == f.PackageVersion && o.Reason == f.Reason {
-				return o.WebsiteCheck
+				return i
 			}
 		}
 	}
-	return malware.WebsiteUnchecked
+	return -1
 }
