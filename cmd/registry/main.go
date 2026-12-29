@@ -17,6 +17,7 @@ import (
 	v0 "github.com/modelcontextprotocol/registry/internal/api/handlers/v0"
 	"github.com/modelcontextprotocol/registry/internal/config"
 	"github.com/modelcontextprotocol/registry/internal/database"
+	"github.com/modelcontextprotocol/registry/internal/domainproof"
 	"github.com/modelcontextprotocol/registry/internal/importer"
 	"github.com/modelcontextprotocol/registry/internal/malware"
 	"github.com/modelcontextprotocol/registry/internal/service"
@@ -66,6 +67,11 @@ func main() {
 
 	// Initialize configuration
 	cfg := config.NewConfig()
+	if cfg.RequireBoundDomainProofs || cfg.DomainAuthURL != "" {
+		if _, err := domainproof.BaseURL(cfg.DomainAuthURL); err != nil {
+			log.Fatalf("Invalid MCP_REGISTRY_DOMAIN_AUTH_URL: %v", err)
+		}
+	}
 	if err := cfg.ValidateMalwareCheckMode(); err != nil {
 		log.Fatalf("Invalid malware check configuration: %v", err)
 	}

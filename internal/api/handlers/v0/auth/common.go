@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math/big"
 	"net"
 	"regexp"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/modelcontextprotocol/registry/internal/auth"
 	"github.com/modelcontextprotocol/registry/internal/config"
+	"github.com/modelcontextprotocol/registry/internal/domainproof"
 )
 
 // readErrorBody reads an upstream error response body for inclusion in an
@@ -63,7 +65,7 @@ type PublicKeyInfo struct {
 type SignatureTokenExchangeInput struct {
 	Domain          string `json:"domain" doc:"Domain name" example:"example.com" required:"true"`
 	Timestamp       string `json:"timestamp" doc:"RFC3339 timestamp" example:"2023-01-01T00:00:00Z" required:"true"`
-	SignedTimestamp string `json:"signed_timestamp" doc:"Hex-encoded signature of timestamp" example:"abcdef1234567890" required:"true"`
+	SignedTimestamp string `json:"signed_timestamp" doc:"Domain proof (v2: and hex signature) or legacy hex timestamp signature" example:"abcdef1234567890" required:"true"`
 }
 
 // KeyFetcher defines a function type for fetching keys from external sources
@@ -257,6 +259,29 @@ func (h *CoreAuthHandler) CreateJWTClaimsAndToken(ctx context.Context, authMetho
 	return tokenResponse, nil
 }
 
+// A marked proof is verified only in its declared format, even during migration.
+func (h *CoreAuthHandler) domainProof(method auth.Method, domain, timestamp, signed string) ([]byte, []byte, error) {
+	raw, bound := strings.CutPrefix(signed, domainproof.Marker)
+	var prefix string
+	if bound {
+		if h.config.DomainAuthURL == "" {
+			return nil, nil, errors.New("registry-bound login is unavailable, ask the operator to set MCP_REGISTRY_DOMAIN_AUTH_URL")
+		}
+		var err error
+		prefix, err = domainproof.Prefix(h.config.DomainAuthURL, string(method), domain)
+		if err != nil {
+			return nil, nil, err
+		}
+	} else if h.config.RequireBoundDomainProofs {
+		return nil, nil, errors.New("upgrade mcp-publisher to use registry-bound domain authentication")
+	}
+	signature, err := DecodeAndValidateSignature(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	return []byte(prefix + timestamp), signature, nil
+}
+
 // ExchangeToken is a shared method for token exchange that takes a key fetcher function,
 // subdomain inclusion flag, and auth method
 func (h *CoreAuthHandler) ExchangeToken(
@@ -270,7 +295,7 @@ func (h *CoreAuthHandler) ExchangeToken(
 		return nil, err
 	}
 
-	signature, err := DecodeAndValidateSignature(signedTimestamp)
+	messageBytes, signature, err := h.domainProof(authMethod, domain, timestamp, signedTimestamp)
 	if err != nil {
 		return nil, err
 	}
@@ -309,7 +334,6 @@ func (h *CoreAuthHandler) ExchangeToken(
 		return nil, fmt.Errorf("no valid MCP public key found")
 	}
 
-	messageBytes := []byte(timestamp)
 	err = VerifySignatureWithKeys(publicKeys, messageBytes, signature)
 	if err != nil {
 		return nil, err
@@ -317,7 +341,11 @@ func (h *CoreAuthHandler) ExchangeToken(
 
 	permissions := BuildPermissions(domain, includeSubdomains)
 
-	return h.CreateJWTClaimsAndToken(ctx, authMethod, domain, permissions)
+	response, err := h.CreateJWTClaimsAndToken(ctx, authMethod, domain, permissions)
+	if err == nil && h.config.DomainAuthURL != "" && !strings.HasPrefix(signedTimestamp, domainproof.Marker) {
+		log.Printf("domain-auth: accepted legacy %s proof", authMethod)
+	}
+	return response, err
 }
 
 func ParseMCPKeysFromStrings(inputs []string) []struct {

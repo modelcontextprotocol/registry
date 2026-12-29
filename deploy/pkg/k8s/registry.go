@@ -66,6 +66,10 @@ func productionImage(conf *config.Config, repository string) (string, error) {
 func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, environment string, ingressNginx *helm.Chart, pgCluster *apiextensions.CustomResource) (*corev1.Service, error) {
 	conf := config.New(ctx, "mcp-registry")
 	githubClientId := conf.Require("githubClientId")
+	publicURL := "https://" + environment + ".registry.modelcontextprotocol.io"
+	if environment == "prod" {
+		publicURL = "https://registry.modelcontextprotocol.io"
+	}
 
 	const registryRepository = "ghcr.io/modelcontextprotocol/registry"
 	image := registryRepository + ":main"
@@ -364,13 +368,16 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 									Value: pulumi.String("*"),
 								},
 								&corev1.EnvVarArgs{
-									Name: pulumi.String("MCP_REGISTRY_GITHUB_OIDC_AUDIENCE"),
-									Value: pulumi.String(func() string {
-										if environment == "prod" {
-											return "https://registry.modelcontextprotocol.io"
-										}
-										return "https://" + environment + ".registry.modelcontextprotocol.io"
-									}()),
+									Name:  pulumi.String("MCP_REGISTRY_GITHUB_OIDC_AUDIENCE"),
+									Value: pulumi.String(publicURL),
+								},
+								&corev1.EnvVarArgs{
+									Name:  pulumi.String("MCP_REGISTRY_DOMAIN_AUTH_URL"),
+									Value: pulumi.String(publicURL),
+								},
+								&corev1.EnvVarArgs{
+									Name:  pulumi.String("MCP_REGISTRY_REQUIRE_BOUND_DOMAIN_PROOFS"),
+									Value: pulumi.String(strconv.FormatBool(conf.GetBool("requireBoundDomainProofs"))),
 								},
 							}, append(adminEnv, poolEnv...)...),
 							// StartupProbe protects the DB-retry budget in cmd/registry/main.go:

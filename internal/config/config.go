@@ -72,6 +72,10 @@ type Config struct {
 
 	GitHubOIDCAudience string `env:"GITHUB_OIDC_AUDIENCE" envDefault:""`
 
+	// Domain authentication uses the external base URL, independent of OIDC.
+	DomainAuthURL            string `env:"DOMAIN_AUTH_URL"`
+	RequireBoundDomainProofs bool   `env:"REQUIRE_BOUND_DOMAIN_PROOFS" envDefault:"false"`
+
 	// OIDC Configuration
 	OIDCEnabled      bool   `env:"OIDC_ENABLED" envDefault:"false"`
 	OIDCIssuer       string `env:"OIDC_ISSUER" envDefault:""`
