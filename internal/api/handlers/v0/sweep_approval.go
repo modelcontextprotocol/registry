@@ -61,8 +61,8 @@ func registerSweepApproval(api huma.API, prefix string, mgr *auth.JWTManager, st
 		}
 		// Recheck upstream outside the transaction on both requests. Only use
 		// signed evidence for hosted discovery. Never probe endpoints from the API.
-		verifier, _ := newSweepVerifier(store, registry, cfg, plan.Hosted)
-		if !verifier.recheckApproval(ctx, selection) {
+		verifier, recheck := newSweepVerifier(store, registry, cfg, plan.Hosted)
+		if !verifier.recheckApproval(ctx, selection) || recheck.MergeSafety(nil) != nil {
 			return nil, huma.Error409Conflict("Could not reconfirm every selected action. Refresh the preview.")
 		}
 		if err = store.ReviewSweepActions(ctx, selection, request, service.LatestVersion); err != nil {

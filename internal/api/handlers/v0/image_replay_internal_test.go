@@ -28,6 +28,20 @@ type replayImages map[string]bool
 
 func (images replayImages) RoundTrip(r *http.Request) (*http.Response, error) {
 	resp := &http.Response{Request: r, StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody}
+	switch r.URL.Path {
+	case "/is-number/7.0.0":
+		resp.Body = io.NopCloser(strings.NewReader(`{"name":"is-number","version":"7.0.0","dist":{"tarball":"https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz"}}`))
+		return resp, nil
+	case "/-/package/is-number/dist-tags":
+		resp.Body = io.NopCloser(strings.NewReader(`{"latest":"7.0.0"}`))
+		return resp, nil
+	case "/pypi/six/1.16.0/json":
+		resp.Body = io.NopCloser(strings.NewReader(`{"info":{"name":"six","version":"1.16.0"},"urls":[{"url":"https://files.pythonhosted.org/example"}]}`))
+		return resp, nil
+	case "/simple/six/":
+		resp.Body = io.NopCloser(strings.NewReader(`{"name":"six","files":[{"filename":"six-1.16.0.tar.gz"}]}`))
+		return resp, nil
+	}
 	if r.URL.Host == "gitlab.com" {
 		if strings.Contains(r.URL.Path, "/missing/") {
 			resp.StatusCode = http.StatusNotFound
@@ -62,7 +76,7 @@ func (images replayImages) RoundTrip(r *http.Request) (*http.Response, error) {
 		resp.StatusCode = 404
 		return resp, nil
 	}
-	if strings.HasPrefix(repo, "fixture/") {
+	if strings.HasPrefix(repo, "fixture/") || repo == "library/busybox" || repo == "modelcontextprotocol/registry" {
 		resp.Header.Set("Docker-Content-Digest", "sha256:"+strings.Repeat("a", 64))
 		return resp, nil
 	}
@@ -98,6 +112,17 @@ func imageReplayServer(t *testing.T, db *database.PostgreSQL, page http.HandlerF
 			var batch struct{ Queries []json.RawMessage }
 			_ = json.NewDecoder(r.Body).Decode(&batch)
 			_ = json.NewEncoder(w).Encode(map[string]any{"results": make([]struct{}, len(batch.Queries))})
+		case "/v0.1/admin/sweep-budget":
+			body, _ := io.ReadAll(r.Body)
+			var b malware.BudgetRequest
+			if json.Unmarshal(body, &b) != nil || !b.Valid(time.Now()) || r.Header.Get(malware.SweepSignatureHeader) != malware.BudgetSignature(key, body, nil) || len(b.Cooldowns) != 0 {
+				t.Error("bad request or unexpected provider cooldown")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			grant := &malware.BudgetGrant{}
+			w.Header().Set(malware.SweepSignatureHeader, malware.BudgetSignature(key, body, grant))
+			_ = json.NewEncoder(w).Encode(grant)
 		case "/v0.1/admin/sweep-cache":
 			cache, err := db.SweepCache(r.Context())
 			stamp := r.Header.Get("X-Sweep-At")
@@ -179,7 +204,7 @@ func runImageReplay(t *testing.T, db *database.PostgreSQL, images replayImages, 
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	var plan *database.SweepPreview
 	for pass := range 2 {
-		_, err := malware.Sweep(ctx, sweep, io.Discard)
+		_, err := malware.ScheduledSweep(ctx, sweep, io.Discard)
 		require.NoError(t, err)
 		var s malware.Submission
 		select {
@@ -187,6 +212,8 @@ func runImageReplay(t *testing.T, db *database.PostgreSQL, images replayImages, 
 		default:
 			t.Fatal("no signed report delivered")
 		}
+		require.NotNil(t, s.Safety)
+		require.Empty(t, s.Safety.Blocked)
 		s.ObservedAt = now.Add(time.Duration(pass-1) * 8 * time.Hour)
 		if replay.scale {
 			checkReplayScale(t, s)

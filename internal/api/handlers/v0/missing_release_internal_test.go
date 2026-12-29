@@ -25,6 +25,12 @@ func (fixture npmFixture) RoundTrip(req *http.Request) (*http.Response, error) {
 	var headers http.Header
 	code, body := http.StatusBadRequest, "{}"
 	switch req.URL.Path {
+	case "/is-number/7.0.0":
+		code, body = 200, `{"name":"is-number","version":"7.0.0","dist":{"tarball":"https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz"}}`
+	case "/-/package/is-number/dist-tags":
+		code, body = 200, `{"latest":"7.0.0"}`
+	case "/-/package/@org/demo/dist-tags":
+		code, body = 200, `{"latest":"2.0.0"}`
 	case "/@org/demo":
 		code, body = http.StatusOK, `{"name":"@org/demo","versions":{"2.0.0":{"version":"2.0.0","dist":{"tarball":"https://example.org/a"}}}}`
 	case "/@org/demo/1.0.0":

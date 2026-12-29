@@ -47,19 +47,22 @@ type CoverageCheck struct {
 }
 
 type SweepVerification struct {
-	CoverageChecks             []CoverageCheck    `json:"coverageChecks,omitempty"`
-	RunID                      int64              `json:"runId,omitempty"`
-	Controls                   *AutomationPolicy  `json:"controls,omitempty"`
-	Applied                    int                `json:"applied"`
-	PreviewOnly                bool               `json:"previewOnly"`
-	ObservedAt                 time.Time          `json:"observedAt"`
-	Policy                     SweepPolicy        `json:"policy"`
-	Paused                     []string           `json:"paused" nullable:"false"`
-	Counts                     map[string]int     `json:"counts"`
-	Decisions                  []VerifiedDecision `json:"decisions" nullable:"false"`
-	AdditionalAffectedVersions [][2]string        `json:"additionalAffectedVersions" nullable:"false"`
-	NewOpenIDs                 []int64            `json:"newOpenIds" nullable:"false"`
-	NeedsAttention             bool               `json:"needsAttention"`
+	// Transient delivery-time signals. The signed plan records only the reasons.
+	Cooldowns                  map[string]int64     `json:"-"`
+	Safety                     *malware.SweepSafety `json:"-"`
+	CoverageChecks             []CoverageCheck      `json:"coverageChecks,omitempty"`
+	RunID                      int64                `json:"runId,omitempty"`
+	Controls                   *AutomationPolicy    `json:"controls,omitempty"`
+	Applied                    int                  `json:"applied"`
+	PreviewOnly                bool                 `json:"previewOnly"`
+	ObservedAt                 time.Time            `json:"observedAt"`
+	Policy                     SweepPolicy          `json:"policy"`
+	Paused                     []string             `json:"paused" nullable:"false"`
+	Counts                     map[string]int       `json:"counts"`
+	Decisions                  []VerifiedDecision   `json:"decisions" nullable:"false"`
+	AdditionalAffectedVersions [][2]string          `json:"additionalAffectedVersions" nullable:"false"`
+	NewOpenIDs                 []int64              `json:"newOpenIds" nullable:"false"`
+	NeedsAttention             bool                 `json:"needsAttention"`
 }
 
 // HostedResults reconstructs the ordered evidence for this exact listing.

@@ -88,6 +88,9 @@ func TestImageHoldSafeguards(t *testing.T) {
 			require.NoError(t, db.SaveSweepVerification(ctx, v, newest))
 			if condition == "undo" {
 				require.Equal(t, 1, v.Applied)
+				tasks, e := recoveryTargets(ctx, db.pool)
+				require.NoError(t, e)
+				require.Equal(t, []malware.RecoveryTarget{{ActionID: v.CoverageChecks[0].ActionID, Kind: "oci", Images: []string{o.Identifier}}}, tasks)
 				require.NoError(t, db.UndoAutomation(ctx, v.CoverageChecks[0].ActionID, "admin", "disputed", newest))
 			} else {
 				require.Zero(t, v.Applied)
@@ -112,7 +115,11 @@ func TestImageRemovalBindsAlternativeToListing(t *testing.T) {
 	p.Coverage.ImagesRechecked = false
 	require.Empty(t, p.imageRule(check))
 	p.Coverage.ImagesRechecked = true
-	require.Equal(t, RuleImageRemove, p.imageRule(check))
+	p.Safety = &malware.SweepSafety{Blocked: map[string]string{"docker": "control failed"}}
+	require.Equal(t, RuleImageRemove, p.imageRule(check), "a Docker Hub outage should not affect a GHCR-only decision")
+	p.Safety.Blocked["ghcr"] = "control failed"
+	require.Empty(t, p.imageRule(check))
+	p.Safety = nil
 	_, ok := p.imageChange(entry, &check)
 	require.False(t, ok)
 	p.Hosted = malware.HostedEvidence{malware.HostedKey(o.Server, o.Version, now, 0, remote): {Status: 200, Protocol: malware.ProbeProtocol}}
