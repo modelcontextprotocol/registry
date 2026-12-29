@@ -40,7 +40,7 @@ func registerAutomation(api huma.API, prefix string, mgr *auth.JWTManager, store
 		Authorization string `header:"Authorization" required:"true"`
 		Body          struct {
 			Revision int64  `json:"revision" minimum:"1"`
-			Rule     string `json:"rule" enum:"pause,malware,broken,remove,dismiss,publish"`
+			Rule     string `json:"rule" enum:"pause,malware,broken,remove,dismiss,publish,image-hold,image-remove"`
 			Enabled  bool   `json:"enabled"`
 			Reason   string `json:"reason" minLength:"1" maxLength:"500"`
 		}

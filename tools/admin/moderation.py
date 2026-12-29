@@ -338,6 +338,9 @@ def artifact_preview(plan, kind):
             row["references"][-1]["update"] = updates[i]
         if i in checks:
             check = checks[i]
+            for field in ("rule", "actionId", "deferred"):
+                if field in check:
+                    row[field] = check[field]
             row.update(recommendation=check["recommendation"], reason=check["reason"],
                        checkedIssues=check[group], verifiedPackages=check.get("verifiedPackages", []),
                        hostedProtocols=check.get("hostedProtocols", []))
@@ -365,7 +368,9 @@ def artifact_preview(plan, kind):
         if counts.get(action, 0) > policy.get(limit, 0):
             warnings.append(f"{action} exceeds {limit}")
     return {"previewOnly": True, "observedAt": plan["observedAt"], "runId": verification.get("runId"),
-            **({"github": coverage.get("github")} if kind == "mcpb" else {}), "warnings": warnings, "counts": counts,
+            **({"github": coverage.get("github")} if kind == "mcpb" else {
+                "imagesRechecked": coverage.get("imagesRechecked", False),
+                "applied": sum(bool(row.get("actionId")) for row in versions.values())}), "warnings": warnings, "counts": counts,
             "limits": {key: policy.get(key) for key in ("maxHolds", "maxEdits")},
             "versions": list(versions.values())}
 
@@ -440,7 +445,7 @@ def main():
     revoke.add_argument("--reason", required=True)
     commands.add_parser("automation-policy", help="Read the current policy and revision")
     rule = commands.add_parser("automation-rule", help="Preview one switch, or apply with the reviewed revision")
-    rule.add_argument("rule", choices=("malware", "broken", "remove", "dismiss", "publish", "pause"))
+    rule.add_argument("rule", choices=("malware", "broken", "remove", "dismiss", "publish", "image-hold", "image-remove", "pause"))
     rule.add_argument("state", choices=("on", "off"))
     rule.add_argument("--apply-revision", type=int)
     rule.add_argument("--reason")
@@ -539,7 +544,7 @@ def main():
         print(json.dumps(api(url, token, path), indent=2))
     elif args.command == "automation-undo":
         api(url, token, "automation-undo", {"actionId": args.action_id, "reason": args.reason})
-        print(f"Reversed action {args.action_id} and reopened the finding for review.")
+        print(f"Reversed action {args.action_id}. Any associated finding was reopened for review.")
     elif args.command == "coverage":
         show_coverage(api(url, token, "sweep-preview"), args.details)
     elif args.command == "setup-preview":

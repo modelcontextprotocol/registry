@@ -135,6 +135,7 @@ func imageReplayServer(t *testing.T, db *database.PostgreSQL, page http.HandlerF
 }
 
 type replayConfig struct {
+	rules  []string
 	count  int
 	scale  bool
 	limits string
@@ -145,7 +146,8 @@ func runImageReplay(t *testing.T, db *database.PostgreSQL, images replayImages, 
 	ctx := t.Context()
 	cfg := &config.Config{SweepMaxHolds: 20, SweepMaxEdits: 100}
 	registry := service.NewRegistryService(db, cfg)
-	for i, rule := range []string{database.RuleBroken, database.RuleRemove, database.RuleDismiss, database.RuleMalware} {
+	baseRules := []string{database.RuleBroken, database.RuleRemove, database.RuleDismiss, database.RuleMalware}
+	for i, rule := range append(baseRules, replay.rules...) {
 		_, err := db.SetAutomationRule(ctx, int64(i+1), rule, true, "local", "isolation test")
 		require.NoError(t, err)
 	}
@@ -198,10 +200,15 @@ func runImageReplay(t *testing.T, db *database.PostgreSQL, images replayImages, 
 		require.NoError(t, err)
 		require.Empty(t, plan.Decisions)
 		require.Empty(t, plan.Verification.Decisions)
-		require.Zero(t, plan.Verification.Applied)
+		if pass == 0 || len(replay.rules) == 0 {
+			require.Zero(t, plan.Verification.Applied)
+		}
 		if pass == 0 {
 			require.Empty(t, plan.Verification.CoverageChecks)
 		}
+	}
+	if len(replay.rules) > 0 {
+		return plan, registry
 	}
 	history, err := db.ModerationHistory(ctx, 0, 0, 100)
 	require.NoError(t, err)
@@ -421,12 +428,13 @@ func replaySixImages(t *testing.T, scale bool) {
 		listings = append(listings, entry)
 	}
 	files := []map[string]string{{"filename": "mcp_snowflake_server_nsp-0.10.0-py3-none-any.whl"}}
-	plan, _ := runImageReplay(t, db, images, listings, files, replayConfig{count: len(expected), scale: scale})
+	plan, _ := runImageReplay(t, db, images, listings, files, replayConfig{count: len(expected), scale: scale, rules: []string{database.RuleImageRemove}})
 	require.Empty(t, plan.Verification.Paused)
 	if scale {
 		require.Equal(t, 117, plan.Coverage.Ecosystems["npm"].Confirmed)
 	}
 	require.Equal(t, 6, plan.Coverage.Ecosystems["oci"].Confirmed)
+	require.Equal(t, 3, plan.Verification.Applied)
 	require.Len(t, plan.Verification.CoverageChecks, 6)
 	for _, check := range plan.Verification.CoverageChecks {
 		o := plan.Coverage.Issues[check.Issue]
@@ -435,9 +443,67 @@ func replaySixImages(t *testing.T, scale bool) {
 		require.Equal(t, []int{check.Issue}, check.ImageIssues)
 		require.Equal(t, expected[o.Identifier], check.Recommendation)
 		if check.Recommendation == previewEdit {
+			require.Positive(t, check.ActionID)
+			require.Equal(t, database.RuleImageRemove, check.Rule)
+			updated, err := db.GetServerByNameAndVersion(t.Context(), nil, o.Server, o.Version, false)
+			require.NoError(t, err)
+			require.Equal(t, model.StatusActive, updated.Meta.Official.Status)
+			if strings.HasPrefix(o.Identifier, "ghcr.io/") {
+				require.Len(t, updated.Server.Packages, 3)
+				require.Equal(t, "docker.io/oleksandrkucherenko/obsidian-mcp:1.3.3", updated.Server.Packages[2].Identifier)
+				require.True(t, updated.Meta.Official.IsLatest)
+			}
 			require.Contains(t, check.VerifiedPackages, 0)
 		}
 		delete(expected, o.Identifier)
 	}
 	require.Empty(t, expected)
+}
+
+// Exercise the same signed evidence as the preview replay with only the
+// two new switches changed. Check undo against the exact saved listings.
+func TestImageEnforcementReplay(t *testing.T) {
+	ctx := t.Context()
+	db := database.NewTestDB(t).(*database.PostgreSQL)
+	images, listings, files, expected := replayInventory(t, db, time.Now().UTC().Truncate(time.Microsecond))
+	plan, _ := runImageReplay(t, db, images, listings, files, replayConfig{count: len(expected), limits: `{"requestsPerSecond":{"docker":100,"ghcr":100}}`, rules: []string{database.RuleImageHold, database.RuleImageRemove}})
+	checkImageReplay(t, plan, expected)
+	v := plan.Verification
+	require.Equal(t, 15, v.Applied)
+	require.False(t, v.PreviewOnly)
+	require.NoError(t, db.SaveSweepVerification(ctx, v, service.LatestVersion))
+	history, err := db.ModerationHistory(ctx, 0, 0, 100)
+	require.NoError(t, err)
+	counts := map[string]int{}
+	for _, h := range history {
+		counts[h.Action]++
+	}
+	require.Equal(t, 7, counts["takedown"])
+	require.Equal(t, 8, counts["remove-package"])
+	for _, check := range v.CoverageChecks {
+		o := plan.Coverage.Issues[check.Issue]
+		live, err := db.GetServerByNameAndVersion(ctx, nil, o.Server, o.Version, false)
+		switch check.Recommendation {
+		case previewReview:
+			require.NoError(t, err)
+			require.Zero(t, check.ActionID)
+			require.Equal(t, o.Identifier, live.Server.Packages[0].Identifier)
+			continue
+		case previewHold:
+			require.ErrorIs(t, err, database.ErrNotFound)
+			require.Equal(t, database.RuleImageHold, check.Rule)
+		case previewEdit:
+			require.NoError(t, err)
+			require.Equal(t, database.RuleImageRemove, check.Rule)
+			require.Len(t, live.Server.Packages, 1)
+			require.Equal(t, replayPython, live.Server.Packages[0].Identifier)
+		}
+		require.Positive(t, check.ActionID)
+		require.NoError(t, db.UndoAutomation(ctx, check.ActionID, "moderator", "local rollback", service.LatestVersion))
+		restored, err := db.GetServerByNameAndVersion(ctx, nil, o.Server, o.Version, false)
+		require.NoError(t, err)
+		require.Equal(t, o.Identifier, restored.Server.Packages[0].Identifier)
+		require.False(t, restored.Meta.Official.IsLatest)
+		require.ErrorIs(t, db.UndoAutomation(ctx, check.ActionID, "moderator", "duplicate", service.LatestVersion), database.ErrFindingChanged)
+	}
 }

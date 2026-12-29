@@ -30,7 +30,7 @@ func (db *PostgreSQL) UndoAutomation(ctx context.Context, id int64, actor, reaso
 		if err != nil {
 			return conflictIfMissing(err)
 		}
-		if r.rule == endpointRuleName {
+		if r.finding == 0 {
 			if err := db.restoreListing(ctx, tx, r, actor, reason, choose); err != nil {
 				return err
 			}
@@ -70,15 +70,16 @@ func (db *PostgreSQL) restoreListing(ctx context.Context, tx pgx.Tx, r recovery,
 		return err
 	}
 	var ok bool
+	edit := r.rule == RuleRemove || r.rule == RuleImageRemove
 	err := tx.QueryRow(ctx, `SELECT updated_at=$3 AND moderation_hold=$4 FROM servers
- WHERE server_name=$1 AND version=$2 FOR UPDATE`, name, version, *r.written, r.rule != RuleRemove).Scan(&ok)
+ WHERE server_name=$1 AND version=$2 FOR UPDATE`, name, version, *r.written, !edit).Scan(&ok)
 	if err != nil {
 		return conflictIfMissing(err)
 	}
 	if !ok {
 		return ErrFindingChanged
 	}
-	if r.rule == RuleRemove {
+	if edit {
 		_, err = db.UpdateServer(ctx, tx, name, version, &r.previous.Server)
 		return err
 	}

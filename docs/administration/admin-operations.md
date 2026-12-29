@@ -207,8 +207,10 @@ version-specific instructions. They do not execute or verify installer bytes.
 
 Run `python3 tools/admin/moderation.py image-preview` with the same admin credentials as
 `coverage`. The output groups references by server and version. The command only reads
-the latest sweep. Image checks carry no finding ID and cannot be approved or applied,
-even when the existing `broken` and `remove` rules are enabled.
+the latest sweep. Image checks have no finding ID, so `automation-approve` cannot select
+them. The independent `image-hold` and `image-remove` switches default to off, including
+when `broken` or `remove` is already on. Inspect `rule`, `deferred` and `actionId` on each
+version. Use the action ID to [reverse an applied change](#review-and-recover).
 
 A confirmed tag needs two complete signed sweeps 6 to 36 hours apart with an unchanged
 listing. Each sweep requires an anonymous pull grant, an explicit `MANIFEST_UNKNOWN`
@@ -240,8 +242,18 @@ and never counts as an alternative installation or a replacement for the missing
   edit or restore sends the version back to review.
 
 The admin read also exposes these updates in `coverage --details`. The signed evidence and
-archived decisions stay unchanged. Before enabling any future enforcement, require another
-fresh upstream check at action time. The current final HEAD runs inside the sweep.
+archived decisions stay unchanged. Automatic actions are limited to explicit numeric
+or `v`-prefixed version tags on Docker Hub and GHCR. Immediately before signing, the
+sweep repeats HEAD for those tags using the same anonymous tokens and provider limits.
+A recovered or ambiguous response invalidates the tag. A throttle or exhausted quota
+on either provider prevents all image actions for that run. Older reports without
+`imagesRechecked` stay in preview.
+
+Within two minutes of signing, the registry locks each listing and verifies its revision,
+moderation history and complete set of affected references. A competing finding, restore
+or undo blocks the change. Holds additionally require a different active latest version.
+Edits require a verified remaining package or hosted MCP alternative. Missing repository
+diagnostics and changes in ownership or image digest remain review-only.
 
 ### Preview MCPB cleanup
 
@@ -343,8 +355,10 @@ All three commands above are read-only. The last prints the current revision and
 | `malware` | Hold only an observed active listing with a current advisory naming the exact public package release. Additional affected versions pause the batch. Stale malware findings require manual review. |
 | `broken` | Hold an unchanged active version whose sole install option is still unavailable after two matching complete observations and a fresh upstream check. Includes [missing npm releases](#confirm-missing-npm-releases). |
 | `remove` | Remove the single broken package after validating the remaining listing and verifying a hosted alternative through a matching signed MCP handshake with tool discovery. Preserve every hosted URL and header. |
+| `image-hold` | Hold a historical version whose only installation is a [confirmed missing image tag](#preview-missing-container-tags). |
+| `image-remove` | Remove confirmed missing image tags together when the remaining listing is valid and a verified installation survives. |
 | `dismiss` | Close a non-malware finding only if the listing or reference is still absent under the publication lock. |
-| `publish` | In registry validation mode with the deployment set to report, refuse publishes and edits matching the existing OSV malware check. Explicit deployment modes `off` and `enforce` remain authoritative. An unavailable OSV service still falls back to daily scanning. |
+| `publish` | In registry validation mode with the deployment set to report, refuse publishes and edits matching the existing OSV malware check. Explicit deployment modes `off` and `enforce` remain authoritative. An unavailable OSV service still falls back to scheduled scanning. |
 
 Policy changes affect subsequent requests. A change during verification pauses the report. Incomplete checks, unknown package availability, new findings outside the snapshot, stale evidence and exhausted limits stop the batch. Automatic actions and explicit sweep approvals share rolling 24-hour ceilings of 20 holds, 100 edits and 100 dismissals. Lower configured limits also apply. Manual routing stays in force. Automatic delivery defers a changed listing or finding individually. Database failures roll back the entire action batch.
 
@@ -352,7 +366,7 @@ Policy changes affect subsequent requests. A change during verification pauses t
 
 Read `automation-runs` for the private decision history since migration 025. Page backwards with `--before RUN_ID`. Check the policy, pauses, finding revisions, deferred reasons and action IDs. The original observation stays immutable. Use `history` for later policy changes and reversals. Keep the output private.
 
-Review the exact action and confirm that restoring a previously flagged version or reference is safe. Run `./tools/admin/moderation.py automation-undo ACTION_ID --reason "reason for reversal"` to undo that one change. This restores the previous status or package data where applicable and reopens the finding. A subsequent edit or review revision prevents recovery with an HTTP 409. The reopened revision requires manual review, even on a later sweep. After a publication refusal, the publisher can retry once the cause is resolved.
+Review the exact action and confirm that restoring a previously flagged version or reference is safe. Run `./tools/admin/moderation.py automation-undo ACTION_ID --reason "reason for reversal"` to undo that one change. This restores the previous status or package data where applicable and reopens any associated finding. A subsequent edit or review revision prevents recovery with an HTTP 409. The reopened revision requires manual review, even on a later sweep. After a publication refusal, the publisher can retry once the cause is resolved.
 
 Before enabling a rule, compare its proposals against independent checks and exercise an isolated positive case, an ambiguous case, an emergency pause and recovery. Verify alert delivery and the audit trail. Keep rules without sufficient evidence in preview.
 

@@ -31,9 +31,12 @@ type VerifiedDecision struct {
 	RemovalRevision  string      `json:"removalRevision,omitempty"`
 }
 
-// CoverageCheck points to an observation in coverage.issues. No finding ID,
-// action rule or revision can be supplied through this channel.
+// CoverageCheck is produced by the registry after signed delivery. Only the
+// action transaction sets the rule, deferral and action ID for image checks.
 type CoverageCheck struct {
+	Rule             string   `json:"rule,omitempty"`
+	ActionID         int64    `json:"actionId,omitempty"`
+	Deferred         string   `json:"deferred,omitempty"`
 	ImageIssues      []int    `json:"imageIssues,omitempty"`
 	BundleIssues     []int    `json:"bundleIssues,omitempty"`
 	VerifiedPackages []int    `json:"verifiedPackages,omitempty"`
