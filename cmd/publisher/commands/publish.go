@@ -200,12 +200,18 @@ func publishToRegistry(ctx context.Context, registryURL string, jsonData []byte,
 		return nil, resp.StatusCode, &rejection
 	}
 
-	var serverResponse apiv0.ServerResponse
+	var serverResponse struct {
+		apiv0.ServerResponse
+		Validation *validators.ValidationResult `json:"validation"`
+	}
 	if err := json.Unmarshal(body, &serverResponse); err != nil {
 		return nil, resp.StatusCode, err
 	}
 
-	return &serverResponse, resp.StatusCode, nil
+	if report := serverResponse.Validation; report != nil && len(report.Issues) > 0 {
+		printValidationIssues(report, &serverResponse.Server)
+	}
+	return &serverResponse.ServerResponse, resp.StatusCode, nil
 }
 
 type publishError struct {

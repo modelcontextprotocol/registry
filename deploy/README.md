@@ -1436,8 +1436,12 @@ GET after a scoped negative HEAD. Hints affect scheduling only. A gap breaks con
 Migration 032 records one reversible action per affected image group. Upgrade all readers
 before the job starts sending `imagesRechecked`. The separate `image-hold` and `image-remove`
 switches default to off. The final pre-signing check shares the sweep's provider gates
-and anonymous tokens. It allows eight seconds for at most 32 distinct tag HEAD checks,
-with no additional manifest GETs. The registry makes no container registry requests.
+and repository-scoped anonymous pull tokens. The job refreshes tokens on demand ten
+seconds before expiry, assuming a 60-second lifetime if the provider omits it.
+Concurrent requests for the same repository share one refresh. A failed refresh
+leaves that repository without a grant for the rest of the sweep. The final check
+allows eight seconds for at most 32 distinct tag HEAD checks, with no additional
+manifest GETs. The registry makes no container registry requests.
 
 Docker Hub availability checks run before Docker Hub ownership lookups. When the batch
 includes deep Docker Hub samples, the sweep reserves one fifth of the manifest GET budget

@@ -78,6 +78,9 @@ func validateNPMPackage(ctx context.Context, pkg model.Package, serverName strin
 		return failuref(model.RegistryTypeNPM, apiv0.PackageRegistryUnavailable, "failed to fetch package metadata from NPM: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusTooManyRequests && Throttled(resp) {
+		return failuref(model.RegistryTypeNPM, apiv0.PackageRegistryUnavailable, "request throttled by package registry, retry later")
+	}
 
 	if resp.StatusCode != http.StatusOK {
 		return npmFetchStatusError(ctx, client, pkg, resp.StatusCode)
@@ -85,7 +88,7 @@ func validateNPMPackage(ctx context.Context, pkg model.Package, serverName strin
 
 	var npmResp NPMPackageResponse
 	if err := json.NewDecoder(resp.Body).Decode(&npmResp); err != nil {
-		return fmt.Errorf("failed to parse NPM package metadata: %w", err)
+		return failuref(model.RegistryTypeNPM, apiv0.PackageRegistryUnavailable, "failed to parse NPM package metadata: %w", err)
 	}
 
 	if npmResp.MCPName == "" {
@@ -181,6 +184,9 @@ func probeNPMPackage(ctx context.Context, client *http.Client, baseURL, identifi
 		return npmPackageTransient
 	}
 	defer resp.Body.Close()
+	if Throttled(resp) {
+		return npmPackageTransient
+	}
 
 	switch {
 	case resp.StatusCode == http.StatusOK:

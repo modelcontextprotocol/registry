@@ -46,7 +46,7 @@ func publishTokenProblem(err error) error {
 	return publishProblem(code, registryTokenError(err))
 }
 
-func publishServiceProblem(err error) error {
+func publishServiceProblem(err error) *publishError {
 	p := publishProblem("publish_failed", huma.Error400BadRequest("Failed to publish server", err))
 	var failure *registries.ValidationError
 	switch {

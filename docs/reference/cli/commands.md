@@ -252,20 +252,35 @@ Validate a `server.json` file without publishing.
 
 **Usage:**
 ```bash
-mcp-publisher validate [file]
+mcp-publisher validate [file] [--online | --offline]
 ```
 
 **Arguments:**
 - `file` - Path to server.json file (default: `./server.json`)
 
+By default, the CLI sends the file to the configured registry for schema and semantic checks. This request is anonymous and does not contact upstream providers.
+
+- Use `--offline` to run the CLI's copy of the schema and semantic checks without sending the file anywhere. Registry-specific limits and policy can differ.
+- Use `--online` after logging in with publish permission for the namespace. The registry checks the submission without creating a version. This can contact external services and probe public URLs in the file.
+
+```bash
+mcp-publisher validate server.json --offline
+mcp-publisher validate server.json --online
+mcp-publisher publish server.json
+```
+
+Online validation checks package releases and ownership, including image labels, and compares MCPB checksums for complete downloads up to 16 MiB. It also checks configured malware policy, public GitHub repository metadata, website setup instructions and anonymous MCP discovery. The command exits unsuccessfully for errors and incomplete mandatory checks such as a rate-limited ownership lookup. Warnings and inconclusive optional checks let you continue. Review the field paths and guidance before publishing.
+
+`publish` runs the registry checks again and displays diagnostics even on success. A preflight does not reserve a version. Providers, listings and advisories can change later, so scheduled sweeps still check published entries.
+
 **Behavior:**
-- Performs exhaustive validation, reporting all issues at once (not just the first error)
+- Reports local schema and semantic issues together
 - Validates JSON syntax and schema compliance
 - Runs semantic validation (business logic checks)
 - Checks for deprecated schema versions and provides migration guidance
 - Includes detailed error locations with JSON paths (e.g., `packages[0].transport.url`)
-- Shows validation issue type (json, schema, semantic, linter)
-- Displays severity level (error, warning, info)
+- Shows validation issue type (json, schema, semantic, linter, online)
+- Displays severity level (error, warning, info, inconclusive)
 - Provides schema references showing which validation rule triggered each error
 
 **Example output:**

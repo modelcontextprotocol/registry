@@ -82,14 +82,9 @@ func printValidationIssues(result *validators.ValidationResult, serverJSON *apiv
 	// Print schema validation errors/warnings with friendly messages
 	formattedErrorMsg := printSchemaValidationErrors(result, serverJSON)
 
-	if result.Valid {
-		return formattedErrorMsg
+	if !result.Valid {
+		_, _ = fmt.Fprintf(os.Stdout, "❌ Validation failed with %d issue(s):\n\n", len(result.Issues))
 	}
-
-	// Print all issues
-	_, _ = fmt.Fprintf(os.Stdout, "❌ Validation failed with %d issue(s):\n", len(result.Issues))
-	_, _ = fmt.Fprintln(os.Stdout)
-
 	// Track which schema issues we've already printed to avoid duplicates
 	issueNum := 1
 
@@ -100,10 +95,10 @@ func printValidationIssues(result *validators.ValidationResult, serverJSON *apiv
 		}
 
 		// Print other issues normally
-		_, _ = fmt.Fprintf(os.Stdout, "%d. [%s] %s (%s)\n", issueNum, issue.Severity, issue.Path, issue.Type)
-		_, _ = fmt.Fprintf(os.Stdout, "   %s\n", issue.Message)
+		_, _ = fmt.Fprintf(os.Stdout, "%d. [%s] %s (%s)\n", issueNum, singleLine(string(issue.Severity)), singleLine(issue.Path), singleLine(string(issue.Type)))
+		_, _ = fmt.Fprintf(os.Stdout, "   %s\n", singleLine(issue.Message))
 		if issue.Reference != "" {
-			_, _ = fmt.Fprintf(os.Stdout, "   Reference: %s\n", issue.Reference)
+			_, _ = fmt.Fprintf(os.Stdout, "   Reference: %s\n", singleLine(issue.Reference))
 		}
 		_, _ = fmt.Fprintln(os.Stdout)
 		issueNum++
@@ -115,10 +110,11 @@ func printValidationIssues(result *validators.ValidationResult, serverJSON *apiv
 func ValidateCommand(args []string) error {
 	// Parse arguments
 	serverFile := defaultServerFile
+	var online, offline bool
 
 	for _, arg := range args {
 		if arg == "--help" || arg == "-h" {
-			_, _ = fmt.Fprintln(os.Stdout, "Usage: mcp-publisher validate [file]")
+			_, _ = fmt.Fprintln(os.Stdout, "Usage: mcp-publisher validate [file] [--online | --offline]")
 			_, _ = fmt.Fprintln(os.Stdout)
 			_, _ = fmt.Fprintln(os.Stdout, "Validate a server.json file without publishing.")
 			_, _ = fmt.Fprintln(os.Stdout)
@@ -127,13 +123,25 @@ func ValidateCommand(args []string) error {
 			_, _ = fmt.Fprintln(os.Stdout)
 			_, _ = fmt.Fprintln(os.Stdout, "The validate command performs exhaustive validation, reporting all issues at once.")
 			_, _ = fmt.Fprintln(os.Stdout, "It validates JSON syntax, schema compliance, and semantic rules.")
+			_, _ = fmt.Fprintln(os.Stdout, "  --online   Also check packages, checksums, malware, repositories and MCP endpoints (login required).")
+			_, _ = fmt.Fprintln(os.Stdout, "  --offline  Check the file locally without contacting the registry.")
 			return nil
 		}
-		if !strings.HasPrefix(arg, "-") {
+		switch {
+		case arg == "--online":
+			online = true
+		case arg == "--offline":
+			offline = true
+		case strings.HasPrefix(arg, "-"):
+			return fmt.Errorf("unknown validation option %q", arg)
+		default:
 			serverFile = arg
 		}
 	}
 
+	if online && offline {
+		return fmt.Errorf("--online and --offline cannot be combined")
+	}
 	// Read server file
 	serverData, err := os.ReadFile(serverFile)
 	if err != nil {
@@ -152,32 +160,25 @@ func ValidateCommand(args []string) error {
 		return fmt.Errorf("invalid JSON: %w", err)
 	}
 
-	// Get registry URL (same pattern as publish)
-	registryURL := DefaultRegistryURL
-	// Try to read registry URL from token file (if it exists)
-	if tokenPath, err := tokenFilePath(); err == nil {
-		if tokenData, err := os.ReadFile(tokenPath); err == nil {
-			var tokenInfo map[string]string
-			if err := json.Unmarshal(tokenData, &tokenInfo); err == nil {
-				if url := tokenInfo["registry"]; url != "" {
-					registryURL = url
-				}
-			}
+	var result *validators.ValidationResult
+	if offline {
+		result = validators.ValidateSubmission(&serverJSON, validators.ValidationAll)
+	} else {
+		result, err = validateWithRegistry(context.Background(), serverData, online)
+		if err != nil {
+			return fmt.Errorf("validation failed: %w", err)
 		}
-	}
-
-	// Validate via API
-	_, _ = fmt.Fprintf(os.Stdout, "Validating against %s...\n", registryURL)
-	result, err := validateViaAPI(context.Background(), registryURL, serverData)
-	if err != nil {
-		return fmt.Errorf("validation failed: %w", err)
 	}
 
 	// Print validation results using shared formatting logic
 	formattedErrorMsg := printValidationIssues(result, &serverJSON)
 
 	if result.Valid {
-		_, _ = fmt.Fprintln(os.Stdout, "✅ server.json is valid")
+		if len(result.Issues) > 0 {
+			_, _ = fmt.Fprintln(os.Stdout, "✅ No blocking errors. Review the diagnostics above.")
+		} else {
+			_, _ = fmt.Fprintln(os.Stdout, "✅ server.json is valid")
+		}
 		return nil
 	}
 
@@ -189,8 +190,37 @@ func ValidateCommand(args []string) error {
 	return fmt.Errorf("validation failed")
 }
 
+func validateWithRegistry(ctx context.Context, data []byte, online bool) (*validators.ValidationResult, error) {
+	var saved map[string]string
+	if path, err := tokenFilePath(); err == nil {
+		if raw, err := os.ReadFile(path); err == nil {
+			if err := json.Unmarshal(raw, &saved); err != nil {
+				return nil, fmt.Errorf("invalid token data: %w", err)
+			}
+		}
+	}
+	registry := saved["registry"]
+	if registry == "" {
+		registry = DefaultRegistryURL
+	}
+	var token string
+	if online {
+		var err error
+		token, err = publishToken(ctx, saved, registry)
+		if err != nil {
+			return nil, err
+		}
+	}
+	_, _ = fmt.Fprintf(os.Stdout, "Validating against %s...\n", singleLine(registry))
+	return requestValidation(ctx, registry, data, token)
+}
+
 // validateViaAPI calls the /validate endpoint on the registry
 func validateViaAPI(ctx context.Context, registryURL string, serverData []byte) (*validators.ValidationResult, error) {
+	return requestValidation(ctx, registryURL, serverData, "")
+}
+
+func requestValidation(ctx context.Context, registryURL string, serverData []byte, token string) (*validators.ValidationResult, error) {
 	if err := validateJSONUnicode("server.json", serverData); err != nil {
 		return nil, err
 	}
@@ -213,6 +243,9 @@ func validateViaAPI(ctx context.Context, registryURL string, serverData []byte) 
 		registryURL += "/"
 	}
 	validateURL := registryURL + "v0/validate"
+	if token != "" {
+		validateURL += "?online=true"
+	}
 
 	// Create and send request
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, validateURL, bytes.NewBuffer(jsonData))
@@ -221,7 +254,11 @@ func validateViaAPI(ctx context.Context, registryURL string, serverData []byte) 
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	client := &http.Client{}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	req.Header.Set("User-Agent", publisherUserAgent(PublisherVersion))
+	client := publishClient()
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("error sending request: %w", err)
@@ -229,13 +266,13 @@ func validateViaAPI(ctx context.Context, registryURL string, serverData []byte) 
 	defer resp.Body.Close()
 
 	// Read response
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		return nil, fmt.Errorf("error reading response: %w", err)
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("server returned status %d: %s", resp.StatusCode, body)
+		return nil, fmt.Errorf("server returned status %d: %s", resp.StatusCode, singleLine(string(body)))
 	}
 
 	// Parse response - Huma returns ValidationResult directly
@@ -244,5 +281,8 @@ func validateViaAPI(ctx context.Context, registryURL string, serverData []byte) 
 		return nil, fmt.Errorf("error parsing response: %w", err)
 	}
 
+	if token != "" && result.Valid && !result.Online {
+		return nil, fmt.Errorf("registry did not perform online validation. Upgrade the registry or retry without --online for local checks only")
+	}
 	return &result, nil
 }

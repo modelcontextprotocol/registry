@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	apiv0 "github.com/modelcontextprotocol/registry/pkg/api/v0"
@@ -20,13 +21,25 @@ var (
 
 // PyPIPackageResponse represents the structure returned by the PyPI JSON API
 type PyPIPackageResponse struct {
+	URLs []struct{} `json:"urls"`
 	Info struct {
 		Description string `json:"description"`
+		Name        string `json:"name"`
+		Version     string `json:"version"`
 	} `json:"info"`
 }
 
 // ValidatePyPI validates that a PyPI package contains the correct MCP server name
 func ValidatePyPI(ctx context.Context, pkg model.Package, serverName string) error {
+	return validatePyPI(ctx, pkg, serverName, false)
+}
+
+// ValidatePyPIRelease also checks for installable files on new publications.
+func ValidatePyPIRelease(ctx context.Context, pkg model.Package, serverName string) error {
+	return validatePyPI(ctx, pkg, serverName, true)
+}
+
+func validatePyPI(ctx context.Context, pkg model.Package, serverName string, checkFiles bool) error {
 	// Set default registry base URL if empty
 	if pkg.RegistryBaseURL == "" {
 		pkg.RegistryBaseURL = model.RegistryURLPyPI
@@ -51,14 +64,14 @@ func ValidatePyPI(ctx context.Context, pkg model.Package, serverName string) err
 			pkg.RegistryBaseURL, model.RegistryTypePyPI, model.RegistryURLPyPI)
 	}
 
-	return validatePyPIPackage(ctx, pkg, serverName)
+	return validatePyPIPackage(ctx, pkg, serverName, checkFiles)
 }
 
 // validatePyPIPackage performs the version-metadata fetch and the mcp-name token
 // check. It is split out from ValidatePyPI so that httptest-based tests can drive
 // the HTTP pipeline against a mock server (exposed via export_test.go), bypassing
 // the exact-baseURL guard that ValidatePyPI enforces for callers.
-func validatePyPIPackage(ctx context.Context, pkg model.Package, serverName string) error {
+func validatePyPIPackage(ctx context.Context, pkg model.Package, serverName string, checkFiles bool) error {
 	client := &http.Client{Timeout: 10 * time.Second}
 
 	// PathEscape encodes "/" so the identifier or version cannot add path
@@ -81,6 +94,9 @@ func validatePyPIPackage(ctx context.Context, pkg model.Package, serverName stri
 		return failuref(model.RegistryTypePyPI, apiv0.PackageRegistryUnavailable, "failed to fetch package metadata from PyPI: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusTooManyRequests && Throttled(resp) {
+		return failuref(model.RegistryTypePyPI, apiv0.PackageRegistryUnavailable, "request throttled by package registry, retry later")
+	}
 
 	if resp.StatusCode != http.StatusOK {
 		return pypiFetchStatusError(ctx, client, pkg, resp.StatusCode)
@@ -88,7 +104,7 @@ func validatePyPIPackage(ctx context.Context, pkg model.Package, serverName stri
 
 	var pypiResp PyPIPackageResponse
 	if err := json.NewDecoder(resp.Body).Decode(&pypiResp); err != nil {
-		return fmt.Errorf("failed to parse PyPI package metadata: %w", err)
+		return failuref(model.RegistryTypePyPI, apiv0.PackageRegistryUnavailable, "failed to parse PyPI package metadata: %w", err)
 	}
 
 	// Check description (README) content
@@ -97,6 +113,13 @@ func validatePyPIPackage(ctx context.Context, pkg model.Package, serverName stri
 	// Check for the mcp-name: <server-name> ownership token (boundary-anchored to
 	// avoid prefix confusion — see containsMCPNameToken).
 	if containsMCPNameToken(description, serverName) {
+		// Only an explicit empty file list on the requested release is evidence.
+		if checkFiles && pypiResp.URLs != nil && len(pypiResp.URLs) == 0 {
+			if !strings.EqualFold(pypiResp.Info.Name, pkg.Identifier) || pypiResp.Info.Version != pkg.Version {
+				return failuref(model.RegistryTypePyPI, apiv0.PackageRegistryUnavailable, "could not confirm PyPI release identity, retry later")
+			}
+			return failuref(model.RegistryTypePyPI, apiv0.PackageVersionNotFound, "PyPI release %s %s has no downloadable files. Upload a distribution or select another version", pkg.Identifier, pkg.Version)
+		}
 		return nil
 	}
 
@@ -183,6 +206,9 @@ func probePyPIPackage(ctx context.Context, client *http.Client, baseURL, identif
 		return pypiPackageTransient
 	}
 	defer resp.Body.Close()
+	if Throttled(resp) {
+		return pypiPackageTransient
+	}
 
 	switch {
 	case resp.StatusCode == http.StatusOK:

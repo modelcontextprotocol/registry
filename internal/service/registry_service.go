@@ -208,8 +208,33 @@ func (s *registryServiceImpl) GetAllVersionsByServerName(ctx context.Context, se
 	return serverRecords, nil
 }
 
-// CreateServer creates a new server version
-func (s *registryServiceImpl) CreateServer(ctx context.Context, req *apiv0.ServerJSON) (resp *apiv0.ServerResponse, err error) {
+// PreviewPublication checks the same policy as CreateServer without writing a version.
+func (s *registryServiceImpl) PreviewPublication(ctx context.Context, req apiv0.ServerJSON) (*validators.ValidationResult, error) {
+	return s.checkPublication(ctx, req, true)
+}
+
+func (s *registryServiceImpl) checkPublication(ctx context.Context, req apiv0.ServerJSON, preview bool) (*validators.ValidationResult, error) {
+	cfg, err := s.writeConfig(ctx, req, false)
+	if err != nil {
+		return nil, err
+	}
+	if controls, ok := s.db.(interface {
+		CheckPublicationEndpoints(context.Context, apiv0.ServerJSON) error
+	}); ok && cfg.EnableRegistryValidation && len(req.Remotes) > 0 {
+		if err := controls.CheckPublicationEndpoints(ctx, req); err != nil {
+			if !errors.Is(err, database.ErrEndpointBlocked) {
+				return nil, err
+			}
+			return &validators.ValidationResult{Online: true, Issues: []validators.ValidationIssue{
+				validators.NewValidationIssueFromError(validators.ValidationIssueTypeOnline, "remotes", err, "endpoint-blocked"),
+			}}, err
+		}
+	}
+	return validators.ValidatePublication(ctx, req, cfg, preview)
+}
+
+func (s *registryServiceImpl) CreateServer(ctx context.Context, req *apiv0.ServerJSON) (result *PublicationResult, err error) {
+	result = &PublicationResult{}
 	start := time.Now()
 	serverJSON := *req
 	timings := &publishTimings{}
@@ -228,9 +253,11 @@ func (s *registryServiceImpl) CreateServer(ctx context.Context, req *apiv0.Serve
 	// is released before contacting upstreams. The per-server advisory lock
 	// still follows validation.
 	if err = timings.run(phaseValidate, &timings.validateMs, func() error {
-		return s.validateWrite(ctx, serverJSON, false)
+		var checkErr error
+		result.Validation, checkErr = s.checkPublication(ctx, serverJSON, false)
+		return checkErr
 	}); err != nil {
-		return nil, err
+		return result, err
 	}
 
 	// Everything from here needs the database. InTransaction calls pool.Begin
@@ -239,7 +266,7 @@ func (s *registryServiceImpl) CreateServer(ctx context.Context, req *apiv0.Serve
 	// the BEGIN round-trip. See the note on publishTimings.
 	beforeBegin := time.Now()
 	gotConnection := false
-	resp, err = database.InTransactionT(ctx, s.db, func(ctx context.Context, tx pgx.Tx) (*apiv0.ServerResponse, error) {
+	resp, err := database.InTransactionT(ctx, s.db, func(ctx context.Context, tx pgx.Tx) (*apiv0.ServerResponse, error) {
 		gotConnection = true
 		timings.txBeginMs = time.Since(beforeBegin).Milliseconds()
 		return s.createServerInTransaction(ctx, tx, req, timings)
@@ -259,7 +286,16 @@ func (s *registryServiceImpl) CreateServer(ctx context.Context, req *apiv0.Serve
 		// phases. Without this the log would report a failure with no phase at all.
 		timings.failedPhase = phaseCommit
 	}
-	return resp, err
+	if err != nil {
+		return nil, err
+	}
+	if resp != nil {
+		result.ServerResponse = *resp
+	}
+	if !result.Validation.Online {
+		result.Validation = nil
+	}
+	return result, nil
 }
 
 // createServerInTransaction contains the actual CreateServer logic that needs the
@@ -395,13 +431,21 @@ func pickLatestVersion(versions []database.VersionMetadata, allowDeleted bool) s
 // Evaluate the current admin switch for each publish, edit and restore. An explicit
 // installation-wide off or enforce mode remains authoritative.
 func (s *registryServiceImpl) validateWrite(ctx context.Context, req apiv0.ServerJSON, skip bool) error {
+	cfg, err := s.writeConfig(ctx, req, skip)
+	if err != nil {
+		return err
+	}
+	return validators.ValidateWriteRequest(ctx, req, cfg, skip)
+}
+
+func (s *registryServiceImpl) writeConfig(ctx context.Context, req apiv0.ServerJSON, skip bool) (*config.Config, error) {
 	cfg := s.cfg
 	if controls, ok := s.db.(interface {
 		AutomationPolicy(context.Context) (database.AutomationPolicy, error)
 	}); ok && !skip && len(req.Packages) > 0 && cfg.EnableRegistryValidation && cfg.MalwareCheckMode == config.MalwareCheckReport {
 		policy, err := controls.AutomationPolicy(ctx)
 		if err != nil {
-			return fmt.Errorf("read publication policy: %w", err)
+			return nil, fmt.Errorf("read publication policy: %w", err)
 		}
 		if policy.Enabled(database.RulePublish) {
 			local := *cfg
@@ -409,7 +453,7 @@ func (s *registryServiceImpl) validateWrite(ctx context.Context, req apiv0.Serve
 			cfg = &local
 		}
 	}
-	return validators.ValidateWriteRequest(ctx, req, cfg, skip)
+	return cfg, nil
 }
 
 // Status-only restores have no submission handler. Always check displayed
