@@ -18,6 +18,7 @@ type ModerationStore interface {
 	EndpointPreviewStore
 	AutomationStore
 	RecordSweep(context.Context, malware.Submission) error
+	SweepBudget(context.Context, malware.BudgetRequest) (*malware.BudgetGrant, error)
 	SweepCache(context.Context) (*malware.ArtifactCache, error)
 	CoverageUpdates(context.Context, *SweepPreview) ([]CoverageUpdate, error)
 	LatestSweepPreview(context.Context) (*SweepPreview, error)

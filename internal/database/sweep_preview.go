@@ -16,6 +16,7 @@ import (
 // SweepPreview is a point-in-time recommendation. It cannot be submitted
 // as a review, listing edit or takedown.
 type SweepPreview struct {
+	Safety           *malware.SweepSafety      `json:"safety,omitempty"`
 	Repositories     *malware.RepositoryReport `json:"repositories,omitempty"`
 	Endpoints        *EndpointSummary          `json:"endpoints,omitempty"`
 	CoverageUpdates  []CoverageUpdate          `json:"coverageUpdates,omitempty"`
@@ -73,6 +74,7 @@ func (db *PostgreSQL) SweepCache(ctx context.Context) (*malware.ArtifactCache, e
 }
 
 func (db *PostgreSQL) RecordSweep(ctx context.Context, s malware.Submission) error {
+	var recovered []int64
 	var endpoints *EndpointSummary
 	var repositories *malware.RepositoryReport
 	err := db.InTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -85,8 +87,8 @@ func (db *PostgreSQL) RecordSweep(ctx context.Context, s malware.Submission) err
 		if prior != nil && !s.ObservedAt.After(prior.ObservedAt) {
 			return nil
 		}
-		if s.Coverage != nil && completeSweep(s) && s.ExistenceUnknown == 0 && prior != nil && prior.CoverageComplete && prior.ExistenceUnknown == 0 {
-			pins := s.Coverage.Compare(prior.Coverage, prior.ObservedAt, s.ObservedAt)
+		if comparableSweeps(s, prior) {
+			pins := s.Coverage.Compare(prior.Coverage, prior.ObservedAt, s.ObservedAt, prior.Safety, s.Safety)
 			findings, err := missingReleaseFindings(ctx, tx, pins, s.Entries)
 			if err != nil {
 				return err
@@ -109,6 +111,12 @@ func (db *PostgreSQL) RecordSweep(ctx context.Context, s malware.Submission) err
 		if err != nil {
 			return err
 		}
+		if err := recordRecoveries(ctx, tx, s.Safety); err != nil {
+			return err
+		}
+		if s.Safety != nil {
+			recovered = s.Safety.Recovered
+		}
 		plan := buildPreview(s, prior, open)
 		endpoints = reconcileEndpoints(ctx, tx, s)
 		plan.Endpoints = endpoints
@@ -126,10 +134,17 @@ func (db *PostgreSQL) RecordSweep(ctx context.Context, s malware.Submission) err
 		return err
 	})
 	if err == nil {
+		if len(recovered) > 0 {
+			slog.WarnContext(ctx, "REGISTRY_MODERATION_EXCEPTION", "reason", "possible recovery, review before undo", "action_ids", recovered)
+		}
 		endpoints.notify(ctx)
 		notifyRepositories(ctx, repositories)
 	}
 	return err
+}
+
+func comparableSweeps(s malware.Submission, prior *SweepPreview) bool {
+	return s.Coverage != nil && completeSweep(s) && s.ExistenceUnknown == 0 && prior != nil && prior.CoverageComplete && prior.ExistenceUnknown == 0
 }
 
 func completeSweep(s malware.Submission) bool {
@@ -200,7 +215,7 @@ const (
 
 func buildPreview(s malware.Submission, prior *SweepPreview, open []previewRow) SweepPreview {
 	p := SweepPreview{
-		Hosted: s.Hosted, Coverage: s.Coverage, ObservedAt: s.ObservedAt, Versions: s.Versions, Packages: s.Packages,
+		Safety: s.Safety, Hosted: s.Hosted, Coverage: s.Coverage, ObservedAt: s.ObservedAt, Versions: s.Versions, Packages: s.Packages,
 		ExistenceUnknown: s.ExistenceUnknown, Reported: s.ToReview,
 		CoverageComplete: completeSweep(s),
 		Counts:           map[string]int{}, Paused: []string{}, Decisions: []SweepDecision{},
@@ -316,7 +331,7 @@ func priorCandidates(prior *SweepPreview, at time.Time) map[int64]int64 {
 	}
 	revisions := map[int64]int64{}
 	for _, d := range prior.Decisions {
-		if d.Observed && (d.Recommendation == wait || d.Recommendation == wouldHold || d.Recommendation == wouldRemove) {
+		if d.Observed && !prior.Safety.Blocks(d.Evidence) && (d.Recommendation == wait || d.Recommendation == wouldHold || d.Recommendation == wouldRemove) {
 			revisions[d.ID] = d.Revision
 		}
 	}

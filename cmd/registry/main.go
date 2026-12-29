@@ -222,7 +222,7 @@ func runMalwareSweep() int {
 	ctx, cancel := context.WithTimeout(ctx, malwareSweepTimeout)
 	defer cancel()
 
-	result, err := malware.Sweep(ctx, malware.SweepConfig{
+	result, err := malware.ScheduledSweep(ctx, malware.SweepConfig{
 		RegistryURL:        cfg.MalwareSweepRegistryURL,
 		SigningKey:         cfg.SweepSigningKey,
 		CoveragePreview:    cfg.MalwareSweepCoveragePreview,

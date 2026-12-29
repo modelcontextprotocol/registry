@@ -61,6 +61,7 @@ func verifySweep(ctx context.Context, store database.ModerationStore, registry s
 		return err
 	}
 	v, check := newSweepVerifier(store, registry, cfg, plan.Hosted)
+	check.RespectSafety(plan.Safety)
 	// Leave time in the signed request for storing the result, even if a
 	// registry times out. Never treat an unanswered check as confirmation.
 	bounded, cancel := context.WithTimeout(ctx, 22*time.Second)
@@ -85,6 +86,8 @@ func verifySweep(ctx context.Context, store database.ModerationStore, registry s
 	if plan.Coverage != nil {
 		result.CoverageChecks = v.checkCoverage(bounded, plan, check.ConfirmPreviewAdvisory)
 	}
+	result.Safety = check.MergeSafety(plan.Safety)
+	result.Cooldowns = check.Cooldowns()
 	if timedOut {
 		result.Paused = append(result.Paused, "verification timed out")
 		result.NeedsAttention = true

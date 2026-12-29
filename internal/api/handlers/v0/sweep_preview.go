@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"time"
@@ -48,6 +49,7 @@ func RegisterSweepPreview(api huma.API, prefix string, mgr *auth.JWTManager, sto
 	if len(key) < 32 {
 		return
 	}
+	registerSweepBudget(api, prefix, key, store)
 	registerSweepCache(api, prefix, key, store)
 	registerSweepApproval(api, prefix, mgr, store, registry, cfg)
 	type submissionInput struct {
@@ -101,5 +103,39 @@ func registerSweepCache(api huma.API, prefix, key string, store database.Moderat
 			return nil, huma.Error503ServiceUnavailable("Could not read sweep cache")
 		}
 		return &output{CacheControl: adminCacheControl, Signature: malware.CacheSignature(key, in.Stamp, cache), Body: cache}, nil
+	})
+}
+
+func registerSweepBudget(api huma.API, prefix, key string, store database.ModerationStore) {
+	type input struct {
+		Signature string `header:"X-Sweep-Signature" required:"true"`
+		RawBody   []byte `contentType:"application/json"`
+	}
+	type output struct {
+		CacheControl string `header:"Cache-Control"`
+		Signature    string `header:"X-Sweep-Signature"`
+		Body         *malware.BudgetGrant
+	}
+	op := adminOperation(prefix, http.MethodPost, "sweep-budget", "coordinate-sweep-budget", "Reserve or release the shared provider budget")
+	op.Security = nil
+	op.Hidden = true
+	op.SkipValidateBody = true
+	op.MaxBodyBytes = 4096
+	huma.Register(api, op, func(ctx context.Context, in *input) (*output, error) {
+		if !hmac.Equal([]byte(in.Signature), []byte(malware.BudgetSignature(key, in.RawBody, nil))) {
+			return nil, huma.Error401Unauthorized("Invalid budget signature")
+		}
+		var req malware.BudgetRequest
+		if json.Unmarshal(in.RawBody, &req) != nil || !req.Valid(time.Now()) {
+			return nil, huma.Error422UnprocessableEntity("Invalid or expired budget request")
+		}
+		grant, err := store.SweepBudget(ctx, req)
+		if errors.Is(err, database.ErrSweepBusy) {
+			return nil, huma.Error409Conflict("Sweep budget unavailable")
+		}
+		if err != nil {
+			return nil, huma.Error503ServiceUnavailable("Could not coordinate sweep")
+		}
+		return &output{CacheControl: adminCacheControl, Signature: malware.BudgetSignature(key, in.RawBody, grant), Body: grant}, nil
 	})
 }

@@ -362,6 +362,8 @@ def artifact_preview(plan, kind):
         counts[action] = counts.get(action, 0) + 1
     policy = verification.get("policy", {})
     warnings = sorted(set(plan.get("paused", [])) | set(verification.get("paused", [])))
+    for provider, reason in sorted(plan.get("safety", {}).get("blocked", {}).items()):
+        warnings.append(f"Provider check deferred for {provider} ({reason})")
     if coverage["omitted"] or not plan.get("coverageComplete") or plan.get("existenceUnknown"):
         warnings.append("Incomplete evidence")
     for action, limit in (("would-hold", "maxHolds"), ("would-remove-reference", "maxEdits")):

@@ -1377,7 +1377,34 @@ These are client settings. Actual provider limits may be lower. A throttle halve
 up to five times. Eight successful responses after a cooldown recover one step. Retries use exponential
 backoff with jitter and respect Retry-After seconds or dates. The package and OSV workers can wait until
 the sweep deadline. Shared artifact workers defer waits longer than five seconds to serve other providers.
-Each job starts with fresh limits. Docker manifest GETs have a separate budget of 40 attempts per run.
+Docker manifest GETs have a separate budget of 40 attempts per run.
+
+#### Shared sweep budget
+
+Migration 033 adds one budget reservation per registry and tracks recovery checks. Upgrade
+the registry replicas before the scheduled job. The signed job calls `POST /v0.1/admin/sweep-budget`
+before reading the inventory. It authenticates the grant with the sweep signing key. An
+overlapping job, invalid grant or unavailable coordinator stops the run before provider traffic.
+The registry serializes signed jobs across replicas, including manual copies of the CronJob.
+The existing worker rates and manifest budgets apply inside each job. Interactive publishing
+keeps its own timeout. Use `malware.ScheduledSweep` for additional signed job entry points.
+
+The 30-minute worker releases its reservation after delivery, including on scan errors.
+A crashed worker's reservation expires after 33 minutes. Cooldowns reported at release
+or during delivery-time verification survive into the next job. The registry keeps the later
+deadline per provider, capped at 24 hours. If a worker dies before reporting a throttle, the
+registry has only its last persisted state. Three throttles, five consecutive transport or
+server failures, exhausted quota or a failed control stop further checks for that provider.
+A single throttle already disqualifies negative evidence for the run. Fresh controls are
+required on subsequent jobs after the cooldown. The existing incomplete-report pause still applies.
+
+The sweep uses at most 18 seconds for public controls and recent recovery checks before
+the final tag check. It uses fixed releases of `is-number` (7.0.0), `six` (1.16.0),
+`docker.io/library/busybox:1.36.1` and `ghcr.io/modelcontextprotocol/registry:1.8.52`.
+A retired control requires independent verification and replacement before using that
+provider's evidence. Check `safety.blocked` and `safety.recovered` in the private run history.
+Recovery notices use the existing `REGISTRY_MODERATION_EXCEPTION` alert. No new schedule,
+moderation switch, secret or job database access is required.
 
 The sweep defers a 404 or 410 received on a retry. The sweep, live enforcement and admin approval
 also treat a 404 or 410 with `Retry-After` or zero remaining quota as inconclusive. The listing stays

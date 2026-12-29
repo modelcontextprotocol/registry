@@ -167,6 +167,7 @@ class SweepCommandsTest(unittest.TestCase):
                         for i in range(3)], policy=dict(maxHolds=20)),
                     coverageUpdates=[dict(issue=0, historyId=42, state="held"), dict(issue=1, historyId=43, state="changed")])
         plan["coverage"]["imagesRechecked"] = True
+        plan["safety"] = {"blocked": {"docker": "quota exhausted"}}
         plan["verification"]["coverageChecks"][0].update(rule="image-hold", actionId=75)
         plan["verification"]["coverageChecks"][2].update(rule="image-hold", deferred="Manual review requested")
         with patch.object(mod, "api", return_value=plan) as api, patch("sys.argv", ["cli", "image-preview"]), \
@@ -176,6 +177,7 @@ class SweepCommandsTest(unittest.TestCase):
         result = json.loads(out.getvalue())
         self.assertTrue(result["previewOnly"])
         self.assertTrue(result["imagesRechecked"])
+        self.assertIn("Provider check deferred for docker (quota exhausted)", result["warnings"])
         self.assertEqual(result["applied"], 1)
         self.assertEqual(result["versions"][0]["actionId"], 75)
         self.assertEqual(result["versions"][0]["rule"], "image-hold")

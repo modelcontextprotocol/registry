@@ -40,6 +40,9 @@ func (db *PostgreSQL) SaveSweepVerification(ctx context.Context, result *SweepVe
 			return err
 		}
 		result.Controls = &p
+		if err := plan.applySafety(ctx, tx, result); err != nil {
+			return err
+		}
 		result.PreviewOnly = true
 		result.Applied = 0
 		for i := range result.Decisions {
@@ -139,16 +142,8 @@ func (db *PostgreSQL) processDecisions(ctx context.Context, tx pgx.Tx, plan *Swe
 		v.NeedsAttention = true
 		return nil
 	}
-	for i, row := range plan.Decisions {
-		d := &v.Decisions[i]
-		if d.ID != row.ID || d.Revision != row.Revision || d.Server != row.Evidence.Server || d.Version != row.Evidence.Version {
-			return ErrFindingChanged
-		}
-		d.Rule = ruleFor(row, *d)
-		if d.Rule == "" && slices.Contains([]string{wouldHold, wouldRemove, wouldDismiss}, d.Recommendation) {
-			d.Deferred = "Requires individual review"
-			v.NeedsAttention = true
-		}
+	if err := plan.assignRules(); err != nil {
+		return err
 	}
 	var rules []string
 	for _, d := range v.Decisions {
@@ -339,4 +334,26 @@ func logCoverage(ctx context.Context, run int64, c *malware.Coverage) {
 			"integrity_checked", n.IntegrityChecked, "integrity_unknown", n.IntegrityUnknown,
 			"omitted", c.Omitted, "tag_changes", len(c.TagChanges), "baseline_omitted", omitted)
 	}
+}
+
+func (plan *SweepPreview) assignRules() error {
+	v := plan.Verification
+	for i, row := range plan.Decisions {
+		d := &v.Decisions[i]
+		if d.ID != row.ID || d.Revision != row.Revision || d.Server != row.Evidence.Server || d.Version != row.Evidence.Version {
+			return ErrFindingChanged
+		}
+		d.Rule = ruleFor(row, *d)
+		if d.Rule != "" && d.Rule != RuleDismiss && plan.Safety.Blocks(row.Evidence) {
+			d.Deferred = "Provider health check failed"
+			d.Rule = ""
+			v.NeedsAttention = true
+			continue
+		}
+		if d.Rule == "" && slices.Contains([]string{wouldHold, wouldRemove, wouldDismiss}, d.Recommendation) {
+			d.Deferred = "Requires individual review"
+			v.NeedsAttention = true
+		}
+	}
+	return nil
 }

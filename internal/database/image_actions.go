@@ -52,7 +52,7 @@ func (p *SweepPreview) completeImageGroup(check CoverageCheck) bool {
 		if o.Server != first.Server || o.Version != first.Version {
 			continue
 		}
-		if !o.UpdatedAt.Equal(first.UpdatedAt) || !p.Coverage.ConfirmedImage(o) {
+		if !o.UpdatedAt.Equal(first.UpdatedAt) || !p.Coverage.ConfirmedImage(o) || p.Safety.BlocksObservation(o) {
 			return false
 		}
 		group = append(group, i)
@@ -128,7 +128,7 @@ func (p *SweepPreview) imageChange(entry *apiv0.ServerResponse, check *CoverageC
 			continue
 		}
 		remaining.Packages = append(remaining.Packages, pkg)
-		if p.Coverage.VerifiedOption(remaining.Name, remaining.Version, pkg) {
+		if p.Coverage.VerifiedOption(remaining.Name, remaining.Version, pkg) && (p.Safety == nil || p.Safety.AllowsOption(pkg)) {
 			verified = append(verified, i)
 		}
 	}

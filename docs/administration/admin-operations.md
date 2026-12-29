@@ -225,8 +225,9 @@ After security checks, the registry shares live listing checks among container i
 MCPB bundles and other packages. A confirmed tag without a current listing check stays
 in manual review. Its preview can change once the registry verifies the remaining options.
 
-If the sample has no healthy sibling, the sweep can look up a version tag on Docker Hub
-or GHCR. It must verify that tag separately with a successful HEAD and a valid digest.
+For Docker Hub and GHCR the coordinated job also checks a bounded tag list, even
+when the sample includes a healthy sibling. The list must not contradict the absence.
+The job verifies a distinct version tag separately with a successful HEAD and a valid digest.
 The tag list cannot establish absence. The sibling proves the repository is reachable
 and never counts as an alternative installation or a replacement for the missing tag.
 
@@ -361,6 +362,29 @@ All three commands above are read-only. The last prints the current revision and
 | `publish` | In registry validation mode with the deployment set to report, refuse publishes and edits matching the existing OSV malware check. Explicit deployment modes `off` and `enforce` remain authoritative. An unavailable OSV service still falls back to scheduled scanning. |
 
 Policy changes affect subsequent requests. A change during verification pauses the report. Incomplete checks, unknown package availability, new findings outside the snapshot, stale evidence and exhausted limits stop the batch. Automatic actions and explicit sweep approvals share rolling 24-hour ceilings of 20 holds, 100 edits and 100 dismissals. Lower configured limits also apply. Manual routing stays in force. Automatic delivery defers a changed listing or finding individually. Database failures roll back the entire action batch.
+
+#### Provider safety and recovery alerts
+
+Read `./tools/admin/moderation.py automation-preview` for the latest signed plan and
+`automation-runs --limit 7` for prior decisions. The following fields are optional on older runs.
+
+| Field | How to use it |
+| --- | --- |
+| `safety.blocked` | Providers with throttling, quota exhaustion, repeated failures or a failed known-good control. Wait for healthy observations before acting on missing releases. |
+| `safety.checked` | Action IDs visited by the bounded recovery pass. A timeout or inconclusive result does not prove a package is still missing. |
+| `safety.recovered` | Action IDs with evidence of a returning installation or explicitly withdrawn malware advisories. Review the original run and the publisher before undoing anything. |
+
+Before applying a missing-package hold or edit, the registry checks the project and
+release metadata plus npm's distribution tags or PyPI's installation index. The approval
+path repeats those checks. Disagreement keeps the listing under review. Existing limits,
+pauses, manual review and the 6–36 hour evidence window still apply.
+
+Each scheduled sweep checks up to 48 unchanged, unreversed package or image actions
+from the last seven days, starting with those checked least recently. The checks use
+public package metadata, image manifest headers or explicit OSV withdrawals. Endpoint
+blocks and dismissals are outside this check. A returning package may have changed
+owners. The registry records a recovery once per action and alerts moderators for
+review. It never restores a listing or unblocks a publisher automatically.
 
 #### Review and recover
 
