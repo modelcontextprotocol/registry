@@ -179,3 +179,10 @@ Check out [community projects](docs/community-projects.md) to explore notable re
 ## More documentation
 
 See the [documentation](./docs) for more details if your question has not been answered here!
+
+## Licensing
+
+New code and specification contributions use Apache-2.0. Earlier MIT contributions
+remain under MIT unless their authors have consented to relicensing under Apache-2.0.
+Documentation other than specifications uses CC BY 4.0. See [LICENSE](./LICENSE)
+for the transition details and license terms.
