@@ -24,6 +24,7 @@ func registerVersionedRoutes(
 	v0.RegisterSweepPreview(api, pathPrefix, manager, blocks, registry, cfg)
 	v0.RegisterPackageRemoval(api, pathPrefix, manager, registry, cfg)
 	v0.RegisterNamespaceBlockEndpoints(api, pathPrefix, manager, blocks)
+	v0.RegisterEndpointPreview(api, pathPrefix, manager, blocks)
 	v0.RegisterHealthEndpoint(api, pathPrefix, cfg, metrics)
 	v0.RegisterPingEndpoint(api, pathPrefix)
 	v0.RegisterVersionEndpoint(api, pathPrefix, versionInfo)

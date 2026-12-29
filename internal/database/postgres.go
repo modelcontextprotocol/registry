@@ -758,6 +758,7 @@ func (db *PostgreSQL) CreateServer(ctx context.Context, tx pgx.Tx, serverJSON *a
 		},
 	}
 
+	db.previewEndpointWrites(ctx, tx, "publish", serverResponse)
 	return serverResponse, nil
 }
 
@@ -824,6 +825,7 @@ func (db *PostgreSQL) UpdateServer(ctx context.Context, tx pgx.Tx, serverName, v
 		},
 	}
 
+	db.previewEndpointWrites(ctx, tx, "edit", serverResponse)
 	return serverResponse, nil
 }
 
@@ -882,6 +884,7 @@ func (db *PostgreSQL) SetServerStatus(ctx context.Context, tx pgx.Tx, serverName
 		},
 	}
 
+	db.previewEndpointWrites(ctx, tx, "status", serverResponse)
 	return serverResponse, nil
 }
 
@@ -962,6 +965,7 @@ func (db *PostgreSQL) SetAllVersionsStatus(ctx context.Context, tx pgx.Tx, serve
 		return nil, db.statusWriteMiss(ctx, tx, serverName, nil)
 	}
 
+	db.previewEndpointWrites(ctx, tx, "status", results...)
 	return results, nil
 }
 

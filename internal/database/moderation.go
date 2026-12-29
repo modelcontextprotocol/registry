@@ -15,6 +15,7 @@ import (
 )
 
 type ModerationStore interface {
+	EndpointPreviewStore
 	AutomationStore
 	RecordSweep(context.Context, malware.Submission) error
 	SweepCache(context.Context) (*malware.ArtifactCache, error)

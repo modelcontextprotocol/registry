@@ -31,6 +31,21 @@ class SweepCommandsTest(unittest.TestCase):
         self.assertEqual(entry["osv"], ["MAL-2026-1", "MAL-2026-2"])
         self.assertEqual(entry["package_version"], "")
 
+    def test_endpoint_watch_requires_a_reviewed_revision(self):
+        cmd = ["cli", "endpoint-preview", "org.example/tools", "1.0", "--remote-index", "0",
+               "--incident", "2048", "--reason", "verified"]
+        for extra in [[], ["--watch", "reviewed"]]:
+            body = {"server": "org.example/tools", "version": "1.0", "remoteIndex": 0,
+                    "incident": 2048, "days": 90, "reason": "verified"}
+            if extra:
+                body.update(revision="reviewed")
+            with patch.object(mod, "api", return_value={"previewOnly": True}) as api, \
+                 patch("sys.argv", cmd + extra), patch.dict("os.environ", REGISTRY_TOKEN="test", REGISTRY_URL=mod.PROD), \
+                 redirect_stdout(io.StringIO()) as out:
+                mod.main()
+                api.assert_called_once_with(mod.PROD, "test", "endpoint-preview", body)
+                self.assertTrue(json.loads(out.getvalue())["previewOnly"])
+
     def test_approval_is_explicit_and_never_switches_rules(self):
         cmd = ["cli", "automation-approve", "--run", "15", "42", "43"]
         for extra in [[], ["--apply", "reviewed", "--reason", "verified"]]:

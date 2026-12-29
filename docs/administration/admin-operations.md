@@ -48,6 +48,30 @@ Repeating a sweep with the same evidence preserves the decision. A new advisory,
 
 `history` lists committed admin status changes, edits, package removals, namespace changes and review decisions. The first output line counts distinct server versions placed on a moderation hold since history recording began. Retries and subsequent restores do not increase that count. It excludes actions taken before rollout and direct SQL changes. Existing clients can supply `X-Moderation-Reason` on status, edit and namespace operations. The namespace-block script accepts the same reason via `MODERATION_REASON`. A status message also supplies the audit reason when the header is omitted. Review decisions and package removals require a reason.
 
+### Preview endpoint reuse
+
+Global editors can watch a confirmed endpoint across publishers. A report, takedown or shared hostname never registers a watch. Check the original listing and independent evidence first. Select its zero-based remote index, including on a withdrawn version. Keep URLs, tokens and sensitive evidence out of the audit reason.
+
+```bash
+./tools/admin/moderation.py endpoint-preview org.example/tools 1.0.0 --remote-index 0 --incident 123 --reason "Confirmed incident"
+```
+
+The first call is read-only. It uses the indexed literal URL lookup across every version and returns the hostname, fingerprint, installation option counts, status and last moderation action. Review the matches and repeat the same command with `--watch REVISION` to register the watch. A changed selection requires a new preview. A watch lasts 90 days by default. Use `--days 1` through `--days 365` on both calls to change that. Registration and revocation record the reviewer and reason in moderation history.
+
+```bash
+./tools/admin/moderation.py endpoint-incidents
+./tools/admin/moderation.py automation-preview
+./tools/admin/moderation.py endpoint-revoke 42 --reason "Review complete"
+```
+
+Use the watch ID for revocation. Registration enables **preview only**. It cannot reject a publication, edit a listing, place a hold or block an account. Use the existing audited moderation operations for any approved corrections or withdrawals. Revoking a watch stops matching immediately and leaves separate moderation decisions intact.
+
+Publication, editing and restoration compare stored remotes in the write transaction. The eight-hour sweep compares all listed remotes, including remote-only versions, against signed hash hints without probing endpoints. It rechecks current revisions on the registry. The `endpoints` section of `automation-preview` reports counts and new exact matches by incident. A missing section means there was no endpoint report, which can occur with no watches, unavailable hints, an incomplete sweep or an oversized submission. Newly discovered exact matches produce one grouped moderation alert after a successful sweep. Repeated observations of the same version are suppressed.
+
+`endpoint-incidents` groups current matches by issue and watch. Exact HTTPS matches normalize DNS case, a trailing DNS dot and port 443 while preserving path and query. Different paths, templates with a fixed host and other tenants on the same host only prompt review. Dynamic hosts cannot be matched. A sole exact remote can suggest `would-hold`. A single verified package alternative can suggest `would-remove-reference` for up to nine hours. Mixed options, restored listings with a recorded restoration, ambiguous cases and groups over 100 require review. Deleted versions appear only in historical lookup.
+
+Lookups, signed candidate lists and the dashboard each return at most 1,000 versions. A truncated lookup has no registration revision. Check `total` and `omitted` before interpreting results. Exact candidates take priority over host variants. The watch list is limited to 1,000 active endpoints.
+
 ### Sweep summary
 
 Run `./tools/admin/moderation.py summary` with the same credentials as `queue`. It imports hosted reports, prints the latest sweep time and coverage, and compares it with the most recent review decision by any moderator in that registry. `sweepSinceLastReview` is null before the first decision. A partial sweep or unanswered package checks are visible in `coverageComplete` and `existenceUnknown`.
