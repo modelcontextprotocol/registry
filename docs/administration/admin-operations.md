@@ -199,9 +199,49 @@ evidence have no groups. There is no apply option.
 - `review` covers ambiguous, conflicting, stale and incomplete evidence.
   `resolved` indicates a later admin action on that version.
 
-These suggestions leave the underlying decision in manual review. They do
-not authorize automation or approval. Release checks inspect metadata and
-version-specific instructions. They do not execute or verify installer bytes.
+These suggestions leave the underlying decision in manual review. They cannot
+authorize automation or approval. The signed sweep never executes release files.
+
+#### Preview a local CLI alternative
+
+Use `./tools/admin/moderation.py setup-preview` to inspect `cli` on each version.
+For a missing npm package, the sweep can recognize a different executable when
+the publisher's GitHub setup page and the same README at the listing's release
+tag both name it in a literal MCP client registration. The listing must point
+to that repository's `blob/main/.../README.md`, match the publisher namespace,
+have no remote, and use the same release version as the missing npm pin.
+Both guides must document `--disable-run`. The sweep checks GitHub's release
+digests against the tagged `SHA256SUMS` file and records eligible archives.
+It checks at most two such candidates within the existing time, rate and
+document budgets. Missing evidence leaves the finding in review.
+
+To test one eligible finding, use the following read-only command on a
+disposable machine with a supported sandbox. Replace `FINDING_ID` with its
+numeric ID.
+
+```bash
+./tools/admin/moderation.py setup-preview --verify-local FINDING_ID
+```
+
+This opt-in check runs third-party code. Use an unprivileged account on
+macOS with `sandbox-exec` or Linux with Bubblewrap and permitted unprivileged
+user namespaces. Keep host security controls enabled. If isolation is
+unavailable, the check stops. The ordinary preview does not run binaries.
+
+A healthy repeat within the latest report is required. The report must be
+at most eight hours old. The admin client checks the open finding revision
+and active public listing before and after a successful probe. The worker
+receives no registry token. It downloads one matching macOS universal or
+Linux x86_64/aarch64 tarball, checks its size and SHA-256, and accepts a
+single native executable only. The executable runs offline with an empty
+workspace, fixed arguments and a seven-second timeout. The client sends
+`initialize`, `notifications/initialized` and `tools/list` only.
+
+A matching server identity, exact version and valid tools can yield
+`would-remove-reference` in this local preview. The result is not persisted.
+Checksums and MCP discovery do not establish that software is safe to use.
+A failed or inconclusive probe cannot produce a takedown recommendation.
+Review the setup guide before making any separate admin edit.
 
 ### Preview missing container tags
 

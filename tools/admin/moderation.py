@@ -2,6 +2,7 @@
 """Review registry sweep findings and moderation history."""
 import argparse
 import ast
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import json
@@ -12,6 +13,7 @@ import re
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 PROD = "https://registry.modelcontextprotocol.io"
@@ -260,7 +262,63 @@ def apply_dismissals(url, token, filename):
 
 
 
-def setup_preview(plan):
+def current_local_target(url, token, decision, issue):
+    """Check that the exact finding and the public listing are still current."""
+    rows = api(url, token, f"sweep-findings?limit=1&after={decision['id'] - 1}").get("findings", [])
+    if not rows or rows[0]["id"] != decision["id"] or rows[0]["revision"] != decision["revision"] or rows[0].get("reviewed"):
+        return False
+    evidence = rows[0]["evidence"]
+    if evidence != decision.get("evidence") or finding_key(evidence) != (
+            issue["server"], issue["version"], "missing-package", "npm", issue["identifier"], issue["pin"]):
+        return False
+    endpoint = "/v0.1/servers/{}/versions/{}".format(
+        urllib.parse.quote(issue["server"], safe=""), urllib.parse.quote(issue["version"], safe=""))
+    request = urllib.request.Request(url + endpoint, headers={"Cache-Control": "no-cache"})
+    with urllib.request.build_opener(NoRedirect()).open(request, timeout=6) as response:
+        entry = json.load(response)
+    server = entry["server"]
+    meta = entry["_meta"]["io.modelcontextprotocol.registry/official"]
+    packages = server.get("packages") or []
+    website = server.get("websiteUrl", "")
+    return (server["name"] == issue["server"] and server["version"] == issue["version"]
+            and meta["status"] == "active" and timestamp(meta["updatedAt"]) == timestamp(issue["updatedAt"])
+            and server["repository"]["url"].rstrip("/") == "https://github.com/" + issue["setup"]["cli"]["repository"]
+            and hashlib.sha256(("setup-site\x00" + website).encode()).hexdigest() == issue["setup"]["source"]
+            and not server.get("remotes") and len(packages) == 1
+            and packages[0]["identifier"] == issue["identifier"] and packages[0]["version"] == issue["pin"]
+            and packages[0]["registryType"] == "npm"
+            and packages[0].get("registryBaseUrl", "") in ("", "https://registry.npmjs.org"))
+
+
+def probe_local(url, token, decision, issue):
+    if url not in PROJECTS:
+        return {"status": "unsupported-registry"}
+    try:
+        if not current_local_target(url, token, decision, issue):
+            return {"status": "changed"}
+        # A separate interpreter receives no token, environment or open admin connections.
+        worker = Path(__file__).with_name("local_mcp_preview.py").resolve()
+        result = subprocess.run([sys.executable, "-I", "-S", str(worker)], input=json.dumps(issue),
+                                env={"PATH": "/usr/bin:/bin"}, cwd="/", capture_output=True,
+                                text=True, timeout=32, check=True)
+        proof = json.loads(result.stdout)
+        if proof["status"] == "verified" and not current_local_target(url, token, decision, issue):
+            return {"status": "changed"}
+        return proof
+    except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError):
+        return {"status": "inconclusive"}
+
+
+def local_preview_ready(plan, issue):
+    proof = issue["setup"]
+    return (issue.get("recommendation") == "review-alternatives" and not issue.get("onlyOption")
+            and issue.get("websiteCheck") == "setup-hints" and issue["registryType"] == "npm"
+            and issue["reason"] == "missing-package" and proof.get("page") == "unknown"
+            and proof.get("source") and timedelta() <= datetime.now(timezone.utc) - timestamp(plan["observedAt"])
+            <= timedelta(hours=8))
+
+
+def setup_preview(plan, verify_local=None, probe=None):
     """Report only review decisions matched to the live listing by the registry."""
     coverage = plan.get("coverage") or {}
     issues = coverage.get("issues", [])
@@ -272,6 +330,7 @@ def setup_preview(plan):
                 if v.get("recommendation") == "review" and not v.get("actionId")}
     updates = {u["issue"]: u["state"] for u in plan.get("coverageUpdates", [])}
     groups, counts = {}, {}
+    blocked = (plan.get("safety") or {}).get("blocked") or {}
     for d in plan.get("decisions", []):
         i = d.get("setupIssue")
         if i is None or d["recommendation"] != "review" or not d.get("observed"):
@@ -283,15 +342,27 @@ def setup_preview(plan):
         group = groups.setdefault(key, dict(server=key[0], registryType=key[1], package=key[2],
                                             source=key[3], page=key[4], readme=key[5], versions=[]))
         action = "review"
+        extra = {}
+        if proof.get("cli"):
+            extra["cli"] = proof["cli"]
+            extra["handshake"] = {"status": "not-checked"}
         if updates.get(i) in ("held", "reference-removed"):
             action = "resolved"
         elif not warnings and i not in updates and (d["id"], d["revision"]) in verified:
-            action = setup_action(issue, proof)
+            if "github" in blocked or issue["registryType"] in blocked:
+                extra["deferred"] = "Provider health check failed"
+            elif proof.get("cli"):
+                if d["id"] == verify_local and probe and local_preview_ready(plan, issue):
+                    extra["handshake"] = probe(d, issue)
+                    if extra["handshake"]["status"] == "verified":
+                        action = "would-remove-reference"
+            else:
+                action = setup_action(issue, proof)
         counts[action] = counts.get(action, 0) + 1
         group["versions"].append(dict(finding=d["id"], revision=d["revision"], version=issue["version"],
                                       pin=issue.get("pin"), updatedAt=issue["updatedAt"],
                                       websiteCheck=issue.get("websiteCheck"), release=proof.get("release"),
-                                      historical=proof.get("historical", False), recommendation=action))
+                                      historical=proof.get("historical", False), recommendation=action, **extra))
     return dict(previewOnly=True, runId=verification.get("runId"), observedAt=plan["observedAt"],
                 counts=counts, warnings=warnings, groups=list(groups.values()))
 
@@ -418,7 +489,9 @@ def main():
     commands.add_parser("summary", help="Summarize the latest hosted sweep and current review decisions")
     coverage = commands.add_parser("coverage", help="Read the signed ecosystem coverage preview")
     coverage.add_argument("--details", action="store_true", help="Show JSON evidence and preview checks")
-    commands.add_parser("setup-preview", help="Group website and release evidence for manual review only")
+    setup = commands.add_parser("setup-preview", help="Group website and release evidence for manual review only")
+    setup.add_argument("--verify-local", type=int, metavar="FINDING_ID",
+                       help="Test one matching tagged CLI in an offline sandbox. Never applies changes.")
     commands.add_parser("image-preview", help="Preview Docker tag cleanup and later admin actions without applying changes")
     commands.add_parser("bundle-preview", help="Preview MCPB cleanup by listing version without applying changes")
     commands.add_parser("automation-preview", help="Read the last automatic sweep plan without syncing or applying it")
@@ -550,7 +623,11 @@ def main():
     elif args.command == "coverage":
         show_coverage(api(url, token, "sweep-preview"), args.details)
     elif args.command == "setup-preview":
-        print(json.dumps(setup_preview(api(url, token, "sweep-preview")), indent=2))
+        if args.verify_local is not None and args.verify_local < 1:
+            parser.error("Choose one positive finding ID")
+        plan = api(url, token, "sweep-preview")
+        print(json.dumps(setup_preview(plan, args.verify_local,
+                                       lambda d, issue: probe_local(url, token, d, issue)), indent=2))
     elif args.command in ("bundle-preview", "image-preview"):
         kind = "oci" if args.command == "image-preview" else "mcpb"
         print(json.dumps(artifact_preview(api(url, token, "sweep-preview"), kind), indent=2))
