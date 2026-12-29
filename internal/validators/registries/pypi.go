@@ -2,7 +2,6 @@ package registries
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -103,7 +102,7 @@ func validatePyPIPackage(ctx context.Context, pkg model.Package, serverName stri
 	}
 
 	var pypiResp PyPIPackageResponse
-	if err := json.NewDecoder(resp.Body).Decode(&pypiResp); err != nil {
+	if err := decodePackageResponse(resp.Body, &pypiResp); err != nil {
 		return failuref(model.RegistryTypePyPI, apiv0.PackageRegistryUnavailable, "failed to parse PyPI package metadata: %w", err)
 	}
 

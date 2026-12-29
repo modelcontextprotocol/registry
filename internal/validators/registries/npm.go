@@ -2,7 +2,6 @@ package registries
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -87,7 +86,7 @@ func validateNPMPackage(ctx context.Context, pkg model.Package, serverName strin
 	}
 
 	var npmResp NPMPackageResponse
-	if err := json.NewDecoder(resp.Body).Decode(&npmResp); err != nil {
+	if err := decodePackageResponse(resp.Body, &npmResp); err != nil {
 		return failuref(model.RegistryTypeNPM, apiv0.PackageRegistryUnavailable, "failed to parse NPM package metadata: %w", err)
 	}
 
