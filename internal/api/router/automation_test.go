@@ -53,7 +53,9 @@ func TestSignedAutomationLifecycle(t *testing.T) {
 	var p database.AutomationPolicy
 	get(policy, &p)
 	require.EqualValues(t, 1, p.Revision)
-	require.Len(t, p.Rules, 6)
+	require.Len(t, p.Rules, 8)
+	require.Contains(t, p.Rules, database.RuleImageHold)
+	require.Contains(t, p.Rules, database.RuleImageRemove)
 	for _, enabled := range p.Rules {
 		require.False(t, enabled)
 	}
@@ -103,4 +105,13 @@ func TestSignedAutomationLifecycle(t *testing.T) {
 	require.Zero(t, next.Applied)
 	require.NotEmpty(t, next.Decisions[0].Deferred)
 	require.True(t, next.NeedsAttention)
+	get(policy, &p)
+	post(policy, change(int(p.Revision), "image-hold", true), 200)
+	post(policy, change(int(p.Revision), "image-remove", true), 409)
+	get(policy, &p)
+	require.True(t, p.Enabled(database.RuleImageHold))
+	require.False(t, p.Enabled(database.RuleImageRemove))
+	post(policy, change(int(p.Revision), "image-remove", true), 200)
+	get(policy, &p)
+	require.True(t, p.Enabled(database.RuleImageRemove))
 }

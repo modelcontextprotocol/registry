@@ -1306,7 +1306,7 @@ handshake leaves the endpoint unverified. A successful HEAD alone cannot justify
 an edit. No hostname or URL configuration is required.
 
 Registry environment settings `MCP_REGISTRY_SWEEP_MANUAL` (comma-separated
-`malware`, `broken`, `remove`, `dismiss`), `MCP_REGISTRY_SWEEP_PAUSED`,
+`malware`, `broken`, `remove`, `dismiss`, `image-hold`, `image-remove`), `MCP_REGISTRY_SWEEP_PAUSED`,
 `MCP_REGISTRY_SWEEP_MAX_HOLDS` and `MCP_REGISTRY_SWEEP_MAX_EDITS` simulate
 manual routing, a pause and lower limits. The ceilings are 20 holds and
 100 edits. These settings can restrict the runtime rules and cannot enable them.
@@ -1401,6 +1401,12 @@ recent share. Larger repeat groups rotate with overlap between slots, and overfl
 eligible for regular sampling. Listed siblings still receive priority. The cache can carry
 up to 64 hashed retry hints for skipped or inconclusive tags, including a deferred manifest
 GET after a scoped negative HEAD. Hints affect scheduling only. A gap breaks confirmation.
+
+Migration 032 records one reversible action per affected image group. Upgrade all readers
+before the job starts sending `imagesRechecked`. The separate `image-hold` and `image-remove`
+switches default to off. The final pre-signing check shares the sweep's provider gates
+and anonymous tokens. It allows eight seconds for at most 32 distinct tag HEAD checks,
+with no additional manifest GETs. The registry makes no container registry requests.
 
 Docker Hub availability checks run before Docker Hub ownership lookups. When the batch
 includes deep Docker Hub samples, the sweep reserves one fifth of the manifest GET budget

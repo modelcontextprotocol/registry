@@ -166,12 +166,20 @@ class SweepCommandsTest(unittest.TestCase):
                         dict(issue=i, imageIssues=[i], recommendation="would-hold", reason="confirmed")
                         for i in range(3)], policy=dict(maxHolds=20)),
                     coverageUpdates=[dict(issue=0, historyId=42, state="held"), dict(issue=1, historyId=43, state="changed")])
+        plan["coverage"]["imagesRechecked"] = True
+        plan["verification"]["coverageChecks"][0].update(rule="image-hold", actionId=75)
+        plan["verification"]["coverageChecks"][2].update(rule="image-hold", deferred="Manual review requested")
         with patch.object(mod, "api", return_value=plan) as api, patch("sys.argv", ["cli", "image-preview"]), \
              patch.dict("os.environ", REGISTRY_TOKEN="test", REGISTRY_URL=mod.PROD), redirect_stdout(io.StringIO()) as out:
             mod.main()
             api.assert_called_once_with(mod.PROD, "test", "sweep-preview")
         result = json.loads(out.getvalue())
         self.assertTrue(result["previewOnly"])
+        self.assertTrue(result["imagesRechecked"])
+        self.assertEqual(result["applied"], 1)
+        self.assertEqual(result["versions"][0]["actionId"], 75)
+        self.assertEqual(result["versions"][0]["rule"], "image-hold")
+        self.assertEqual(result["versions"][2]["deferred"], "Manual review requested")
         self.assertEqual(result["counts"], {"resolved": 1, "review": 1, "would-hold": 1})
         self.assertEqual(result["versions"][0]["references"][0]["update"]["historyId"], 42)
         self.assertEqual(result["versions"][2]["references"][0]["control"], image["imageControl"])
