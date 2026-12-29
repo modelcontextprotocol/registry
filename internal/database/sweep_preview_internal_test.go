@@ -235,6 +235,8 @@ func TestWebsiteSetupRequiresReviewOnBrokenPackages(t *testing.T) {
 		require.Equal(t, wouldHold, p.Decisions[1].Recommendation)
 	}
 	s.Coverage.Issues[0].WebsiteCheck = malware.WebsiteSetup
+	s.Coverage.Issues[0].Setup = &malware.SetupEvidence{CLI: &malware.CLIProof{Executable: "other-cli"}}
+	require.Equal(t, review, buildPreview(s, &initial, rows).Decisions[0].Recommendation)
 	s.Coverage.Issues[0].UpdatedAt = s.ObservedAt
 	require.Nil(t, buildPreview(s, &initial, rows).Decisions[0].SetupIssue)
 	require.Equal(t, malware.WebsiteUnchecked.ReviewReason(), buildPreview(s, &initial, rows).Decisions[0].Reason)
