@@ -67,18 +67,8 @@ func main() {
 
 	// Initialize configuration
 	cfg := config.NewConfig()
-	if cfg.RequireBoundDomainProofs || cfg.DomainAuthURL != "" {
-		if _, err := domainproof.BaseURL(cfg.DomainAuthURL); err != nil {
-			log.Fatalf("Invalid MCP_REGISTRY_DOMAIN_AUTH_URL: %v", err)
-		}
-	}
-	if err := cfg.ValidateMalwareCheckMode(); err != nil {
-		log.Fatalf("Invalid malware check configuration: %v", err)
-	}
 	poolLimits := database.PoolLimits{MaxConns: cfg.DatabaseMaxConnections, MinConns: cfg.DatabaseMinConnections}
-	if err := poolLimits.Validate(); err != nil {
-		log.Fatalf("Invalid database pool configuration: %v", err)
-	}
+	validateStartupConfig(cfg, poolLimits)
 
 	stopProfiling, err := telemetry.StartProfiling(os.Getenv("MCP_REGISTRY_ENABLE_PPROF") == "true")
 	if err != nil {
@@ -199,6 +189,20 @@ func main() {
 	}
 
 	log.Println("Server exiting")
+}
+
+func validateStartupConfig(cfg *config.Config, poolLimits database.PoolLimits) {
+	if cfg.RequireBoundDomainProofs || cfg.DomainAuthURL != "" {
+		if _, err := domainproof.BaseURL(cfg.DomainAuthURL); err != nil {
+			log.Fatalf("Invalid MCP_REGISTRY_DOMAIN_AUTH_URL: %v", err)
+		}
+	}
+	if err := cfg.ValidateMalwareCheckMode(); err != nil {
+		log.Fatalf("Invalid malware check configuration: %v", err)
+	}
+	if err := poolLimits.Validate(); err != nil {
+		log.Fatalf("Invalid database pool configuration: %v", err)
+	}
 }
 
 const (
