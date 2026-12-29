@@ -420,6 +420,18 @@ def main():
     approve.add_argument("finding_ids", type=int, nargs="+", metavar="FINDING_ID")
     approve.add_argument("--apply", metavar="REVISION", help="Revision from the selection preview")
     approve.add_argument("--reason", help="Private audit reason required when applying")
+    watch = commands.add_parser("endpoint-preview", help="Preview literal reuse or register a preview-only watch")
+    watch.add_argument("server")
+    watch.add_argument("version")
+    watch.add_argument("--remote-index", type=int, required=True, help="Zero-based remote number")
+    watch.add_argument("--incident", type=int, required=True, help="Registry issue number")
+    watch.add_argument("--days", type=int, default=90)
+    watch.add_argument("--reason", required=True)
+    watch.add_argument("--watch", metavar="REVISION", help="Register the reviewed preview without enforcing it")
+    commands.add_parser("endpoint-incidents", help="Show current endpoint matches by incident")
+    revoke = commands.add_parser("endpoint-revoke", help="Stop previewing one endpoint")
+    revoke.add_argument("watch_id", type=int)
+    revoke.add_argument("--reason", required=True)
     commands.add_parser("automation-policy", help="Read the current policy and revision")
     rule = commands.add_parser("automation-rule", help="Preview one switch, or apply with the reviewed revision")
     rule.add_argument("rule", choices=("malware", "broken", "remove", "dismiss", "publish", "pause"))
@@ -475,6 +487,19 @@ def main():
         elif args.reason is not None:
             parser.error("--reason is only used with --apply")
         print(json.dumps(api(url, token, "automation-approval", body), indent=2))
+    elif args.command == "endpoint-preview":
+        body = {"server": args.server, "version": args.version, "remoteIndex": args.remote_index,
+                "incident": args.incident, "days": args.days, "reason": args.reason.strip()}
+        if args.watch is not None:
+            if not args.watch.strip():
+                parser.error("--watch requires the reviewed revision")
+            body["revision"] = args.watch
+        print(json.dumps(api(url, token, args.command, body), indent=2))
+    elif args.command == "endpoint-incidents":
+        print(json.dumps(api(url, token, args.command), indent=2))
+    elif args.command == "endpoint-revoke":
+        api(url, token, args.command, {"watchId": args.watch_id, "reason": args.reason.strip()})
+        print(f"Retired endpoint watch {args.watch_id}.")
     elif args.command == "automation-policy":
         print(json.dumps(api(url, token, "automation-policy"), indent=2))
     elif args.command == "automation-rule":

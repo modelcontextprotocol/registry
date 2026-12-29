@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"log/slog"
 	"reflect"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 // SweepPreview is a point-in-time recommendation. It cannot be submitted
 // as a review, listing edit or takedown.
 type SweepPreview struct {
+	Endpoints        *EndpointSummary       `json:"endpoints,omitempty"`
 	CoverageUpdates  []CoverageUpdate       `json:"coverageUpdates,omitempty"`
 	Hosted           malware.HostedEvidence `json:"hosted,omitempty"`
 	Coverage         *malware.Coverage      `json:"coverage,omitempty"`
@@ -53,11 +55,25 @@ func (db *PostgreSQL) LatestSweepPreview(ctx context.Context) (*SweepPreview, er
 func (db *PostgreSQL) SweepCache(ctx context.Context) (*malware.ArtifactCache, error) {
 	var cache malware.ArtifactCache
 	err := db.pool.QueryRow(ctx, "SELECT COALESCE(artifact_cache,'{}'::jsonb) FROM sweep_preview").Scan(&cache)
-	return &cache, err
+	if err != nil {
+		return nil, err
+	}
+	rules, err := activeWatches(ctx, db.pool)
+	if err != nil {
+		slog.WarnContext(ctx, "endpoint hints unavailable")
+	} else if len(rules) > 0 {
+		cache.EndpointHints = make(map[string]bool)
+		for _, r := range rules {
+			cache.EndpointHints[malware.EndpointHostKey(r.Host)] = true
+			cache.EndpointHints[r.Fingerprint] = true
+		}
+	}
+	return &cache, nil
 }
 
 func (db *PostgreSQL) RecordSweep(ctx context.Context, s malware.Submission) error {
-	return db.InTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	var endpoints *EndpointSummary
+	err := db.InTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		var prior *SweepPreview
 		updateImages := s.Coverage != nil && !s.Coverage.DigestsOmitted && s.Complete
 		var before map[string]string
@@ -92,6 +108,8 @@ func (db *PostgreSQL) RecordSweep(ctx context.Context, s malware.Submission) err
 			return err
 		}
 		plan := buildPreview(s, prior, open)
+		endpoints = reconcileEndpoints(ctx, tx, s)
+		plan.Endpoints = endpoints
 		if err := tx.QueryRow(ctx, "SELECT revision FROM moderation_policy").Scan(&plan.PolicyRevision); err != nil {
 			return err
 		}
@@ -103,6 +121,10 @@ func (db *PostgreSQL) RecordSweep(ctx context.Context, s malware.Submission) err
             artifact_cache=COALESCE($4::jsonb,artifact_cache)`, plan, updateImages, s.ImageDigests, s.Cache)
 		return err
 	})
+	if err == nil {
+		endpoints.notify(ctx)
+	}
+	return err
 }
 
 func completeSweep(s malware.Submission) bool {
