@@ -285,8 +285,9 @@ and never counts as an alternative installation or a replacement for the missing
 The admin read also exposes these updates in `coverage --details`. The signed evidence and
 archived decisions stay unchanged. Automatic actions are limited to explicit numeric
 or `v`-prefixed version tags on Docker Hub and GHCR. Immediately before signing, the
-sweep repeats HEAD for those tags using the same anonymous tokens and provider limits.
-A recovered or ambiguous response invalidates the tag. A throttle or exhausted quota
+sweep repeats HEAD for those tags under the same provider limits. The job refreshes
+expiring anonymous pull tokens by repository. A failed refresh, an authorization
+error or a recovered tag invalidates that tag’s evidence. A throttle or exhausted quota
 on either provider prevents all image actions for that run. Older reports without
 `imagesRechecked` stay in preview.
 
