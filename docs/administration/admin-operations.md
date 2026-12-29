@@ -131,6 +131,29 @@ These matches count separately under `website_matches`. They always require manu
 
 The registry rechecks the listing before approving or applying a broken-package hold, including for reports produced before website checks were available. Confirmed malware still follows the advisory rules. A verified hosted endpoint can still support removal of a broken package while preserving the website.
 
+### Preview setup alternatives
+
+Run `python3 tools/admin/moderation.py setup-preview` to read the latest signed
+plan. The command groups website reviews by server, package, setup page and
+installation instructions. Each group lists exact finding IDs, revisions,
+listing versions, package pins and evidence. Older reports without setup
+evidence have no groups. There is no apply option.
+
+- `wait` needs a repeat in another complete, healthy sweep 6–36 hours later.
+- `would-remove-reference` suggests preserving the website when the tagged
+  README describes local app setup and GitHub lists a matching installer.
+  Check the publisher's instructions and the working alternative before
+  removing a package. A publisher may still advertise the missing launcher.
+- `would-hold` suggests withdrawing a historical PyPI version whose exact
+  pin has no files, when both guides install an unpinned package and the
+  matching GitHub release has no assets. Check for other setup routes first.
+- `review` covers ambiguous, conflicting, stale and incomplete evidence.
+  `resolved` indicates a later admin action on that version.
+
+These suggestions leave the underlying decision in manual review. They do
+not authorize automation or approval. Release checks inspect metadata and
+version-specific instructions. They do not execute or verify installer bytes.
+
 ### Preview missing container tags
 
 Run `python3 tools/admin/moderation.py image-preview` with the same admin credentials as

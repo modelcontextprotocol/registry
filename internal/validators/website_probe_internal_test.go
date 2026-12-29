@@ -59,3 +59,22 @@ func TestWebsiteSetupPackagesOnlyFromPageText(t *testing.T) {
 	require.Equal(t, malware.WebsiteSetup, result.Check)
 	require.Equal(t, []malware.Package{{RegistryType: "pypi", Identifier: "demo", Version: "1.2.3"}}, result.Packages)
 }
+
+func TestSetupIgnoresPartialAndThrottledPages(t *testing.T) {
+	for _, header := range []string{"Retry-After", "X-RateLimit-Remaining", "Content-Range", "oversize"} {
+		tr := probeTransport(func(*http.Request) *http.Response {
+			body := "MCP setup: npx demo\n"
+			if header == "oversize" {
+				body += strings.Repeat("x", 256<<10)
+			}
+			resp := probeReply(http.StatusOK, "text/plain", body)
+			if header != "oversize" {
+				resp.Header.Set(header, "0")
+			}
+			return resp
+		})
+		r := checkWebsite(t.Context(), tr, "https://example.org/setup")
+		require.Equal(t, malware.WebsiteSetup, r.Check)
+		require.Empty(t, r.Setup)
+	}
+}
