@@ -703,6 +703,11 @@ func (db *PostgreSQL) GetAllVersionsByServerName(ctx context.Context, tx pgx.Tx,
 
 // CreateServer inserts a new server version with official metadata
 func (db *PostgreSQL) CreateServer(ctx context.Context, tx pgx.Tx, serverJSON *apiv0.ServerJSON, officialMeta *apiv0.RegistryExtensions) (*apiv0.ServerResponse, error) {
+	if tx == nil {
+		return InTransactionT(ctx, db, func(ctx context.Context, tx pgx.Tx) (*apiv0.ServerResponse, error) {
+			return db.CreateServer(ctx, tx, serverJSON, officialMeta)
+		})
+	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -758,12 +763,19 @@ func (db *PostgreSQL) CreateServer(ctx context.Context, tx pgx.Tx, serverJSON *a
 		},
 	}
 
-	db.previewEndpointWrites(ctx, tx, "publish", serverResponse)
+	if err := checkEndpointWrites(ctx, tx, "publish", serverResponse); err != nil {
+		return nil, err
+	}
 	return serverResponse, nil
 }
 
 // UpdateServer updates an existing server record with new server details
 func (db *PostgreSQL) UpdateServer(ctx context.Context, tx pgx.Tx, serverName, version string, serverJSON *apiv0.ServerJSON) (*apiv0.ServerResponse, error) {
+	if tx == nil {
+		return InTransactionT(ctx, db, func(ctx context.Context, tx pgx.Tx) (*apiv0.ServerResponse, error) {
+			return db.UpdateServer(ctx, tx, serverName, version, serverJSON)
+		})
+	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -825,12 +837,19 @@ func (db *PostgreSQL) UpdateServer(ctx context.Context, tx pgx.Tx, serverName, v
 		},
 	}
 
-	db.previewEndpointWrites(ctx, tx, "edit", serverResponse)
+	if err := checkEndpointWrites(ctx, tx, "edit", serverResponse); err != nil {
+		return nil, err
+	}
 	return serverResponse, nil
 }
 
 // SetServerStatus updates the status of a specific server version
 func (db *PostgreSQL) SetServerStatus(ctx context.Context, tx pgx.Tx, serverName, version string, status model.Status, statusMessage *string, moderator bool) (*apiv0.ServerResponse, error) {
+	if tx == nil {
+		return InTransactionT(ctx, db, func(ctx context.Context, tx pgx.Tx) (*apiv0.ServerResponse, error) {
+			return db.SetServerStatus(ctx, tx, serverName, version, status, statusMessage, moderator)
+		})
+	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -884,12 +903,19 @@ func (db *PostgreSQL) SetServerStatus(ctx context.Context, tx pgx.Tx, serverName
 		},
 	}
 
-	db.previewEndpointWrites(ctx, tx, "status", serverResponse)
+	if err := checkEndpointWrites(ctx, tx, "status", serverResponse); err != nil {
+		return nil, err
+	}
 	return serverResponse, nil
 }
 
 // SetAllVersionsStatus updates the status of all versions of a server in a single query
 func (db *PostgreSQL) SetAllVersionsStatus(ctx context.Context, tx pgx.Tx, serverName string, status model.Status, statusMessage *string, moderator bool) ([]*apiv0.ServerResponse, error) {
+	if tx == nil {
+		return InTransactionT(ctx, db, func(ctx context.Context, tx pgx.Tx) ([]*apiv0.ServerResponse, error) {
+			return db.SetAllVersionsStatus(ctx, tx, serverName, status, statusMessage, moderator)
+		})
+	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -965,7 +991,9 @@ func (db *PostgreSQL) SetAllVersionsStatus(ctx context.Context, tx pgx.Tx, serve
 		return nil, db.statusWriteMiss(ctx, tx, serverName, nil)
 	}
 
-	db.previewEndpointWrites(ctx, tx, "status", results...)
+	if err := checkEndpointWrites(ctx, tx, "status", results...); err != nil {
+		return nil, err
+	}
 	return results, nil
 }
 

@@ -15,10 +15,13 @@ import (
 type endpointRule struct {
 	ID                int64
 	Host, Fingerprint string
+	Enforcing         bool
+	Revision          int64
+	ChangedAt         time.Time
 }
 
 func activeWatches(ctx context.Context, exec Executor) ([]endpointRule, error) {
-	rows, err := exec.Query(ctx, `SELECT id,host,fingerprint FROM endpoint_watches WHERE revoked_at IS NULL AND expires_at>now() ORDER BY id`)
+	rows, err := exec.Query(ctx, `SELECT id,host,fingerprint,enforcing,mode_revision,mode_changed_at FROM endpoint_watches WHERE revoked_at IS NULL AND expires_at>clock_timestamp() ORDER BY id FOR SHARE`)
 	if err != nil {
 		return nil, err
 	}
@@ -75,9 +78,7 @@ func observeListings(ctx context.Context, tx pgx.Tx, rules []endpointRule, sourc
 	return nil
 }
 
-// Isolate preview errors in a savepoint. Never reject a publication, edit,
-// withdrawal or restoration because a preview observation couldn't be saved.
-func (db *PostgreSQL) previewEndpointWrites(ctx context.Context, tx pgx.Tx, source string, entries ...*apiv0.ServerResponse) {
+func checkEndpointWrites(ctx context.Context, tx pgx.Tx, source string, entries ...*apiv0.ServerResponse) error {
 	var listings []endpointListing
 	for _, entry := range entries {
 		if entry.Meta.Official.Status != model.StatusDeleted && len(entry.Server.Remotes) > 0 {
@@ -85,27 +86,20 @@ func (db *PostgreSQL) previewEndpointWrites(ctx context.Context, tx pgx.Tx, sour
 		}
 	}
 	if len(listings) == 0 {
-		return
+		return nil
 	}
-	record := func(inner pgx.Tx) error {
-		rules, err := activeWatches(ctx, inner)
-		if err != nil || len(rules) == 0 {
-			return err
-		}
-		return observeListings(ctx, inner, rules, source, listings)
+	rules, err := checkEndpointRules(ctx, tx, listings)
+	if err != nil || len(rules) == 0 {
+		return err
 	}
-	var err error
-	if tx != nil {
-		err = pgx.BeginFunc(ctx, tx, record)
-	} else {
-		err = pgx.BeginFunc(ctx, db.pool, record)
-	}
-	if err != nil {
+	if err = pgx.BeginFunc(ctx, tx, func(inner pgx.Tx) error { return observeListings(ctx, inner, rules, source, listings) }); err != nil {
 		slog.WarnContext(ctx, "endpoint write preview unavailable")
 	}
+	return nil
 }
 
 type EndpointSummary struct {
+	Holds      []EndpointHold `json:"holds,omitempty"`
 	NewExact   map[string]int `json:"newExact,omitempty"`
 	Scanned    int            `json:"scanned"`
 	Candidates int            `json:"candidates"`
@@ -132,6 +126,9 @@ func reconcileEndpoints(ctx context.Context, tx pgx.Tx, s malware.Submission) *E
 			return err
 		}
 		summary.Rechecked = len(listings)
+		if completeSweep(s) && s.ExistenceUnknown == 0 {
+			summary.selectHolds(rules, listings, s.ObservedAt)
+		}
 		if err := observeListings(ctx, inner, rules, "sweep", listings); err != nil {
 			return err
 		}
@@ -146,7 +143,7 @@ func reconcileEndpoints(ctx context.Context, tx pgx.Tx, s malware.Submission) *E
 
 func (s *EndpointSummary) notify(ctx context.Context) {
 	if s != nil && len(s.NewExact) > 0 {
-		slog.WarnContext(ctx, "REGISTRY_MODERATION_EXCEPTION", "reason", "new exact endpoint matches (preview)", "incidents", s.NewExact)
+		slog.WarnContext(ctx, "REGISTRY_MODERATION_EXCEPTION", "reason", "new exact endpoint matches", "incidents", s.NewExact)
 	}
 }
 

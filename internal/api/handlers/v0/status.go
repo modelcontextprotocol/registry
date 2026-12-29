@@ -175,6 +175,8 @@ func statusUpdateError(err error) error {
 		return huma.Error503ServiceUnavailable(err.Error())
 	case errors.Is(err, service.ErrEditConflict):
 		return huma.Error409Conflict("Server changed during restore. Fetch it again before retrying.")
+	case errors.Is(err, database.ErrEndpointBlocked):
+		return huma.Error403Forbidden(database.ErrEndpointBlocked.Error())
 	case errors.Is(err, database.ErrModerationHold):
 		return huma.Error403Forbidden("Only a registry moderator can change a held version")
 	default:

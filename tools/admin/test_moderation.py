@@ -46,6 +46,31 @@ class SweepCommandsTest(unittest.TestCase):
                 api.assert_called_once_with(mod.PROD, "test", "endpoint-preview", body)
                 self.assertTrue(json.loads(out.getvalue())["previewOnly"])
 
+    def test_endpoint_mode_requires_explicit_apply(self):
+        for mode, extra in [("enforce", []), ("enforce", ["--apply", "reviewed"]), ("preview", ["--apply", "reset"])]:
+            cmd = ["cli", "endpoint-mode", "42", mode, "--reason", "confirmed"] + extra
+            body = {"watchId": 42, "enforce": mode == "enforce", "reason": "confirmed"}
+            if extra:
+                body.update(revision=extra[1])
+            with patch.object(mod, "api", return_value={}) as api, \
+                 patch("sys.argv", cmd), patch.dict("os.environ", REGISTRY_TOKEN="test", REGISTRY_URL=mod.PROD), \
+                 redirect_stdout(io.StringIO()):
+                mod.main()
+                api.assert_called_once_with(mod.PROD, "test", "endpoint-mode", body)
+
+    def test_repository_preview_filters_observed(self):
+        plan = {"observedAt": "now", "repositories": {"checks": [
+            {"recommendation": "review"}, {"recommendation": "observed"}]}}
+        with patch.object(mod, "api", return_value=plan) as api, \
+             patch("sys.argv", ["cli", "repository-preview"]), \
+             patch.dict("os.environ", REGISTRY_TOKEN="test", REGISTRY_URL=mod.PROD), \
+             redirect_stdout(io.StringIO()) as out:
+            mod.main()
+            api.assert_called_once_with(mod.PROD, "test", "sweep-preview")
+            report = json.loads(out.getvalue())
+            self.assertTrue(report["previewOnly"])
+            self.assertEqual(report["repositories"]["checks"], [{"recommendation": "review"}])
+
     def test_approval_is_explicit_and_never_switches_rules(self):
         cmd = ["cli", "automation-approve", "--run", "15", "42", "43"]
         for extra in [[], ["--apply", "reviewed", "--reason", "verified"]]:

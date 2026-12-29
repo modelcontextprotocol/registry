@@ -17,7 +17,7 @@ func endpointError(err error) error {
 	case errors.Is(err, database.ErrNotFound):
 		return huma.Error404NotFound("Listing or active watch not found")
 	case errors.Is(err, database.ErrAlreadyExists):
-		return huma.Error409Conflict("Preview changed, already watched or watch limit reached. Refresh before registering.")
+		return huma.Error409Conflict("Preview changed, requested mode already set, or watch limit reached. Refresh and review the current matches.")
 	default:
 		return huma.Error503ServiceUnavailable("Could not access endpoint preview")
 	}
@@ -47,6 +47,21 @@ func RegisterEndpointPreview(api huma.API, prefix string, mgr *auth.JWTManager, 
 			return nil, err
 		}
 		result, err := store.EndpointIncidents(ctx)
+		if err != nil {
+			return nil, endpointError(err)
+		}
+		return privateResponse(result), nil
+	})
+	type modeInput struct {
+		Authorization string `header:"Authorization" required:"true"`
+		Body          database.EndpointModeRequest
+	}
+	huma.Register(api, adminOperation(prefix, http.MethodPost, "endpoint-mode", "endpoint-mode", "Review or apply exact endpoint enforcement for one watch"), func(ctx context.Context, in *modeInput) (*adminResponse[*database.EndpointModePreview], error) {
+		claims, err := authorizeModerator(ctx, mgr, in.Authorization)
+		if err != nil {
+			return nil, err
+		}
+		result, err := store.EndpointMode(ctx, in.Body, moderatorIdentity(claims))
 		if err != nil {
 			return nil, endpointError(err)
 		}

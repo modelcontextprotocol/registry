@@ -25,10 +25,21 @@ func (db *PostgreSQL) UndoAutomation(ctx context.Context, id int64, actor, reaso
 	}
 	return db.InTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		var r recovery
-		err := tx.QueryRow(ctx, `SELECT finding_id,revision,rule,previous_listing,written_at
+		err := tx.QueryRow(ctx, `SELECT coalesce(finding_id,0),revision,rule,previous_listing,written_at
  FROM moderation_actions WHERE id=$1 AND undone_at IS NULL FOR UPDATE`, id).Scan(&r.finding, &r.revision, &r.rule, &r.previous, &r.written)
 		if err != nil {
 			return conflictIfMissing(err)
+		}
+		if r.rule == endpointRuleName {
+			if err := db.restoreListing(ctx, tx, r, actor, reason, choose); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, "UPDATE moderation_actions SET undone_at=clock_timestamp() WHERE id=$1", id); err != nil {
+				return err
+			}
+			_, err = tx.Exec(ctx, `INSERT INTO moderation_history(actor,action,target,version,reason,detail)
+ VALUES($1,'automation-undo',$2,$3,$4,jsonb_build_object('actionId',$5::bigint))`, actor, r.previous.Server.Name, r.previous.Server.Version, reason, id)
+			return err
 		}
 		var server, version string
 		err = tx.QueryRow(ctx, `UPDATE sweep_findings SET reviewed=false,revision=revision+1

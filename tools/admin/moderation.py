@@ -420,6 +420,7 @@ def main():
     approve.add_argument("finding_ids", type=int, nargs="+", metavar="FINDING_ID")
     approve.add_argument("--apply", metavar="REVISION", help="Revision from the selection preview")
     approve.add_argument("--reason", help="Private audit reason required when applying")
+    commands.add_parser("repository-preview", help="Review repository and inconclusive image evidence")
     watch = commands.add_parser("endpoint-preview", help="Preview literal reuse or register a preview-only watch")
     watch.add_argument("server")
     watch.add_argument("version")
@@ -428,8 +429,13 @@ def main():
     watch.add_argument("--days", type=int, default=90)
     watch.add_argument("--reason", required=True)
     watch.add_argument("--watch", metavar="REVISION", help="Register the reviewed preview without enforcing it")
+    switch = commands.add_parser("endpoint-mode", help="Review or apply enforcement for one exact watch")
+    switch.add_argument("watch_id", type=int)
+    switch.add_argument("mode", choices=("preview", "enforce"))
+    switch.add_argument("--reason", required=True)
+    switch.add_argument("--apply", metavar="REVISION")
     commands.add_parser("endpoint-incidents", help="Show current endpoint matches by incident")
-    revoke = commands.add_parser("endpoint-revoke", help="Stop previewing one endpoint")
+    revoke = commands.add_parser("endpoint-revoke", help="Retire one endpoint watch and stop enforcement")
     revoke.add_argument("watch_id", type=int)
     revoke.add_argument("--reason", required=True)
     commands.add_parser("automation-policy", help="Read the current policy and revision")
@@ -441,7 +447,7 @@ def main():
     runs = commands.add_parser("automation-runs", help="Read archived decisions, exceptions and action IDs")
     runs.add_argument("--before", type=int)
     runs.add_argument("--limit", type=int, default=7)
-    undo = commands.add_parser("automation-undo", help="Reopen a finding and undo an unchanged automatic action")
+    undo = commands.add_parser("automation-undo", help="Undo an unchanged automatic action and reopen its finding when applicable")
     undo.add_argument("action_id", type=int)
     undo.add_argument("--reason", required=True)
     dismiss = commands.add_parser("dismiss-stale", help="Preview or apply stale finding dismissals")
@@ -487,6 +493,12 @@ def main():
         elif args.reason is not None:
             parser.error("--reason is only used with --apply")
         print(json.dumps(api(url, token, "automation-approval", body), indent=2))
+    elif args.command == "repository-preview":
+        plan = api(url, token, "sweep-preview")
+        report = plan.get("repositories")
+        if report:
+            report["checks"] = [c for c in report.get("checks", []) if c.get("recommendation") != "observed"]
+        print(json.dumps({"observedAt": plan["observedAt"], "previewOnly": True, "repositories": report}, indent=2))
     elif args.command == "endpoint-preview":
         body = {"server": args.server, "version": args.version, "remoteIndex": args.remote_index,
                 "incident": args.incident, "days": args.days, "reason": args.reason.strip()}
@@ -494,6 +506,13 @@ def main():
             if not args.watch.strip():
                 parser.error("--watch requires the reviewed revision")
             body["revision"] = args.watch
+        print(json.dumps(api(url, token, args.command, body), indent=2))
+    elif args.command == "endpoint-mode":
+        body = {"watchId": args.watch_id, "enforce": args.mode == "enforce", "reason": args.reason.strip()}
+        if args.apply is not None:
+            if not args.apply.strip():
+                parser.error("--apply requires the reviewed revision")
+            body["revision"] = args.apply
         print(json.dumps(api(url, token, args.command, body), indent=2))
     elif args.command == "endpoint-incidents":
         print(json.dumps(api(url, token, args.command), indent=2))

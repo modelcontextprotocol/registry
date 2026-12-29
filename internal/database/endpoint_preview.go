@@ -17,6 +17,7 @@ import (
 )
 
 type EndpointPreviewStore interface {
+	EndpointMode(context.Context, EndpointModeRequest, string) (*EndpointModePreview, error)
 	PreviewEndpoint(context.Context, EndpointRequest, string) (*EndpointPreview, error)
 	RevokeEndpoint(context.Context, int64, string, string) error
 	EndpointIncidents(context.Context) (*EndpointDashboard, error)
@@ -65,7 +66,7 @@ func (m *EndpointMatch) recommend(size int) {
 	switch {
 	case m.Status == model.StatusDeleted:
 		m.Recommendation = "historical"
-	case !m.Exact || m.LastAction == "restore" || size > 100 || m.Status != model.StatusActive || m.Held || m.Website || m.Remotes != 1:
+	case !m.Exact || m.LastAction == "restore" || m.LastAction == "automation-undo" || size > 100 || m.Status != model.StatusActive || m.Held || m.Website || m.Remotes != 1:
 		return
 	case m.Packages == 0:
 		m.Recommendation = wouldHold
@@ -210,18 +211,23 @@ type EndpointDashboard struct {
 	Incidents   map[string][]EndpointWatch `json:"incidents"`
 }
 type EndpointWatch struct {
-	ID          int64           `json:"id"`
-	Host        string          `json:"host"`
-	Fingerprint string          `json:"fingerprint"`
-	Reviewer    string          `json:"reviewer"`
-	Reason      string          `json:"reason"`
-	ExpiresAt   time.Time       `json:"expiresAt"`
-	Total       int             `json:"total"`
-	Matches     []EndpointMatch `json:"matches,omitempty"`
+	Enforcing    bool            `json:"enforcing"`
+	ModeRevision int64           `json:"modeRevision"`
+	ID           int64           `json:"id"`
+	Host         string          `json:"host"`
+	Fingerprint  string          `json:"fingerprint"`
+	Reviewer     string          `json:"reviewer"`
+	Reason       string          `json:"reason"`
+	ExpiresAt    time.Time       `json:"expiresAt"`
+	Total        int             `json:"total"`
+	Matches      []EndpointMatch `json:"matches,omitempty"`
 }
 
 func (db *PostgreSQL) EndpointIncidents(ctx context.Context) (*EndpointDashboard, error) {
-	rows, err := db.pool.Query(ctx, `SELECT id,incident::text,host,fingerprint,actor,reason,expires_at FROM endpoint_watches
+	return endpointIncidents(ctx, db.pool)
+}
+func endpointIncidents(ctx context.Context, exec Executor) (*EndpointDashboard, error) {
+	rows, err := exec.Query(ctx, `SELECT id,incident::text,host,fingerprint,actor,reason,expires_at,enforcing,mode_revision FROM endpoint_watches
  WHERE revoked_at IS NULL AND expires_at>now() ORDER BY id`)
 	if err != nil {
 		return nil, err
@@ -232,9 +238,12 @@ func (db *PostgreSQL) EndpointIncidents(ctx context.Context) (*EndpointDashboard
 	for rows.Next() {
 		var incident string
 		w := &EndpointWatch{}
-		if err := rows.Scan(&w.ID, &incident, &w.Host, &w.Fingerprint, &w.Reviewer, &w.Reason, &w.ExpiresAt); err != nil {
+		if err := rows.Scan(&w.ID, &incident, &w.Host, &w.Fingerprint, &w.Reviewer, &w.Reason, &w.ExpiresAt, &w.Enforcing, &w.ModeRevision); err != nil {
 			rows.Close()
 			return nil, err
+		}
+		if w.Enforcing {
+			out.PreviewOnly = false
 		}
 		byID[w.ID] = w
 		groups[incident] = append(groups[incident], w)
@@ -245,7 +254,7 @@ func (db *PostgreSQL) EndpointIncidents(ctx context.Context) (*EndpointDashboard
 	if len(byID) == 0 {
 		return out, nil
 	}
-	rows, err = db.pool.Query(ctx, `SELECT `+endpointFields+`,m.watch_id,m.exact,m.source,m.verified_at,count(*) OVER(PARTITION BY m.watch_id),count(*) OVER()
+	rows, err = exec.Query(ctx, `SELECT `+endpointFields+`,m.watch_id,m.exact,m.source,m.verified_at,count(*) OVER(PARTITION BY m.watch_id),count(*) OVER()
  FROM endpoint_matches m JOIN servers s USING(server_name,version,updated_at)
  JOIN endpoint_watches w ON w.id=m.watch_id
  WHERE s.status<>'deleted' AND w.revoked_at IS NULL AND w.expires_at>now()
