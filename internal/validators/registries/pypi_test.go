@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/registry/internal/validators/registries"
+	apiv0 "github.com/modelcontextprotocol/registry/pkg/api/v0"
 	"github.com/modelcontextprotocol/registry/pkg/model"
 	"github.com/stretchr/testify/assert"
 )
@@ -158,6 +159,41 @@ func TestValidatePyPI_VersionNotFoundProbeUnclassified(t *testing.T) {
 }
 
 // TestValidatePyPI_PositivePathMock: a version README carrying the exact mcp-name token validates.
+func TestMaskedRegistryThrottling(t *testing.T) {
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer mock.Close()
+	pkg := model.Package{RegistryBaseURL: mock.URL, Identifier: "demo", Version: "1.0.0"}
+	for _, check := range []func(context.Context, model.Package, string) error{registries.ValidatePyPIPackage, registries.ValidateNPMPackage, registries.ValidateCargoREADME} {
+		var failure *registries.ValidationError
+		if assert.ErrorAs(t, check(t.Context(), pkg, "com.example/demo"), &failure) {
+			assert.Equal(t, apiv0.PackageRegistryUnavailable, failure.Code)
+		}
+	}
+}
+
+func TestPyPIReleaseFiles(t *testing.T) {
+	for _, tc := range []struct {
+		files    string
+		expected string
+	}{
+		{`[]`, "no downloadable files"}, {`[{}]`, ""}, {`null`, ""},
+	} {
+		body := fmt.Sprintf(`{"info":{"name":"demo","version":"1.0.0","description":"mcp-name: com.example/demo"},"urls":%s}`, tc.files)
+		server := newPyPIMock(http.StatusOK, body, http.StatusOK)
+		pkg := model.Package{RegistryBaseURL: server.URL, RegistryType: model.RegistryTypePyPI, Identifier: "demo", Version: "1.0.0"}
+		err := registries.ValidatePyPIPackage(t.Context(), pkg, "com.example/demo")
+		server.Close()
+		if tc.expected == "" {
+			assert.NoError(t, err)
+		} else {
+			assert.ErrorContains(t, err, tc.expected)
+		}
+	}
+}
+
 func TestValidatePyPI_PositivePathMock(t *testing.T) {
 	ctx := context.Background()
 	const serverName = "io.github.test/demo"

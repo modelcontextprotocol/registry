@@ -84,6 +84,9 @@ func (p *mcpProbe) send(ctx context.Context, payload string, id int, result any)
 		return 0
 	}
 	defer resp.Body.Close()
+	if (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone) && !malware.UnambiguousNotFound(resp) {
+		return 0
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return resp.StatusCode
 	}

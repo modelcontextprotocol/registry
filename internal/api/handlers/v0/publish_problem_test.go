@@ -32,7 +32,7 @@ type rejectedPublish struct {
 	err error
 }
 
-func (s *rejectedPublish) CreateServer(context.Context, *apiv0.ServerJSON) (*apiv0.ServerResponse, error) {
+func (s *rejectedPublish) CreateServer(context.Context, *apiv0.ServerJSON) (*service.PublicationResult, error) {
 	return nil, s.err
 }
 

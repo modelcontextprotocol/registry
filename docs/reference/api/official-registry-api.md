@@ -125,7 +125,31 @@ The `GET /v0.1/servers/{serverName}/versions` endpoint returns all versions of a
 **Authentication:** Requires `publish` or `edit` permission for the server namespace.
 
 #### Validation endpoint
-- POST `/v0.1/validate` - Validate a `server.json` without publishing it. Used by `mcp-publisher validate`.
+Send a `server.json` body to `POST /v0.1/validate` for anonymous local validation. Add `?online=true` and a registry bearer token with publish permission for the server to run preflight. Both modes also work under `/v0`. The registry checks the schema and local limits before contacting external providers. Online preflight creates no listing, reserves no version and records no moderation action. A registry with outbound validation disabled returns HTTP 503 for online requests.
+
+Read `valid` in the HTTP 200 response. `online: true` indicates the registry ran online validation. Local failures can stop validation before that point. Each issue includes a field path, severity, reference and message.
+
+```json
+{
+  "valid": true,
+  "online": true,
+  "issues": [
+    {
+      "type": "online",
+      "path": "remotes[0].url",
+      "reference": "remote-auth",
+      "severity": "inconclusive",
+      "message": "Anonymous MCP discovery was denied. Verify authentication instructions and test with credentials."
+    }
+  ]
+}
+```
+
+Errors block publication. An inconclusive issue with `required: true` also blocks publication until a mandatory check can complete. A rate limit or outage does not prove a release is missing. Other inconclusive results and warnings are advisory. A failed package check can stop subsequent package checks.
+
+Online checks use the registry's current publication policy. These include package and image ownership, PyPI file availability, MCPB SHA-256 comparison on bounded downloads, blocked endpoints and configured malware checks. Public GitHub repository metadata, website setup advisories and MCP discovery are advisory. The registry probes up to four distinct literal HTTPS streamable HTTP endpoints, without listing credentials or redirects. Authenticated endpoints can require manual verification.
+
+`POST /v0.1/publish` runs the checks independently, including when a client skips preflight. Successful responses can include a `validation` object alongside `server` and `_meta`. Rejections retain their existing error codes and can include `issues`. Diagnostics are returned to the publisher and are excluded from stored server metadata. Transactional checks such as duplicate versions still run at publish time.
 
 #### Service endpoints
 - GET `/v0.1/ping` - Liveness check

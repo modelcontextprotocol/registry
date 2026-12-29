@@ -95,7 +95,7 @@ func TestPublishRegistryValidation(t *testing.T) {
 				{
 					RegistryType: model.RegistryTypeMCPB,
 					Identifier:   "https://github.com/microsoft/playwright-mcp/releases/download/v0.0.36/playwright-mcp-extension-v0.0.36.zip",
-					FileSHA256:   "fe333e598595000ae021bd27117db32ec69af6987f507ba7a63c90638ff633ce",
+					FileSHA256:   "ba9918ed01861a98cfe6ec7d921d5af7a9d3762cfaf68468e99979c392cd25ad",
 					Transport: model.Transport{
 						Type: model.TransportTypeStdio,
 					},
@@ -145,7 +145,7 @@ func TestPublishRegistryValidation(t *testing.T) {
 				{
 					RegistryType: model.RegistryTypeMCPB,
 					Identifier:   "https://github.com/microsoft/playwright-mcp/releases/download/v0.0.36/playwright-mcp-extension-v0.0.36.zip",
-					FileSHA256:   "fe333e598595000ae021bd27117db32ec69af6987f507ba7a63c90638ff633ce",
+					FileSHA256:   "ba9918ed01861a98cfe6ec7d921d5af7a9d3762cfaf68468e99979c392cd25ad",
 					Transport: model.Transport{
 						Type: model.TransportTypeStdio,
 					},
@@ -204,7 +204,7 @@ func TestPublishRegistryValidation(t *testing.T) {
 				{
 					RegistryType: model.RegistryTypeMCPB,
 					Identifier:   "https://github.com/microsoft/playwright-mcp/releases/download/v0.0.36/playwright-mcp-extension-v0.0.36.zip",
-					FileSHA256:   "fe333e598595000ae021bd27117db32ec69af6987f507ba7a63c90638ff633ce",
+					FileSHA256:   "ba9918ed01861a98cfe6ec7d921d5af7a9d3762cfaf68468e99979c392cd25ad",
 					Transport: model.Transport{
 						Type: model.TransportTypeStdio,
 					},

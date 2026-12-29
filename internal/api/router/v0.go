@@ -34,7 +34,7 @@ func registerVersionedRoutes(
 	v0.RegisterAllVersionsStatusEndpoints(api, pathPrefix, registry, manager)
 	v0auth.RegisterAuthEndpoints(api, pathPrefix, cfg, manager)
 	v0.RegisterPublishEndpoint(api, pathPrefix, registry, cfg, manager)
-	v0.RegisterValidateEndpoint(api, pathPrefix, cfg)
+	v0.RegisterPublisherValidationEndpoint(api, pathPrefix, cfg, registry, manager)
 }
 
 // RegisterRoutes registers all endpoints across every supported API version prefix.

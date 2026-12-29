@@ -107,9 +107,16 @@ func changeEndpointMode(ctx context.Context, tx pgx.Tx, in EndpointModeRequest, 
 	return result, nil
 }
 
+// CheckPublicationEndpoints avoids probing an already blocked endpoint. This
+// preflight never records observations. Writes recheck inside the transaction.
+func (db *PostgreSQL) CheckPublicationEndpoints(ctx context.Context, req apiv0.ServerJSON) error {
+	_, err := checkEndpointRules(ctx, db.pool, []endpointListing{{Listing: req}})
+	return err
+}
+
 // Read active watches under a shared lock in the listing transaction. Only
 // exact matches can deny writes. Preview telemetry uses its own savepoint.
-func checkEndpointRules(ctx context.Context, tx pgx.Tx, listings []endpointListing) ([]endpointRule, error) {
+func checkEndpointRules(ctx context.Context, tx Executor, listings []endpointListing) ([]endpointRule, error) {
 	rules, err := activeWatches(ctx, tx)
 	if err != nil {
 		return nil, err

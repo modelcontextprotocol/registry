@@ -184,6 +184,9 @@ func probeCargoVersion(ctx context.Context, client *http.Client, baseURL, identi
 		return cargoVersionTransient
 	}
 	defer resp.Body.Close()
+	if Throttled(resp) {
+		return cargoVersionTransient
+	}
 
 	switch {
 	case resp.StatusCode == http.StatusOK:
@@ -277,6 +280,9 @@ func validateCargoREADME(ctx context.Context, pkg model.Package, serverName stri
 		return failuref(model.RegistryTypeCargo, apiv0.PackageRegistryUnavailable, "failed to fetch package metadata from crates.io: %w", err)
 	}
 	defer metaResp.Body.Close()
+	if metaResp.StatusCode != http.StatusTooManyRequests && Throttled(metaResp) {
+		return failuref(model.RegistryTypeCargo, apiv0.PackageRegistryUnavailable, "request throttled by package registry, retry later")
+	}
 
 	if metaResp.StatusCode != http.StatusOK {
 		return cargoMetadataStatusError(pkg.Identifier, metaResp.StatusCode)
@@ -284,7 +290,7 @@ func validateCargoREADME(ctx context.Context, pkg model.Package, serverName stri
 
 	var meta CargoReadmeMetaResponse
 	if err := json.NewDecoder(metaResp.Body).Decode(&meta); err != nil {
-		return fmt.Errorf("failed to parse crates.io readme metadata: %w", err)
+		return failuref(model.RegistryTypeCargo, apiv0.PackageRegistryUnavailable, "failed to parse crates.io readme metadata: %w", err)
 	}
 	if meta.URL == "" {
 		return fmt.Errorf("cargo package '%s' metadata response missing 'url' field", pkg.Identifier)
@@ -311,9 +317,12 @@ func validateCargoREADME(ctx context.Context, pkg model.Package, serverName stri
 
 	readmeResp, err := client.Do(readmeReq)
 	if err != nil {
-		return fmt.Errorf("failed to fetch rendered README from crates.io: %w", err)
+		return failuref(model.RegistryTypeCargo, apiv0.PackageRegistryUnavailable, "failed to fetch rendered README from crates.io: %w", err)
 	}
 	defer readmeResp.Body.Close()
+	if readmeResp.StatusCode != http.StatusTooManyRequests && Throttled(readmeResp) {
+		return failuref(model.RegistryTypeCargo, apiv0.PackageRegistryUnavailable, "request throttled by package registry, retry later")
+	}
 
 	if readmeResp.StatusCode != http.StatusOK {
 		return cargoReadmeStatusError(ctx, client, pkg, serverName, readmeResp.StatusCode)

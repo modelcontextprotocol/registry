@@ -1,5 +1,11 @@
 package registries
 
+import (
+	"context"
+
+	"github.com/modelcontextprotocol/registry/pkg/model"
+)
+
 // ValidateCargoREADME exposes the package-private validateCargoREADME to the
 // external _test package so httptest-driven tests can exercise the README-fetch
 // and mcp-name token-match pipeline against a mock server, bypassing the
@@ -15,6 +21,8 @@ var ValidateCargoREADME = validateCargoREADME
 // against a mock server, bypassing the exact-baseURL guard that the public
 // ValidatePyPI / ValidateNPM enforce.
 var (
-	ValidatePyPIPackage = validatePyPIPackage
-	ValidateNPMPackage  = validateNPMPackage
+	ValidatePyPIPackage = func(ctx context.Context, pkg model.Package, name string) error {
+		return validatePyPIPackage(ctx, pkg, name, true)
+	}
+	ValidateNPMPackage = validateNPMPackage
 )
