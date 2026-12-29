@@ -104,6 +104,9 @@ func RegisterEditEndpoints(api huma.API, pathPrefix string, registry service.Reg
 		ctx = githubWriteContext(ctx, claims, serverName)
 		updatedServer, err := registry.UpdateServer(ctx, currentServer, &input.Body, nil)
 		if err != nil {
+			if errors.Is(err, database.ErrEndpointBlocked) {
+				return nil, huma.Error403Forbidden(database.ErrEndpointBlocked.Error())
+			}
 			if errors.Is(err, database.ErrGitHubOwner) {
 				return nil, huma.Error403Forbidden(database.ErrGitHubOwner.Error())
 			}

@@ -111,7 +111,7 @@ func pauseReason(plan *SweepPreview, maxAge time.Duration) string {
 // a new timestamp. Undo does not replenish the budget.
 func withinLimits(ctx context.Context, tx pgx.Tx, policy SweepPolicy, rules []string) (bool, error) {
 	var holds, edits, dismissals int
-	err := tx.QueryRow(ctx, `SELECT count(*) FILTER(WHERE rule IN ('malware','broken')),
+	err := tx.QueryRow(ctx, `SELECT count(*) FILTER(WHERE rule IN ('malware','broken','endpoint')),
  count(*) FILTER(WHERE rule='remove'),count(*) FILTER(WHERE rule='dismiss')
  FROM moderation_actions WHERE acted_at>now()-interval '24 hours'`).Scan(&holds, &edits, &dismissals)
 	if err != nil {
@@ -119,7 +119,7 @@ func withinLimits(ctx context.Context, tx pgx.Tx, policy SweepPolicy, rules []st
 	}
 	for _, rule := range rules {
 		switch rule {
-		case RuleMalware, RuleBroken:
+		case RuleMalware, RuleBroken, endpointRuleName:
 			holds++
 		case RuleRemove:
 			edits++
@@ -183,7 +183,7 @@ func (db *PostgreSQL) processDecisions(ctx context.Context, tx pgx.Tx, plan *Swe
 		v.PreviewOnly = false
 		v.Applied++
 	}
-	return nil
+	return db.applyEndpointHolds(ctx, tx, plan, choose)
 }
 
 // Lock the open finding first, then the exact server. A restored finding

@@ -48,7 +48,7 @@ Repeating a sweep with the same evidence preserves the decision. A new advisory,
 
 `history` lists committed admin status changes, edits, package removals, namespace changes and review decisions. The first output line counts distinct server versions placed on a moderation hold since history recording began. Retries and subsequent restores do not increase that count. It excludes actions taken before rollout and direct SQL changes. Existing clients can supply `X-Moderation-Reason` on status, edit and namespace operations. The namespace-block script accepts the same reason via `MODERATION_REASON`. A status message also supplies the audit reason when the header is omitted. Review decisions and package removals require a reason.
 
-### Preview endpoint reuse
+### Review endpoint reuse and enforce an exact watch
 
 Global editors can watch a confirmed endpoint across publishers. A report, takedown or shared hostname never registers a watch. Check the original listing and independent evidence first. Select its zero-based remote index, including on a withdrawn version. Keep URLs, tokens and sensitive evidence out of the audit reason.
 
@@ -71,6 +71,31 @@ Publication, editing and restoration compare stored remotes in the write transac
 `endpoint-incidents` groups current matches by issue and watch. Exact HTTPS matches normalize DNS case, a trailing DNS dot and port 443 while preserving path and query. Different paths, templates with a fixed host and other tenants on the same host only prompt review. Dynamic hosts cannot be matched. A sole exact remote can suggest `would-hold`. A single verified package alternative can suggest `would-remove-reference` for up to nine hours. Mixed options, restored listings with a recorded restoration, ambiguous cases and groups over 100 require review. Deleted versions appear only in historical lookup.
 
 Lookups, signed candidate lists and the dashboard each return at most 1,000 versions. A truncated lookup has no registration revision. Check `total` and `omitted` before interpreting results. Exact candidates take priority over host variants. The watch list is limited to 1,000 active endpoints.
+
+#### Enable or disable enforcement for one watch
+
+Only global editors can change a watch. First review the exact matches, current revisions, alternatives and other tenants in the response. Repeat the command with the returned revision and the same reason. A stale selection, different reviewer or incomplete dashboard prevents activation.
+
+```bash
+./tools/admin/moderation.py endpoint-mode 42 enforce --reason "Confirmed incident"
+./tools/admin/moderation.py endpoint-mode 42 enforce --reason "Confirmed incident" --apply "$REVISION"
+```
+
+Activation rejects publications, edits and restores that include the exact watched HTTPS endpoint in any namespace. Removing it is allowed. No existing listing changes during activation. A subsequent complete signed sweep can hold an active version whose only installation option is that exact endpoint. A watch change, stale listing, omitted candidate, unverified sweep, restoration, alternative option or incident with over 100 matches prevents a hold. The normal verification window, publish lock, audit history and shared daily hold limit apply. Check `endpoints.holds` for action IDs. A candidate without an action ID was not applied.
+
+The global pause suspends both write rejection and automatic holds. To stop enforcing one watch, run `endpoint-mode 42 preview --reason "Under review"` and repeat with `--apply` and its new revision. Expiry and revocation also stop enforcement. Undo each applicable hold separately with `automation-undo ACTION_ID --reason "Incident cleared"` after disabling the watch. This leaves namespace blocks and the other rule switches unchanged.
+
+### Review repository availability
+
+Run `./tools/admin/moderation.py repository-preview` to see the latest exceptions and coverage. The full `automation-preview` includes healthy samples. A missing repository section means no evidence was delivered. Repository checks are preview only. They never create actionable findings, change listings, reject writes or switch a policy.
+
+- **Image repositories.** After the ordinary image sample, check up to 24 distinct Docker Hub or GHCR repositories with ambiguous manifests or missing tags lacking a control. Use anonymous credentials scoped to one repository and read only bounded tag metadata. The extra pass has eight seconds and shares the existing provider limits. A plain 404, 401, 403, timeout, provider throttle or missing tag cannot establish repository loss.
+- **GitHub sources.** Sample up to eight distinct public GitHub source URLs per sweep, using the most recently updated active version per source. Four of the existing 32 GitHub metadata requests are reserved when sources exist. A single move to a numeric GitHub API repository URL is allowed. Check `sourceChecked` against `sourceTotal`. A GitHub 404 can mean private access. A source outage alone never justifies removing an installation.
+- **Confirmation.** Require the same unchanged listing in consecutive complete samples 6–36 hours apart with two distinct healthy repositories on the same provider in each. For an image, both manifest and repository must return explicit `NAME_UNKNOWN` errors and no sibling image can be healthy. Confirmed means publicly unavailable. Private access and deletion can look alike.
+- **Continuity.** Compare GitHub repository and owner IDs, canonical names, and sampled OCI ownership labels. Changed identities, moves and reappearance trigger review. An image label is a publisher declaration. It cannot establish account ownership. The baseline tracks up to 8,192 keys and expires after 90 days without observation.
+- **Alternatives.** Reuse package verification and the bounded MCP handshake budget, with existing findings first. A single verified alternative can support a reference-removal preview. A historical version with only the unavailable image can suggest a hold. A latest version without an alternative, website setup, multiple options and ambiguous evidence require review.
+
+The signed report is capped at 512 repository rows and 64 retry hints. Check `imageInconclusive` and `omitted` before interpreting the sample. Incomplete evidence interrupts confirmation. The eight-hour schedule is unchanged.
 
 ### Sweep summary
 

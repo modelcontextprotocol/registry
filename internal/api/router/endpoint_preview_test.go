@@ -107,6 +107,34 @@ func TestEndpointIncidentPreview(t *testing.T) {
 		require.Equal(t, "review", other.Recommendation)
 		require.Equal(t, "sweep", other.Source)
 	}
+	const mode = "/v0/admin/endpoint-mode"
+	request := database.EndpointModeRequest{WatchID: watch.WatchID, Enforce: true, Reason: "confirmed exact endpoint"}
+	require.Equal(t, 401, sendJSON(t, mux, http.MethodPost, mode, key, request).Code)
+	switchMode := func() database.EndpointModePreview {
+		t.Helper()
+		r := sendJSON(t, mux, http.MethodPost, mode, admin, request)
+		require.Equal(t, 200, r.Code, r.Body.String())
+		require.NotContains(t, r.Body.String(), "private-value")
+		var result database.EndpointModePreview
+		require.NoError(t, json.Unmarshal(r.Body.Bytes(), &result))
+		return result
+	}
+	reviewed := switchMode()
+	require.False(t, reviewed.Applied)
+	require.Len(t, reviewed.Watch.Matches, 13)
+	request.Revision = reviewed.Revision
+	require.True(t, switchMode().Applied)
+	require.Equal(t, 409, sendJSON(t, mux, http.MethodPost, mode, admin, request).Code)
+	listing := apiv0.ServerJSON{Schema: model.CurrentSchemaURL, Name: "org.example.three/tools", Version: "1.0.0", Description: "Example listing", Remotes: []model.Transport{{Type: "streamable-http", URL: remote}}}
+	blocked := sendJSON(t, mux, http.MethodPost, "/v0/publish", admin, listing)
+	require.Equal(t, 403, blocked.Code, blocked.Body.String())
+	require.NotContains(t, blocked.Body.String(), "private-value")
+	publish(listing.Name, listing.Version, "https://shared.example.org/other")
+	request.Enforce = false
+	request.Revision = ""
+	request.Revision = switchMode().Revision
+	require.True(t, switchMode().Applied)
+	publish(listing.Name, "1.0.1", remote)
 	rev := map[string]any{"watchId": watch.WatchID, "reason": "review complete"}
 	require.Equal(t, 204, sendJSON(t, mux, http.MethodPost, "/v0/admin/endpoint-revoke", admin, rev).Code)
 	require.Empty(t, get())

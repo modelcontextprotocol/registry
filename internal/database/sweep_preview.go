@@ -16,22 +16,23 @@ import (
 // SweepPreview is a point-in-time recommendation. It cannot be submitted
 // as a review, listing edit or takedown.
 type SweepPreview struct {
-	Endpoints        *EndpointSummary       `json:"endpoints,omitempty"`
-	CoverageUpdates  []CoverageUpdate       `json:"coverageUpdates,omitempty"`
-	Hosted           malware.HostedEvidence `json:"hosted,omitempty"`
-	Coverage         *malware.Coverage      `json:"coverage,omitempty"`
-	PolicyRevision   int64                  `json:"policyRevision,omitempty"`
-	Verification     *SweepVerification     `json:"verification,omitempty"`
-	ObservedAt       time.Time              `json:"observedAt"`
-	PreviousAt       *time.Time             `json:"previousAt,omitempty"`
-	CoverageComplete bool                   `json:"coverageComplete"`
-	Versions         int                    `json:"versions"`
-	Packages         int                    `json:"packages"`
-	ExistenceUnknown int                    `json:"existenceUnknown"`
-	Reported         int                    `json:"reported"`
-	Paused           []string               `json:"paused" nullable:"false"`
-	Counts           map[string]int         `json:"counts"`
-	Decisions        []SweepDecision        `json:"decisions" nullable:"false"`
+	Repositories     *malware.RepositoryReport `json:"repositories,omitempty"`
+	Endpoints        *EndpointSummary          `json:"endpoints,omitempty"`
+	CoverageUpdates  []CoverageUpdate          `json:"coverageUpdates,omitempty"`
+	Hosted           malware.HostedEvidence    `json:"hosted,omitempty"`
+	Coverage         *malware.Coverage         `json:"coverage,omitempty"`
+	PolicyRevision   int64                     `json:"policyRevision,omitempty"`
+	Verification     *SweepVerification        `json:"verification,omitempty"`
+	ObservedAt       time.Time                 `json:"observedAt"`
+	PreviousAt       *time.Time                `json:"previousAt,omitempty"`
+	CoverageComplete bool                      `json:"coverageComplete"`
+	Versions         int                       `json:"versions"`
+	Packages         int                       `json:"packages"`
+	ExistenceUnknown int                       `json:"existenceUnknown"`
+	Reported         int                       `json:"reported"`
+	Paused           []string                  `json:"paused" nullable:"false"`
+	Counts           map[string]int            `json:"counts"`
+	Decisions        []SweepDecision           `json:"decisions" nullable:"false"`
 }
 
 type SweepDecision struct {
@@ -73,6 +74,7 @@ func (db *PostgreSQL) SweepCache(ctx context.Context) (*malware.ArtifactCache, e
 
 func (db *PostgreSQL) RecordSweep(ctx context.Context, s malware.Submission) error {
 	var endpoints *EndpointSummary
+	var repositories *malware.RepositoryReport
 	err := db.InTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		var prior *SweepPreview
 		updateImages := s.Coverage != nil && !s.Coverage.DigestsOmitted && s.Complete
@@ -110,6 +112,8 @@ func (db *PostgreSQL) RecordSweep(ctx context.Context, s malware.Submission) err
 		plan := buildPreview(s, prior, open)
 		endpoints = reconcileEndpoints(ctx, tx, s)
 		plan.Endpoints = endpoints
+		repositories = reconcileRepositories(ctx, tx, s, prior)
+		plan.Repositories = repositories
 		if err := tx.QueryRow(ctx, "SELECT revision FROM moderation_policy").Scan(&plan.PolicyRevision); err != nil {
 			return err
 		}
@@ -123,6 +127,7 @@ func (db *PostgreSQL) RecordSweep(ctx context.Context, s malware.Submission) err
 	})
 	if err == nil {
 		endpoints.notify(ctx)
+		notifyRepositories(ctx, repositories)
 	}
 	return err
 }
