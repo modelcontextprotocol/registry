@@ -1363,10 +1363,14 @@ the existing plan. Only the rolling snapshot stores the full image map.
   to a normal finding under the existing `broken` rule. Deploying this code extends that rule
   wherever it is enabled. To rehearse first, put `broken` in manual mode or disable it before deployment.
   Other supplemental observations remain in preview.
-- Per-run detail is capped at 1,500 issues or 1 MiB and 1,500 image changes. After security and integrity
-  issues, missing npm pins take priority over other pending observations. If either sweep omitted missing
-  npm references, release holds wait for two complete npm inventories. If an 8 MiB delivery would overflow,
-  omit hosted proofs first, then the cache, digest index and optional preview. Existing signed findings take priority.
+- Each sweep retains up to 4,096 issue details within 1 MiB before website and setup enrichment.
+  Security and integrity reviews come first, followed by missing npm pins. Other pending observations
+  take turns by ecosystem so a bundle backlog cannot crowd out images and PyPI releases.
+  Counts include omitted details. Any omissions still suppress setup enrichment, and missing npm
+  release holds require two complete npm inventories. Image changes, setup hints and artifact priority
+  hints each have a separate 1,500-entry limit. If the 8 MiB delivery limit is exceeded, repository,
+  endpoint and hosted evidence are dropped first, followed by the cache, digest index and optional
+  preview. Existing signed findings take priority.
 
 #### Sweep traffic controls
 
