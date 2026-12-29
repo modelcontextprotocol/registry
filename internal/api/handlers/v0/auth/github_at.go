@@ -31,6 +31,7 @@ var (
 	// Classic and fine-grained personal access tokens
 	githubPersonalAccessToken = regexp.MustCompile(`^(ghp|github_pat)_[a-zA-Z0-9_]+$`)
 
+	errPATDisabled      = errors.New("GitHub personal access tokens are disabled")
 	errTokenNotAccepted = errors.New("the GitHub token is not accepted")
 	errTokenCheckFailed = errors.New("failed to check the GitHub token")
 )
@@ -73,7 +74,7 @@ func (h *GitHubHandler) SetBaseURL(baseURL string) {
 func RegisterGitHubATEndpoint(api huma.API, pathPrefix string, cfg *config.Config, manager *auth.JWTManager) {
 	handler := NewGitHubHandler(cfg, manager)
 	if cfg.GithubClientID == "" || cfg.GithubClientSecret == "" {
-		log.Printf("github-at: no GitHub client ID or secret, so only personal access tokens are accepted")
+		log.Print("github-at: no GitHub client ID or secret, so GitHub OAuth sign-in is unavailable")
 	}
 
 	// GitHub token exchange endpoint
@@ -87,6 +88,14 @@ func RegisterGitHubATEndpoint(api huma.API, pathPrefix string, cfg *config.Confi
 	}, func(ctx context.Context, input *GitHubTokenExchangeInput) (*v0.Response[auth.TokenResponse], error) {
 		response, err := handler.ExchangeToken(ctx, input.Body.GitHubToken)
 		if err != nil {
+			if cfg.DisableGitHubPAT {
+				switch {
+				case errors.Is(err, errTokenCheckFailed):
+					return nil, huma.Error503ServiceUnavailable("GitHub OAuth verification is unavailable. Try again later.")
+				case errors.Is(err, errTokenNotAccepted), errors.Is(err, errPATDisabled):
+					return nil, huma.Error401Unauthorized("This registry requires GitHub OAuth for this login. Use mcp-publisher login github without --token or MCP_GITHUB_TOKEN.")
+				}
+			}
 			return nil, tokenExchangeError(err)
 		}
 
@@ -121,6 +130,11 @@ func (h *GitHubHandler) ExchangeToken(ctx context.Context, githubToken string) (
 	githubToken = strings.TrimSpace(githubToken)
 	if len(githubToken) > maxGitHubTokenLength || !githubTokenFormat.MatchString(githubToken) {
 		return nil, errTokenNotAccepted
+	}
+
+	// Enforce the operator policy before contacting GitHub.
+	if h.config.DisableGitHubPAT && githubPersonalAccessToken.MatchString(githubToken) {
+		return nil, errPATDisabled
 	}
 
 	// Get GitHub user information

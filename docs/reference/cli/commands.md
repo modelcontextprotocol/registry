@@ -70,6 +70,17 @@ mcp-publisher login github [--token=PAT] [--registry=URL]
   [publishing from GitHub Actions](../../modelcontextprotocol-io/github-actions.mdx) authenticates
   without a browser. This flag is accepted by `login github` only.
 
+Both `--token` and `MCP_GITHUB_TOKEN` send a reusable credential to the selected
+registry. Use only a trusted registry and its final HTTPS URL. The CLI warns for
+custom destinations and refuses redirects during the token exchange.
+For GitHub Actions, prefer `login github-oidc` with a registry-specific audience.
+
+Operators can set `MCP_REGISTRY_DISABLE_GITHUB_PAT=true` to reject personal access
+tokens. First verify GitHub OAuth and migrate affected workflows, including
+organization publishers. This setting changes login policy only. The server
+still receives any token a client submits. Existing Registry sessions keep
+their normal lifetime.
+
 Interactive login handles retryable OAuth errors in both HTTP 200 and HTTP 400 responses.
 Access denial, expired codes, and unrecognized OAuth errors still stop polling; an
 `incorrect_device_code` error receives at most two additional attempts per login.

@@ -42,6 +42,7 @@ type Config struct {
 	Version                string `env:"VERSION" envDefault:"dev"`
 	GithubClientID         string `env:"GITHUB_CLIENT_ID" envDefault:""`
 	GithubClientSecret     string `env:"GITHUB_CLIENT_SECRET" envDefault:""`
+	DisableGitHubPAT       bool   `env:"DISABLE_GITHUB_PAT" envDefault:"false"`
 	// GitHubAdminTeam is the GitHub team, as org/team, whose members can sign
 	// in as registry admins. Unset turns GitHub admin sign-in off.
 	// It needs a GitHub app of its own, not the one for publishing.

@@ -357,6 +357,10 @@ jobs:
 
 ## Step 2: Add Secrets
 
+Prefer `login github-oidc` when available. It requests a token for the selected
+registry. A personal access token is reusable by the receiving registry. Only
+send one to a trusted destination, and keep the registry URL under your control.
+
 You may need to add a secret depending on which authentication method you choose:
 
 - **GitHub OIDC Authentication**: No dedicated secret necessary.
