@@ -63,6 +63,8 @@ type Database interface {
 	GetServerByName(ctx context.Context, tx pgx.Tx, serverName string, includeDeleted bool) (*apiv0.ServerResponse, error)
 	// GetServerByNameAndVersion retrieve specific version of a server by server name and version
 	GetServerByNameAndVersion(ctx context.Context, tx pgx.Tx, serverName string, version string, includeDeleted bool) (*apiv0.ServerResponse, error)
+	// ListServerVersions returns one page of version history, newest first.
+	ListServerVersions(ctx context.Context, tx pgx.Tx, serverName string, includeDeleted bool, cursor string, limit int) ([]*apiv0.ServerResponse, string, error)
 	// GetAllVersionsByServerName retrieve all versions of a server by server name
 	GetAllVersionsByServerName(ctx context.Context, tx pgx.Tx, serverName string, includeDeleted bool) ([]*apiv0.ServerResponse, error)
 	ListRestoreCandidates(ctx context.Context, tx pgx.Tx, name string, version *string, withContent bool) ([]RestoreCandidate, error)

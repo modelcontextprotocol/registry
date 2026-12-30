@@ -6,6 +6,12 @@ Changes to the REST API endpoints and responses.
 
 ### ⚠️ BREAKING CHANGES
 
+#### Server version history is paginated
+
+Both `/v0` and `/v0.1` return up to 100 versions per request, newest first. Clients that previously read the entire history in one response must follow `metadata.nextCursor` until it is absent. Pass the cursor unchanged as a URL-encoded query parameter. Keep the same server name and `include_deleted` setting. Each response reports its own `metadata.count`.
+
+Upgrade `mcp-publisher` before using `status --all-versions` on a long history. To prevent a partial preview, a first request with `include_deleted=true` that omits `limit` returns HTTP 422 when more than 100 versions exist. Set `limit=100` and follow each page. The bulk status operation itself still applies to every version.
+
 #### Remote URLs may be shared across server names
 
 The official registry no longer rejects publishing, admin metadata edits, or restoring deleted versions because another server name references the same remote URL. This applies to both `/v0` and `/v0.1`. Namespace authorization, remote URL validation, and uniqueness of server name/version pairs remain unchanged. Existing records and API response schemas are unchanged; no data migration is required.

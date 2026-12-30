@@ -198,6 +198,10 @@ func (s *registryServiceImpl) GetServerByNameAndVersion(ctx context.Context, ser
 	return serverRecord, nil
 }
 
+func (s *registryServiceImpl) ListServerVersions(ctx context.Context, serverName string, includeDeleted bool, cursor string, limit int) ([]*apiv0.ServerResponse, string, error) {
+	return s.db.ListServerVersions(ctx, nil, serverName, includeDeleted, cursor, limit)
+}
+
 // GetAllVersionsByServerName retrieves all versions of a server by server name
 func (s *registryServiceImpl) GetAllVersionsByServerName(ctx context.Context, serverName string, includeDeleted bool) ([]*apiv0.ServerResponse, error) {
 	serverRecords, err := s.db.GetAllVersionsByServerName(ctx, nil, serverName, includeDeleted)

@@ -580,14 +580,23 @@ applied per version using the edit endpoint, which takes the full server configu
 export SERVER_NAME="<server-name>"    # e.g., "com.example/my-server"
 ENCODED_SERVER_NAME=$(echo "$SERVER_NAME" | sed 's|/|%2F|g')
 
-curl -s "https://registry.modelcontextprotocol.io/v0/servers/${ENCODED_SERVER_NAME}/versions" > all_versions.json
+(
+  cursor=""
+  while true; do
+    page=$(curl -fsSG "https://registry.modelcontextprotocol.io/v0/servers/${ENCODED_SERVER_NAME}/versions" \
+      --data-urlencode "limit=100" --data-urlencode "cursor=$cursor") || exit 1
+    printf '%s\n' "$page" || exit 1
+    cursor=$(jq -r '.metadata.nextCursor // empty' <<< "$page") || exit 1
+    [ -n "$cursor" ] || break
+  done
+) > all_versions.tmp && mv all_versions.tmp all_versions.jsonl
 ```
 
 #### Step 2: Extract Versions
 
 ```bash
 # Extract all versions from the server
-jq -r '.servers[].server.version' all_versions.json > versions.txt
+jq -r '.servers[].server.version' all_versions.jsonl > versions.txt
 ```
 
 #### Step 3: Apply Changes to Each Version
@@ -608,7 +617,7 @@ while read VERSION; do
 done < versions.txt
 
 # Clean up temporary files
-rm -f versions.txt all_versions.json version.json
+rm -f versions.txt all_versions.jsonl version.json
 ```
 
 ## Quick Operations

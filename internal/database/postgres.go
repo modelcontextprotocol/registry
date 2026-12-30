@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -620,7 +622,63 @@ func (db *PostgreSQL) ListVersionMetadata(ctx context.Context, tx pgx.Tx, server
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[VersionMetadata])
 }
 
-// GetAllVersionsByServerName retrieves all versions of a server by server name
+// The cursor carries both ordering keys at PostgreSQL precision. This avoids
+// re-reading the anchor row after a withdrawal or scanning past older pages.
+func versionPageAnchor(serverName, cursor string) (time.Time, string, error) {
+	rest, matches := strings.CutPrefix(cursor, serverName+":")
+	stamp, version, ok := strings.Cut(rest, ":")
+	micros, err := strconv.ParseInt(stamp, 10, 64)
+	if !matches || !ok || err != nil || micros <= 0 || version == "" || strings.ContainsRune(version, 0) || !utf8.ValidString(version) {
+		return time.Time{}, "", ErrInvalidInput
+	}
+	return time.UnixMicro(micros), version, nil
+}
+
+// ListServerVersions returns a page in descending publication order.
+func (db *PostgreSQL) ListServerVersions(ctx context.Context, tx pgx.Tx, serverName string, includeDeleted bool, cursor string, limit int) ([]*apiv0.ServerResponse, string, error) {
+	if limit < 1 || limit > 100 {
+		return nil, "", ErrInvalidInput
+	}
+	// Page over the covering index first. Selecting value directly can make
+	// PostgreSQL scan the global publication index and filter unrelated servers.
+	where := "server_name = $1"
+	args := []any{serverName, limit + 1}
+	if !includeDeleted {
+		where += " AND status != 'deleted'"
+	}
+	if cursor != "" {
+		published, version, err := versionPageAnchor(serverName, cursor)
+		if err != nil {
+			return nil, "", err
+		}
+		where += " AND (published_at, version) < ($3, $4)"
+		args = append(args, published, version)
+	}
+	query := `SELECT s.server_name, s.version, s.status, s.status_changed_at, s.status_message,
+			s.published_at, s.updated_at, s.is_latest, s.value
+		FROM (
+			SELECT server_name, published_at, version FROM servers
+			WHERE ` + where + `
+			ORDER BY published_at DESC, version DESC LIMIT $2
+		) page
+		JOIN servers s USING (server_name, published_at, version)
+		ORDER BY page.published_at DESC, page.version DESC`
+	versions, err := db.queryServerVersions(ctx, tx, query, args...)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(versions) == 0 && cursor == "" {
+		return nil, "", ErrNotFound
+	}
+	if len(versions) <= limit {
+		return versions, "", nil
+	}
+	last := versions[limit-1]
+	next := fmt.Sprintf("%s:%d:%s", serverName, last.Meta.Official.PublishedAt.UnixMicro(), last.Server.Version)
+	return versions[:limit], next, nil
+}
+
+// GetAllVersionsByServerName is for internal operations that require every version.
 func (db *PostgreSQL) GetAllVersionsByServerName(ctx context.Context, tx pgx.Tx, serverName string, includeDeleted bool) ([]*apiv0.ServerResponse, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -647,6 +705,14 @@ func (db *PostgreSQL) GetAllVersionsByServerName(ctx context.Context, tx pgx.Tx,
 		ORDER BY published_at DESC
 	`, whereClause)
 
+	versions, err := db.queryServerVersions(ctx, tx, query, args...)
+	if err == nil && len(versions) == 0 {
+		return nil, ErrNotFound
+	}
+	return versions, err
+}
+
+func (db *PostgreSQL) queryServerVersions(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]*apiv0.ServerResponse, error) {
 	rows, err := db.getExecutor(tx).Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query server versions: %w", err)
@@ -692,10 +758,6 @@ func (db *PostgreSQL) GetAllVersionsByServerName(ctx context.Context, tx pgx.Tx,
 
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("error iterating rows: %w", err)
-	}
-
-	if len(results) == 0 {
-		return nil, ErrNotFound
 	}
 
 	return results, nil

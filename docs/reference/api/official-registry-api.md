@@ -74,13 +74,19 @@ The `GET /v0.1/servers/{serverName}/versions/{version}` endpoint returns detaile
 
 ### Server Version History
 
-The `GET /v0.1/servers/{serverName}/versions` endpoint returns all versions of a server.
+`GET /v0.1/servers/{serverName}/versions` and its `/v0` equivalent return one page of versions, newest publication first. Versions with the same publication time sort by version string in descending order.
+
+Earlier releases returned the entire history in one response. Clients that need every version must follow `metadata.nextCursor` until it is absent. URL-encode the cursor and keep the same server name and `include_deleted` setting. `metadata.count` counts only the current page. The endpoint returns HTTP 404 when no versions match the initial request.
 
 **Path parameters:**
 - `serverName` - URL-encoded server name (e.g., `io.github.user%2Fmy-server`)
 
 **Query parameters:**
 - `include_deleted` - Include deleted servers in results (default: `false`)
+- `limit` - Number of versions per page, from 1 to 100. Defaults to 100.
+- `cursor` - Opaque continuation value from the previous page. Omit for the first page.
+
+For `include_deleted=true`, pass an explicit `limit` on the first request. If the history exceeds 100 versions and the client omits the limit, the registry returns HTTP 422. This prevents older publishers from showing a partial preview of an operation that changes every version.
 
 ### Additional endpoints
 

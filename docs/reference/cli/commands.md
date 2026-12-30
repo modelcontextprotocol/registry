@@ -365,7 +365,7 @@ mcp-publisher status --status <active|deprecated|deleted> [flags] <server-name> 
 **Flags:**
 - `--status` (required) - New status: `active`, `deprecated`, or `deleted`
 - `--message` - Optional message explaining the status change (not allowed when status is `active`)
-- `--all-versions` - Apply status change to all versions of the server
+- `--all-versions` - Apply the status change to every version. Upgrade the publisher before using this flag with a paginated registry. The official registry rejects incomplete previews from older clients when the history exceeds 100 versions.
 - `--yes`, `-y` - Skip confirmation prompt (only applies when using `--all-versions`)
 
 **Arguments:**
