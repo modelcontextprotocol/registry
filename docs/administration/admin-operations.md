@@ -294,8 +294,10 @@ on either provider prevents all image actions for that run. Older reports withou
 Within two minutes of signing, the registry locks each listing and verifies its revision,
 moderation history and complete set of affected references. A competing finding, restore
 or undo blocks the change. Holds additionally require a different active latest version.
-Edits require a verified remaining package or hosted MCP alternative. Missing repository
-diagnostics and changes in ownership or image digest remain review-only.
+Image removal requires a verified non-MCPB package or a successful hosted MCP handshake.
+If the only verified alternatives are MCPB bundles, the sweep reports `review` even when
+their checksums match. Missing repository diagnostics and changes in ownership or image
+digest remain review-only.
 
 ### Preview MCPB cleanup
 
@@ -398,7 +400,7 @@ All three commands above are read-only. The last prints the current revision and
 | `broken` | Hold an unchanged active version whose sole install option is still unavailable after two matching complete observations and a fresh upstream check. Includes [missing npm releases](#confirm-missing-npm-releases). |
 | `remove` | Remove the single broken package after validating the remaining listing and verifying a hosted alternative through a matching signed MCP handshake with tool discovery. Preserve every hosted URL and header. |
 | `image-hold` | Hold a historical version whose only installation is a [confirmed missing image tag](#preview-missing-container-tags). |
-| `image-remove` | Remove confirmed missing image tags together when the remaining listing is valid and a verified installation survives. |
+| `image-remove` | Remove confirmed missing image tags together when the remaining listing is valid and retains a verified non-MCPB package or hosted MCP endpoint. |
 | `dismiss` | Close a non-malware finding only if the listing or reference is still absent under the publication lock. |
 | `publish` | In registry validation mode with the deployment set to report, refuse publishes and edits matching the existing OSV malware check. Explicit deployment modes `off` and `enforce` remain authoritative. An unavailable OSV service still falls back to scheduled scanning. |
 

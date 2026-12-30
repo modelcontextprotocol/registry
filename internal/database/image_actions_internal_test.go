@@ -1,6 +1,9 @@
 package database
 
 import (
+	"crypto/sha256"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -101,6 +104,37 @@ func TestImageHoldSafeguards(t *testing.T) {
 			require.Equal(t, listing, entry.Server)
 		})
 	}
+}
+
+func TestImageChangeRejectsBundleOnlyRecommendation(t *testing.T) {
+	now := time.Now().UTC()
+	p := &SweepPreview{ObservedAt: now, Coverage: imageChecks(now)}
+	o := &p.Coverage.Issues[0]
+	o.OnlyOption = false
+	remote := model.Transport{Type: model.TransportTypeStreamableHTTP, URL: "https://tools.example.org/mcp"}
+	s := apiv0.ServerJSON{Name: o.Server, Version: o.Version, Remotes: []model.Transport{remote},
+		Packages: []model.Package{{RegistryType: "oci", Identifier: o.Identifier}, {RegistryType: "npm", Identifier: "unverified", Version: "1.0.0"}}}
+	// Reproduce a previous verifier's recommendation with matching signed bundle proofs.
+	p.Coverage.VerifiedOptions = map[string]bool{}
+	for _, file := range []string{"mac", "linux"} {
+		pkg := model.Package{RegistryType: "mcpb", Identifier: "https://github.com/acme/app/releases/download/v1/" + file + ".mcpb", FileSHA256: strings.Repeat("a", 64)}
+		s.Packages = append(s.Packages, pkg)
+		fields := []string{"option", s.Name, s.Version, pkg.RegistryType, pkg.Identifier, pkg.Version, pkg.RegistryBaseURL, pkg.FileSHA256}
+		p.Coverage.VerifiedOptions[fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(fields, "\x00"))))] = true
+	}
+	entry := &apiv0.ServerResponse{Server: s, Meta: apiv0.ResponseMeta{Official: &apiv0.RegistryExtensions{UpdatedAt: now, Status: model.StatusActive}}}
+	check := CoverageCheck{ImageIssues: []int{0}, Recommendation: wouldRemove, Rule: RuleImageRemove, VerifiedPackages: []int{2, 3}}
+	key := malware.HostedKey(s.Name, s.Version, now, 0, remote)
+	p.Hosted = malware.HostedEvidence{key: {Status: 200}}
+	_, ok := p.imageChange(entry, &check)
+	require.False(t, ok, "bundles, an unverified package and HTTP 200 do not justify image removal")
+
+	p.Hosted[key] = malware.HostedResult{Status: 200, Protocol: malware.ProbeProtocol}
+	check.HostedProtocols = []string{malware.ProbeProtocol}
+	changed, ok := p.imageChange(entry, &check)
+	require.True(t, ok)
+	require.Equal(t, s.Packages[1:], changed.Packages)
+	require.Equal(t, s.Remotes, changed.Remotes)
 }
 
 func TestImageRemovalBindsAlternativeToListing(t *testing.T) {

@@ -2,6 +2,7 @@ package v0
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -100,6 +101,48 @@ func TestImagePreviewReplay(t *testing.T) {
 	plan, registry := runImageReplay(t, db, images, listings, files, replayConfig{count: len(expected), limits: `{"requestsPerSecond":{"docker":100,"ghcr":100}}`})
 	checkImageReplay(t, plan, expected)
 	replayManualCleanup(t, db, registry, plan)
+}
+
+func TestImageRemovalWithVerifiedBundles(t *testing.T) {
+	db := database.NewTestDB(t).(*database.PostgreSQL)
+	updated := time.Now().UTC().Truncate(time.Microsecond).Add(-48 * time.Hour)
+	const repo = "docker.io/acme/app:"
+	images := replayImages{repo + "1.0": false, repo + "2.0": true}
+	stdio := model.Transport{Type: model.TransportTypeStdio}
+	bundle := model.Package{RegistryType: "mcpb", Identifier: "https://gitlab.com/fixture/app/-/releases/v1/downloads/app.mcpb",
+		FileSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte("ok"))), Transport: stdio}
+	var listings []*apiv0.ServerResponse
+	for _, name := range []string{"org.example/bundle", "org.example/mixed"} {
+		s := apiv0.ServerJSON{Name: name, Version: "0.10.0", Description: "Offline image verification", Schema: model.CurrentSchemaURL,
+			Packages: []model.Package{{RegistryType: "oci", Identifier: repo + "1.0", Transport: stdio}, bundle}}
+		if name == "org.example/mixed" {
+			s.Packages = append(s.Packages, model.Package{RegistryType: "pypi", Identifier: replayPython, Version: s.Version, Transport: stdio})
+		}
+		entry, err := db.CreateServer(t.Context(), nil, &s, &apiv0.RegistryExtensions{Status: model.StatusActive, IsLatest: true, PublishedAt: updated, UpdatedAt: updated, StatusChangedAt: updated})
+		require.NoError(t, err)
+		listings = append(listings, entry)
+	}
+	files := []map[string]string{{"filename": "mcp_snowflake_server_nsp-0.10.0-py3-none-any.whl"}}
+	plan, _ := runImageReplay(t, db, images, listings, files, replayConfig{count: 2, rules: []string{database.RuleImageRemove}})
+	require.Len(t, plan.Verification.CoverageChecks, 2)
+	for _, check := range plan.Verification.CoverageChecks {
+		o := plan.Coverage.Issues[check.Issue]
+		live, err := db.GetServerByNameAndVersion(t.Context(), nil, o.Server, o.Version, false)
+		require.NoError(t, err)
+		if o.Server == "org.example/bundle" {
+			require.Equal(t, []int{1}, check.VerifiedPackages)
+			require.Equal(t, previewReview, check.Recommendation)
+			require.Contains(t, check.Reason, "MCPB")
+			require.Zero(t, check.ActionID)
+			require.Equal(t, listings[0].Server, live.Server)
+		} else {
+			require.Equal(t, []int{1, 2}, check.VerifiedPackages)
+			require.Equal(t, previewEdit, check.Recommendation)
+			require.Positive(t, check.ActionID)
+			require.Equal(t, listings[1].Server.Packages[1:], live.Server.Packages)
+		}
+	}
+	require.Equal(t, 1, plan.Verification.Applied)
 }
 
 func imageReplayServer(t *testing.T, db *database.PostgreSQL, page http.HandlerFunc, files []map[string]string, key string, submitted chan<- malware.Submission) *httptest.Server {

@@ -99,6 +99,10 @@ func (v *sweepVerifier) artifactPreview(entry *apiv0.ServerResponse, c *malware.
 	if len(out.VerifiedPackages) == 0 && len(out.HostedProtocols) == 0 {
 		return out
 	}
+	if image && !out.HasImageAlternative(entry.Server.Packages) {
+		out.Reason = "Only MCPB bundles were verified as alternatives to the missing image"
+		return out
+	}
 	if !validators.ValidateSubmission(&remaining, validators.ValidationSchemaVersionAndSemantic.WithConfig(v.cfg)).Valid {
 		out.Reason = "Remaining listing failed validation"
 		return out
