@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -47,10 +48,10 @@ func (r *ValidationResult) verifyBundle(ctx context.Context, index int, pkg mode
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	actual := digest(ctx, pkg)
-	switch actual {
-	case "":
+	switch {
+	case actual == "":
 		r.inconclusive(path, "bundle-unverified", "Could not verify a complete binary download within the 16 MiB limit. Check the release and SHA-256 locally.")
-	case pkg.FileSHA256:
+	case strings.EqualFold(actual, pkg.FileSHA256):
 	default:
 		err := errors.New("MCPB release SHA-256 does not match fileSha256. Verify the release asset and regenerate the checksum")
 		r.onlineIssue(path, "bundle-digest-mismatch", err.Error(), ValidationIssueSeverityError)
