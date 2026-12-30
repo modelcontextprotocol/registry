@@ -61,6 +61,11 @@ func derToRS(der []byte, curve elliptic.Curve) ([]byte, error) {
 }
 
 func (g *Signer) GetSignedTimestamp(ctx context.Context) (*string, []byte, error) {
+	return g.SignTimestamp(ctx, "")
+}
+
+// SignTimestamp creates the timestamp after any key lookup, preserving the freshness window.
+func (g *Signer) SignTimestamp(ctx context.Context, prefix string) (*string, []byte, error) {
 	client, err := kms.NewKeyManagementClient(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to create KMS client: %w", err)
@@ -80,7 +85,7 @@ func (g *Signer) GetSignedTimestamp(ctx context.Context) (*string, []byte, error
 	case auth.AlgorithmEd25519:
 		signReq := &kmspb.AsymmetricSignRequest{
 			Name: g.resource,
-			Data: []byte(timestamp),
+			Data: []byte(prefix + timestamp),
 		}
 		signResp, err := client.AsymmetricSign(ctx, signReq)
 		if err != nil {
@@ -89,7 +94,7 @@ func (g *Signer) GetSignedTimestamp(ctx context.Context) (*string, []byte, error
 
 		return &timestamp, signResp.Signature, nil
 	case auth.AlgorithmECDSAP384:
-		digest := sha512.Sum384([]byte(timestamp))
+		digest := sha512.Sum384([]byte(prefix + timestamp))
 		signReq := &kmspb.AsymmetricSignRequest{
 			Name:   g.resource,
 			Digest: &kmspb.Digest{Digest: &kmspb.Digest_Sha384{Sha384: digest[:]}},

@@ -35,6 +35,11 @@ type Signer struct {
 }
 
 func (d Signer) GetSignedTimestamp(ctx context.Context) (*string, []byte, error) {
+	return d.SignTimestamp(ctx, "")
+}
+
+// SignTimestamp creates the timestamp after any key lookup, preserving the freshness window.
+func (d Signer) SignTimestamp(ctx context.Context, prefix string) (*string, []byte, error) {
 	fmt.Fprintf(os.Stdout, "Signing using Azure Key Vault %s and key %s\n", d.vaultName, d.keyName)
 
 	cred, err := azidentity.NewDefaultAzureCredential(nil)
@@ -69,7 +74,7 @@ func (d Signer) GetSignedTimestamp(ctx context.Context) (*string, []byte, error)
 	})
 
 	timestamp := auth.GetTimestamp()
-	digest := sha512.Sum384([]byte(timestamp))
+	digest := sha512.Sum384([]byte(prefix + timestamp))
 	alg := azkeys.SignatureAlgorithmES384
 	fmt.Fprintln(os.Stdout, "Executing the sign request...")
 	signResp, err := client.Sign(ctx, d.keyName, "", azkeys.SignParameters{

@@ -8,6 +8,9 @@ import (
 	"crypto/sha512"
 	"encoding/hex"
 	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -46,4 +49,25 @@ func TestInProcessSigner_ECDSAP384_SignatureVerifies(t *testing.T) {
 	r := new(big.Int).SetBytes(signature[:48])
 	s := new(big.Int).SetBytes(signature[48:])
 	require.True(t, ecdsa.Verify(&priv.PublicKey, digest[:], r, s))
+}
+
+func TestDomainLoginRejectsRedirect(t *testing.T) {
+	var followed atomic.Bool
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		followed.Store(true)
+	}))
+	defer target.Close()
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+	}))
+	defer origin.Close()
+
+	signer, err := NewInProcessSigner(hex.EncodeToString(make([]byte, 32)), AlgorithmEd25519)
+	require.NoError(t, err)
+	for _, legacyURL := range []string{"", origin.URL} {
+		t.Setenv("MCP_PUBLISHER_LEGACY_DOMAIN_AUTH_URL", legacyURL)
+		_, err := NewHTTPProvider(origin.URL, "example.com", &signer).GetToken(t.Context())
+		require.ErrorContains(t, err, "final registry URL")
+		require.False(t, followed.Load())
+	}
 }

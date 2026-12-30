@@ -129,7 +129,7 @@ func assertTokenSaved(t *testing.T, home, method string) {
 	assert.Equal(t, "test-registry-jwt", tokenInfo["token"])
 }
 
-// setupDNSAuthServer creates a mock registry that handles the "dns" auth flow
+// setupDNSAuthServer models an older registry that handles the "dns" auth flow
 // and only issues a token when the timestamp is signed by pub.
 func setupDNSAuthServer(t *testing.T, pub ed25519.PublicKey) *httptest.Server {
 	t.Helper()
@@ -157,6 +157,7 @@ func setupDNSAuthServer(t *testing.T, pub ed25519.PublicKey) *httptest.Server {
 	})
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
+	t.Setenv("MCP_PUBLISHER_LEGACY_DOMAIN_AUTH_URL", server.URL)
 	return server
 }
 

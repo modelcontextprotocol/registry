@@ -25,6 +25,7 @@ import (
 )
 
 func TestLoginCommand_PrivateKeySourcesDoNotLeak(t *testing.T) {
+	t.Setenv("MCP_PUBLISHER_LEGACY_DOMAIN_AUTH_URL", "https://older.test")
 	binary, err := os.Executable()
 	require.NoError(t, err)
 	for _, algorithm := range []string{"ed25519", "ecdsap384"} {
@@ -58,8 +59,10 @@ func TestLoginCommand_PrivateKeySourcesDoNotLeak(t *testing.T) {
 						requests.Add(1)
 						var body map[string]string
 						if json.NewDecoder(r.Body).Decode(&body) == nil {
-							sig, e := hex.DecodeString(body["signed_timestamp"])
-							valid.Store(e == nil && len(body) == 3 && body["domain"] == "example.com" && r.URL.Path == "/v0/auth/"+method && verify([]byte(body["timestamp"]), sig))
+							raw, bound := strings.CutPrefix(body["signed_timestamp"], "v2:")
+							sig, e := hex.DecodeString(raw)
+							message := "mcp-registry-domain-v2\nhttp://" + r.Host + "\n" + method + "\nexample.com\n" + body["timestamp"]
+							valid.Store(bound && e == nil && len(body) == 3 && body["domain"] == "example.com" && r.URL.Path == "/v0/auth/"+method && verify([]byte(message), sig))
 						}
 						// Verify the signature but return no token, so the subprocess cannot
 						// overwrite the developer's saved login. Token persistence is covered separately.

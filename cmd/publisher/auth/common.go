@@ -17,6 +17,8 @@ import (
 	"net/http"
 	"os"
 	"time"
+
+	"github.com/modelcontextprotocol/registry/internal/domainproof"
 )
 
 type CryptoAlgorithm string
@@ -69,15 +71,13 @@ func (c *CryptoProvider) GetToken(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("%s domain is required", c.authMethod)
 	}
 
-	// Generate current timestamp
-	timestamp, signedTimestamp, err := c.signer.GetSignedTimestamp(ctx)
+	timestamp, signedTimestamp, err := c.signProof(ctx)
 	if err != nil {
 		return "", fmt.Errorf("failed to sign timestamp: %w", err)
 	}
-	signedTimestampHex := hex.EncodeToString(signedTimestamp)
 
 	// Exchange signature for registry token
-	registryToken, err := c.exchangeTokenForRegistry(ctx, c.domain, *timestamp, signedTimestampHex)
+	registryToken, err := c.exchangeTokenForRegistry(ctx, c.domain, *timestamp, signedTimestamp)
 	if err != nil {
 		return "", fmt.Errorf("failed to exchange %s signature: %w", c.authMethod, err)
 	}
@@ -85,12 +85,39 @@ func (c *CryptoProvider) GetToken(ctx context.Context) (string, error) {
 	return registryToken, nil
 }
 
+// Keep the original Signer API for existing callers. An older signer must
+// never silently downgrade a login to a timestamp-only proof.
+func (c *CryptoProvider) signProof(ctx context.Context) (*string, string, error) {
+	prefix, err := domainproof.Prefix(c.registryURL, c.authMethod, c.domain)
+	if err != nil {
+		return nil, "", err
+	}
+	if os.Getenv("MCP_PUBLISHER_LEGACY_DOMAIN_AUTH_URL") == c.registryURL {
+		fmt.Fprintln(os.Stderr, "warning: using legacy domain authentication for the explicitly configured registry")
+		ts, sig, err := c.signer.GetSignedTimestamp(ctx)
+		return ts, hex.EncodeToString(sig), err
+	}
+	signer, ok := c.signer.(interface {
+		SignTimestamp(context.Context, string) (*string, []byte, error)
+	})
+	if !ok {
+		return nil, "", fmt.Errorf("signer does not support registry-bound proofs")
+	}
+	ts, sig, err := signer.SignTimestamp(ctx, prefix)
+	return ts, domainproof.Marker + hex.EncodeToString(sig), err
+}
+
 type InProcessSigner struct {
 	privateKey      []byte
 	cryptoAlgorithm CryptoAlgorithm
 }
 
-func (c *InProcessSigner) GetSignedTimestamp(_ context.Context) (*string, []byte, error) {
+func (c *InProcessSigner) GetSignedTimestamp(ctx context.Context) (*string, []byte, error) {
+	return c.SignTimestamp(ctx, "")
+}
+
+// SignTimestamp creates the timestamp after any key lookup, preserving the freshness window.
+func (c *InProcessSigner) SignTimestamp(_ context.Context, prefix string) (*string, []byte, error) {
 	fmt.Fprintf(os.Stdout, "Signing in process using key algorithm %s\n", c.cryptoAlgorithm)
 
 	timestamp := GetTimestamp()
@@ -105,14 +132,14 @@ func (c *InProcessSigner) GetSignedTimestamp(_ context.Context) (*string, []byte
 
 		PrintEd25519KeyInfo(privateKey.Public().(ed25519.PublicKey))
 
-		signature := ed25519.Sign(privateKey, []byte(timestamp))
+		signature := ed25519.Sign(privateKey, []byte(prefix+timestamp))
 		return &timestamp, signature, nil
 	case AlgorithmECDSAP384:
 		if len(c.privateKey) != 48 {
 			return nil, nil, fmt.Errorf("invalid seed length for ECDSA P-384: expected 48 bytes, got %d", len(c.privateKey))
 		}
 
-		digest := sha512.Sum384([]byte(timestamp))
+		digest := sha512.Sum384([]byte(prefix + timestamp))
 		curve := elliptic.P384()
 
 		// Parse the raw private key (compatible with Go 1.24)
@@ -234,13 +261,16 @@ func (c *CryptoProvider) exchangeTokenForRegistry(ctx context.Context, domain, t
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 
-	client := &http.Client{}
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("failed to send request: %w", err)
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return "", fmt.Errorf("registry redirected domain login, use the final registry URL directly")
+	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return "", fmt.Errorf("failed to read response: %w", err)
