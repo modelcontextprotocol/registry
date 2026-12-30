@@ -51,15 +51,25 @@ func (r npmRelease) hint() string {
 }
 
 func missingVersionError(problem *publishError, server apiv0.ServerJSON, elapsed time.Duration) error {
-	var hints strings.Builder
-	if problem.RegistryType == model.RegistryTypeNPM {
-		// A rejection identifies the registry, not the package index. List all candidates.
-		releases, _ := npmReleases(server)
-		for _, r := range releases {
-			fmt.Fprintf(&hints, "\n  %s", r.hint())
-		}
+	return fmt.Errorf("publish failed after %s: %w%s", elapsed.Round(time.Millisecond), problem, npmPublishHints(problem, server))
+}
+
+func npmPublishHints(problem *publishError, server apiv0.ServerJSON) string {
+	if problem.RegistryType != model.RegistryTypeNPM ||
+		(problem.Code != apiv0.PackageInvalid && problem.Code != apiv0.PackageVersionNotFound) {
+		return ""
 	}
-	return fmt.Errorf("publish failed after %s: %w%s", elapsed.Round(time.Millisecond), problem, hints.String())
+	releases, err := npmReleases(server)
+	if err != nil || len(releases) == 0 {
+		return ""
+	}
+	var hints strings.Builder
+	hints.WriteString("\nCheck the npm package name and version. For a new release, run 'mcp-publisher wait-for-npm' with the same file before logging in again.")
+	// A rejection identifies the registry, not the package index. List all candidates.
+	for _, r := range releases {
+		fmt.Fprintf(&hints, "\n  %s", r.hint())
+	}
+	return hints.String()
 }
 
 // WaitForNPM checks public metadata before login. No token or registry configuration is read.

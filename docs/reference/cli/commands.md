@@ -18,7 +18,7 @@ All commands support:
 - `--help`, `-h` - Show command help
 
 `--registry` is a flag on `login` only (default: `https://registry.modelcontextprotocol.io`). The
-other commands read the registry URL from the stored login token, so passing `--registry` to
+`publish` command reads the registry URL from the stored login token, so passing `--registry` to
 `publish` would be interpreted as the `server.json` path.
 
 ## Commands
@@ -53,6 +53,18 @@ mcp-publisher init
   ]
 }
 ```
+
+### `mcp-publisher wait-for-npm`
+
+After publishing to npm, run this optional check before `mcp-publisher login` so your Registry token stays fresh.
+
+```bash
+mcp-publisher wait-for-npm --timeout=10m server.json
+```
+
+The command checks each exact public npm version in the file without credentials.
+It skips other package types and waits up to ten minutes total by default.
+If you use a custom file, pass the same path to `wait-for-npm` and `publish`.
 
 ### `mcp-publisher login <method>`
 

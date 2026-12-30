@@ -155,7 +155,8 @@ func printCommandHelp(command string) bool {
 		_, _ = fmt.Fprintln(os.Stdout, "  --retry-timeout   Package availability retry window (default 4m, 0 disables)")
 		_, _ = fmt.Fprintln(os.Stdout, "  server.json   Path to the server.json file (default: ./server.json)")
 		_, _ = fmt.Fprintln(os.Stdout)
-		_, _ = fmt.Fprintln(os.Stdout, "You must be logged in before publishing. Run 'mcp-publisher login' first.")
+		_, _ = fmt.Fprintln(os.Stdout, "For new npm releases, run 'mcp-publisher wait-for-npm' before login.")
+		_, _ = fmt.Fprintln(os.Stdout, "Run 'mcp-publisher login' immediately before publishing.")
 
 	case "status":
 		_, _ = fmt.Fprintln(os.Stdout, "Update the status of a server version")
