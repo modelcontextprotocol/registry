@@ -149,6 +149,8 @@ Errors block publication. An inconclusive issue with `required: true` also block
 
 Online checks use the registry's current publication policy. These include package and image ownership, PyPI file availability, MCPB SHA-256 comparison on bounded downloads, blocked endpoints and configured malware checks. Public GitHub repository metadata, website setup advisories and MCP discovery are advisory. The registry probes up to four distinct literal HTTPS streamable HTTP endpoints, without listing credentials or redirects. Authenticated endpoints can require manual verification.
 
+On publish, optional hosted, website and repository checks run in parallel with required checks and share a 300 ms budget. Unfinished checks return an inconclusive `probe-timeout` issue. Use `POST /v0.1/validate?online=true` for the full five-second advisory window. These budgets do not limit required checks or the duration of the entire request.
+
 `POST /v0.1/publish` runs the checks independently, including when a client skips preflight. Successful responses can include a `validation` object alongside `server` and `_meta`. Rejections retain their existing error codes and can include `issues`. Diagnostics are returned to the publisher and are excluded from stored server metadata. Transactional checks such as duplicate versions still run at publish time.
 
 #### Service endpoints

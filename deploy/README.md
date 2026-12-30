@@ -583,6 +583,20 @@ rule or contact point, it can only be changed through this repository: the UI
 and the API refuse to edit or delete it. Removing the files, or the webhook,
 does not unlock it or delete it. See [Removing rules](#removing-rules).
 
+### Latency warnings
+
+The existing ten-second publish alert covers severe delays. Two additional rules
+use the application histograms and evaluate every five minutes.
+
+| Signal | Trigger | Investigation |
+|---|---|---|
+| Successful publishes | Over 10% exceed one second in a rolling 30-minute window with at least 30 HTTP 200 publishes, sustained for ten minutes | Compare `validate_ms` in `publish complete` logs with transaction and lock times. Check `publication probe` logs by probe, elapsed time and completion. |
+| Database pool | Over 1% of connection acquisitions exceed 10 ms over ten minutes with at least 1,000 attempts, sustained for five minutes | Check pending acquisitions, database CPU and gateway cache misses. Acquisition time includes opening connections and failed attempts. |
+
+The probe logs contain the check category, preview flag, duration and completion
+flag. A completed probe can still report an inconclusive result, for example
+when a rate limit prevents an upstream check.
+
 ### Setting the webhook
 
 The webhook is a credential and this repository is public, so it is only ever
@@ -663,7 +677,7 @@ that is still defined, because Grafana would delete and recreate that rule at
 every start. `deleteContactPoints` removes a contact point in the same way, but
 only once no rule notifies it; Grafana does not start otherwise.
 
-Production's four rules and its contact point were first built in the UI.
+Production's original four rules and its contact point were first built in the UI.
 Grafana adopts an existing rule or contact point whose `uid` matches a
 provisioned one. A rehearsal of that takeover on Grafana 12.4.14 kept the
 queries, thresholds, timings, routing and alert state, and neither lost nor
@@ -1195,7 +1209,14 @@ in the stack file and deploy. Invalid modes fail the preview.
 
 ### What is created
 
-One CronJob, `registry-malware-sweep`, in `default`, and nothing else. It runs
+The comprehensive CronJob is `registry-malware-sweep` in `default`. The optional
+`registry-osv-sweep` shares its pod template settings. Both put
+`cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` on the pod so routine
+node consolidation waits for the bounded scan to finish. A node failure or
+operator drain can still interrupt a job. Check signed run history before
+retrying, since a partial report breaks consecutive observations.
+
+The comprehensive job runs
 the registry's own image with `-malware-sweep`, so it is always the same build
 as the registry beside it. By default it has no Secret, database role or service account.
 It reads the listing from the `mcp-registry` Service, which bypasses the public
@@ -1562,25 +1583,27 @@ Cloud Monitoring and never to Discord. Provision/update the alerts with:
 
 ```bash
 python3 tools/admin/configure-malware-alerts.py \
-  --project mcp-registry-prod --cluster mcp-registry-prod --email YOUR_EMAIL --sweep-interval-hours 8 --dry-run
+  --project mcp-registry-prod --cluster mcp-registry-prod --email YOUR_EMAIL --sweep-interval-hours 8 --osv-sweep --dry-run
 # Review, then rerun without --dry-run.
 ```
 
-For stacks with the half-hour job, include `--osv-sweep` to provision its
-critical malware alerts and a separate 90-minute freshness warning. The
-comprehensive job keeps its own success metric and alert window.
+Keep `--osv-sweep` on stacks with the half-hour job and omit it elsewhere.
+The OSV job has its own critical malware alert, failure warning and 45-minute
+freshness window. The window allows for the job deadline and log ingestion
+while detecting one missed slot. The comprehensive freshness window is unchanged.
 
 The script reuses an email channel and updates only its labelled policies:
 
 | Policy | Fires when |
 |--------|------------|
 | Registry sweep found malware (critical) | A sweep's report holds an entry that points at known malware. |
-| Registry sweep found entries to review (warning) | A sweep's report holds entries, none of them malware: a package that is gone, or an entry that cannot be checked. Also when a package registry left more than a tenth of its packages unanswered, or reported so many missing that it is not believed (`existence_incomplete`), so that a registry that stops answering is not read as one that has lost nothing. |
+| Registry sweep found entries to review (warning) | A report contains findings to review and no malware. |
+| Registry comprehensive or OSV sweep failed or incomplete (warning) | The worker logs a failure, including a budget conflict or failed delivery, or the report has `complete=false` or `existence_incomplete=true`. Each job has a separate policy. A failed attempt can alert even if its retry succeeds. |
 | Registry publish named known malware (warning) | A publish or edit logged `REGISTRY_MALWARE_PUBLISH_MATCH`. |
 | Registry moderation needs attention (warning) | Verification reports an exception, a pause, or a commit failure. The log contains counts and a run ID when available. Run the alert provisioning script to install the policy. |
 | Registry malware sweep missing (warning) | No success in 10 hours on the eight-hour schedule, or 25 hours on the daily schedule. Also detects a missing metric. |
 
-Each report can match one of the first two alerts. An unresolved finding can
+A report can match one of the first two alerts and independently report incomplete coverage. An unresolved finding can
 therefore generate multiple emails per day. Publication and moderation exceptions
 have separate alerts. The log alerts close after half an hour. A successful
 manual job also counts toward freshness.
