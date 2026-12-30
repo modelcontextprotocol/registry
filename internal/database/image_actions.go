@@ -110,6 +110,17 @@ func (db *PostgreSQL) applyImageActions(ctx context.Context, tx pgx.Tx, p *Sweep
 	return nil
 }
 
+// HasImageAlternative requires a verified installation path independent of
+// MCPB bundles. VerifiedPackages indexes the original listing before removal.
+func (c *CoverageCheck) HasImageAlternative(packages []model.Package) bool {
+	if len(c.HostedProtocols) > 0 {
+		return true
+	}
+	return slices.ContainsFunc(c.VerifiedPackages, func(i int) bool {
+		return i >= 0 && i < len(packages) && packages[i].RegistryType != model.RegistryTypeMCPB
+	})
+}
+
 // Rebuild the edit from the locked revision, preserving every field except
 // the exact set of missing public OCI references. Recheck the verifier's
 // alternative against the same signed snapshot, including the package pin
@@ -141,7 +152,8 @@ func (p *SweepPreview) imageChange(entry *apiv0.ServerResponse, check *CoverageC
 		return remaining, !entry.Meta.Official.IsLatest && len(entry.Server.Packages) == 1 && len(remaining.Remotes) == 0 && remaining.WebsiteURL == ""
 	}
 	_, protocols := HostedResults(entry, p.Hosted)
-	return remaining, (len(verified) > 0 || len(protocols) > 0) && slices.Equal(verified, check.VerifiedPackages) && slices.Equal(protocols, check.HostedProtocols)
+	return remaining, slices.Equal(verified, check.VerifiedPackages) && slices.Equal(protocols, check.HostedProtocols) &&
+		check.HasImageAlternative(entry.Server.Packages)
 }
 
 func (db *PostgreSQL) applyImageAction(ctx context.Context, tx pgx.Tx, p *SweepPreview, check *CoverageCheck, choose LatestSelector) error {
