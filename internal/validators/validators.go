@@ -860,7 +860,7 @@ func validateRegistryRequest(ctx context.Context, req apiv0.ServerJSON, cfg *con
 	var extra <-chan *ValidationResult
 	var packages *ValidationResult
 	if report != nil {
-		extra = publicationProbes(remoteCtx, req, cfg)
+		extra = publicationProbes(remoteCtx, req, cfg, preview)
 		packages = &ValidationResult{Valid: true}
 	}
 	pkgErr := validateRegistryOwnership(ctx, req, plan.ownershipIndices, packages)

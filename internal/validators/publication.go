@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -68,10 +70,53 @@ var (
 	sourceRate      = rate.NewLimiter(rate.Every(time.Minute), 2)
 )
 
-func publicationProbes(ctx context.Context, req apiv0.ServerJSON, cfg *config.Config) <-chan *ValidationResult {
+const (
+	publishAdvisoryBudget = 300 * time.Millisecond
+	previewAdvisoryBudget = 5 * time.Second
+)
+
+// The caller runs mandatory ownership, malware and address checks separately.
+// These diagnostics must never cancel those checks or extend their deadlines.
+type advisoryProbe struct {
+	name  string
+	path  string
+	check func(context.Context, *ValidationResult)
+}
+
+func publicationProbes(ctx context.Context, req apiv0.ServerJSON, cfg *config.Config, preview bool) <-chan *ValidationResult {
+	var probes []advisoryProbe
+	if len(req.Remotes) != 0 {
+		remotes := slices.Clone(req.Remotes)
+		probes = append(probes, advisoryProbe{"hosted", "remotes", func(ctx context.Context, result *ValidationResult) {
+			result.checkHosted(ctx, remotes)
+		}})
+	}
+	if req.WebsiteURL != "" {
+		probes = append(probes, advisoryProbe{"website", "websiteUrl", func(ctx context.Context, result *ValidationResult) {
+			if !publicationRate.Allow() {
+				result.inconclusive("websiteUrl", "probe-busy", "Website check deferred. Retry later.")
+				return
+			}
+			result.checkWebsiteSetup(ctx, ProbeWebsite(ctx, malware.WebsiteSource(req.WebsiteURL)), cfg, len(req.Packages)+len(req.Remotes) == 0)
+		}})
+	}
+	if req.Repository != nil && req.Repository.URL != "" {
+		raw := req.Repository.URL
+		probes = append(probes, advisoryProbe{"repository", "repository.url", func(ctx context.Context, result *ValidationResult) {
+			if !sourceRate.Allow() {
+				result.inconclusive("repository.url", "probe-busy", "Repository check deferred. Retry later.")
+				return
+			}
+			result.checkSource(malware.SourceRepository(ctx, raw))
+		}})
+	}
+	return runAdvisoryProbes(ctx, preview, probes)
+}
+
+func runAdvisoryProbes(ctx context.Context, preview bool, probes []advisoryProbe) <-chan *ValidationResult {
 	done := make(chan *ValidationResult, 1)
 	result := &ValidationResult{Valid: true}
-	if len(req.Remotes) == 0 && req.WebsiteURL == "" && req.Repository == nil {
+	if len(probes) == 0 {
 		done <- result
 		return done
 	}
@@ -82,36 +127,52 @@ func publicationProbes(ctx context.Context, req apiv0.ServerJSON, cfg *config.Co
 		done <- result
 		return done
 	}
+	budget := publishAdvisoryBudget
+	if preview {
+		budget = previewAdvisoryBudget
+	}
+	// Each worker owns its result until it sends it. Keep the concurrency
+	// slot until all workers exit, even if a transport is slow to cancel.
+	ctx, cancel := context.WithTimeout(ctx, budget)
+	results := make([]chan *ValidationResult, len(probes))
+	var wg sync.WaitGroup
+	for i, probe := range probes {
+		ch := make(chan *ValidationResult, 1)
+		results[i] = ch
+		wg.Go(func() {
+			start := time.Now()
+			r := &ValidationResult{Valid: true}
+			probe.check(ctx, r)
+			finished := ctx.Err() == nil
+			if finished {
+				ch <- r
+			}
+			slog.InfoContext(ctx, "publication probe", "probe", probe.name, "preview", preview,
+				"elapsed_ms", time.Since(start).Milliseconds(), "completed", finished)
+		})
+	}
+	joined := make(chan struct{})
 	go func() {
-		defer func() { <-advisorySlots }()
-		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		var hosted, site, repo ValidationResult
-		hosted.Valid, site.Valid, repo.Valid = true, true, true
-		var wg sync.WaitGroup
-		wg.Go(func() { hosted.checkHosted(ctx, req.Remotes) })
-		if req.WebsiteURL != "" {
-			wg.Go(func() {
-				if !publicationRate.Allow() {
-					site.inconclusive("websiteUrl", "probe-busy", "Website check deferred. Retry later.")
-					return
-				}
-				site.checkWebsiteSetup(ctx, ProbeWebsite(ctx, malware.WebsiteSource(req.WebsiteURL)), cfg, len(req.Packages)+len(req.Remotes) == 0)
-			})
-		}
-		if req.Repository != nil && req.Repository.URL != "" {
-			wg.Go(func() {
-				if !sourceRate.Allow() {
-					repo.inconclusive("repository.url", "probe-busy", "Repository check deferred. Retry later.")
-					return
-				}
-				repo.checkSource(malware.SourceRepository(ctx, req.Repository.URL))
-			})
-		}
 		wg.Wait()
-		result.Merge(&hosted)
-		result.Merge(&site)
-		result.Merge(&repo)
+		<-advisorySlots
+		close(joined)
+	}()
+	go func() {
+		defer cancel()
+		select {
+		case <-ctx.Done():
+		case <-joined:
+		}
+		// Keep completed diagnostics in stable order. Never interpret a
+		// canceled network response as evidence of a broken alternative.
+		for i, ch := range results {
+			select {
+			case r := <-ch:
+				result.Merge(r)
+			default:
+				result.inconclusive(probes[i].path, "probe-timeout", "Optional check did not finish. Retry with online validation.")
+			}
+		}
 		done <- result
 	}()
 	return done

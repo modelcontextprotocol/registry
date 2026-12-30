@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/modelcontextprotocol/registry/internal/config"
 	"github.com/modelcontextprotocol/registry/internal/malware"
@@ -175,4 +177,79 @@ func TestPublicationMalwarePolicy(t *testing.T) {
 	require.NoError(t, checkKnownMalware(t.Context(), req, cfg, result, true))
 	require.True(t, result.Valid)
 	require.Equal(t, ValidationIssueSeverityInconclusive, result.Issues[0].Severity)
+}
+
+func TestPublishAdvisoryBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		slow := advisoryProbe{"website", "websiteUrl", func(ctx context.Context, r *ValidationResult) {
+			<-ctx.Done()
+			// A stalled transport must not hold up the response or replace
+			// missing evidence with a misleading negative result.
+			time.Sleep(time.Second)
+			r.checkWebsiteSetup(ctx, malware.WebsiteResult{Check: malware.WebsiteNotFound}, &config.Config{}, false)
+		}}
+		fast := advisoryProbe{"hosted", "remotes", func(_ context.Context, r *ValidationResult) {
+			r.checkHandshake("remotes[0].url", HostedResult{Status: http.StatusGone})
+		}}
+		start := time.Now()
+		got := <-runAdvisoryProbes(ctx, false, []advisoryProbe{slow, fast})
+		require.Equal(t, 300*time.Millisecond, time.Since(start))
+		require.NoError(t, ctx.Err(), "the deadline cannot cancel required checks")
+		require.True(t, got.Valid)
+		require.Len(t, got.Issues, 2)
+		require.Equal(t, "probe-timeout", got.Issues[0].Reference)
+		require.Equal(t, ValidationIssueSeverityInconclusive, got.Issues[0].Severity)
+		require.False(t, got.Issues[0].Required)
+		require.Equal(t, "remote-path", got.Issues[1].Reference)
+		require.Equal(t, 1, len(advisorySlots))
+		time.Sleep(2 * time.Second)
+		require.Empty(t, advisorySlots)
+		require.Len(t, got.Issues, 2)
+	})
+}
+
+func TestOnlinePreviewKeepsAdvisoryWindow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		probes := []advisoryProbe{
+			{"hosted", "remotes", func(_ context.Context, r *ValidationResult) {
+				time.Sleep(2 * time.Second)
+				r.checkHandshake("remotes[0].url", HostedResult{Status: http.StatusNotFound})
+			}},
+			{"website", "websiteUrl", func(ctx context.Context, _ *ValidationResult) { <-ctx.Done() }},
+		}
+		start := time.Now()
+		got := <-runAdvisoryProbes(t.Context(), true, probes)
+		require.Equal(t, 5*time.Second, time.Since(start))
+		require.Len(t, got.Issues, 2)
+		require.Equal(t, "remote-path", got.Issues[0].Reference)
+		require.Equal(t, "probe-timeout", got.Issues[1].Reference)
+	})
+}
+
+type slowPrivateResolver struct{}
+
+func (slowPrivateResolver) LookupIPAddr(ctx context.Context, _ string) ([]net.IPAddr, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(time.Second):
+		return []net.IPAddr{{IP: net.IPv4(127, 0, 0, 1)}}, nil
+	}
+}
+
+func TestPublishWaitsForRequiredAddressCheck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		SetHostResolverForTest(t, slowPrivateResolver{})
+		req := apiv0.ServerJSON{Name: "com.example/demo", Version: "1.0.0",
+			Remotes: []model.Transport{{Type: model.TransportTypeStreamableHTTP, URL: "https://service.example/mcp?demo=1"}}}
+		start := time.Now()
+		got, err := ValidatePublication(t.Context(), req, &config.Config{EnableRegistryValidation: true}, false)
+		require.Error(t, err)
+		require.Equal(t, time.Second, time.Since(start))
+		require.False(t, got.Valid)
+		require.Len(t, got.Issues, 1)
+		require.Equal(t, "remote-address", got.Issues[0].Reference)
+	})
 }
