@@ -21,6 +21,15 @@ those fields to the releases you intend to publish. The server version and
 the npm package versions can differ. The ten-minute limit covers all packages.
 Login happens afterward so waiting does not consume the registry token's lifetime.
 
+The examples use a Node.js wait step because the pinned CLI (v1.8.28) predates
+`wait-for-npm`. If your pinned CLI includes the command (for example, v1.8.59),
+replace the entire wait step with this one before the login step.
+
+```yaml
+- name: Wait for the npm versions in server.json
+  run: ./mcp-publisher wait-for-npm --timeout=10m server.json
+```
+
 <CodeGroup>
 
 ```yaml OIDC authentication (recommended)

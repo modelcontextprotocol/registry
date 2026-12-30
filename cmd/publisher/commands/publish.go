@@ -166,7 +166,7 @@ func publish(ctx context.Context, registryURL string, tokenInfo map[string]strin
 			if problem.Code == apiv0.PackageVersionNotFound {
 				return missingVersionError(problem, serverJSON, time.Since(start))
 			}
-			return fmt.Errorf("publish failed: %w", err)
+			return fmt.Errorf("publish failed: %w%s", err, npmPublishHints(problem, serverJSON))
 		}
 		last = problem
 		_, _ = fmt.Fprintf(os.Stdout, "Package version unavailable. Retrying in %s (retry %d).\n", delay, attempt+1)

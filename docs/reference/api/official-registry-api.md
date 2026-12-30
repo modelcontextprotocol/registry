@@ -183,8 +183,9 @@ role. For `invalid_schema`, correct the reported fields before retrying.
 
 ### Publisher CLI behavior
 
-The development CLI can check npm availability before login. This optional
-command requires a build that includes `wait-for-npm` (newer than v1.8.28).
+For a new npm release, run `wait-for-npm` before login so the Registry token
+stays fresh. Check `mcp-publisher --help` for this optional command if you use
+an older CLI.
 
 ```bash
 mcp-publisher wait-for-npm --timeout=10m server.json
