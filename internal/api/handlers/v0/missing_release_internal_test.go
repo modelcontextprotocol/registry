@@ -90,13 +90,21 @@ func TestConfirmedMissingReleaseLifecycle(t *testing.T) {
 				require.True(t, s.Valid(at))
 				require.NoError(t, db.RecordSweep(ctx, s))
 				if at.Equal(now) {
-					require.NoError(t, verifySweep(ctx, db, registry, cfg, at))
+					require.NoError(t, verifySweep(ctx, db, registry, cfg, s))
 				}
 				plan, err := db.LatestSweepPreview(ctx)
 				require.NoError(t, err)
 				return plan
 			}
 			require.Empty(t, deliver(now.Add(-8*time.Hour)).Decisions)
+			// Sixteen OSV-only deliveries must not interrupt consecutive
+			// observations or shorten the missing-release confirmation window.
+			for i := range 16 {
+				at := now.Add(-8*time.Hour + 10*time.Minute + time.Duration(i)*30*time.Minute)
+				quick := malware.Submission{ObservedAt: at, Safety: &malware.SweepSafety{}, Report: malware.Report{
+					Event: malware.OSVReportMarker, Complete: true, Versions: 1, Packages: 1}}
+				require.NoError(t, db.RecordSweep(ctx, quick))
+			}
 			plan := deliver(now)
 			require.Len(t, plan.Decisions, 1)
 			require.True(t, plan.Decisions[0].Observed)

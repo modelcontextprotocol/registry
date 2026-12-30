@@ -16,6 +16,7 @@ import (
 // SweepPreview is a point-in-time recommendation. It cannot be submitted
 // as a review, listing edit or takedown.
 type SweepPreview struct {
+	OSVOnly          bool                      `json:"osvOnly,omitempty"`
 	Safety           *malware.SweepSafety      `json:"safety,omitempty"`
 	Repositories     *malware.RepositoryReport `json:"repositories,omitempty"`
 	Endpoints        *EndpointSummary          `json:"endpoints,omitempty"`
@@ -54,6 +55,12 @@ func (db *PostgreSQL) LatestSweepPreview(ctx context.Context) (*SweepPreview, er
 	return plan, err
 }
 
+func (db *PostgreSQL) LatestOSVPreview(ctx context.Context) (*SweepPreview, error) {
+	var plan *SweepPreview
+	err := db.pool.QueryRow(ctx, "SELECT osv_plan FROM sweep_preview").Scan(&plan)
+	return plan, err
+}
+
 func (db *PostgreSQL) SweepCache(ctx context.Context) (*malware.ArtifactCache, error) {
 	var cache malware.ArtifactCache
 	err := db.pool.QueryRow(ctx, "SELECT COALESCE(artifact_cache,'{}'::jsonb) FROM sweep_preview").Scan(&cache)
@@ -74,6 +81,7 @@ func (db *PostgreSQL) SweepCache(ctx context.Context) (*malware.ArtifactCache, e
 }
 
 func (db *PostgreSQL) RecordSweep(ctx context.Context, s malware.Submission) error {
+	osvOnly := s.Event == malware.OSVReportMarker
 	var recovered []int64
 	var endpoints *EndpointSummary
 	var repositories *malware.RepositoryReport
@@ -81,7 +89,7 @@ func (db *PostgreSQL) RecordSweep(ctx context.Context, s malware.Submission) err
 		var prior *SweepPreview
 		updateImages := s.Coverage != nil && !s.Coverage.DigestsOmitted && s.Complete
 		var before map[string]string
-		if err := tx.QueryRow(ctx, "SELECT plan, CASE WHEN $1 THEN image_digests END FROM sweep_preview FOR UPDATE", updateImages).Scan(&prior, &before); err != nil {
+		if err := tx.QueryRow(ctx, "SELECT CASE WHEN $2 THEN osv_plan ELSE plan END, CASE WHEN $1 THEN image_digests END FROM sweep_preview FOR UPDATE", updateImages, osvOnly).Scan(&prior, &before); err != nil {
 			return err
 		}
 		if prior != nil && !s.ObservedAt.After(prior.ObservedAt) {
@@ -103,12 +111,21 @@ func (db *PostgreSQL) RecordSweep(ctx context.Context, s malware.Submission) err
 		rows, err := tx.Query(ctx, `SELECT f.id,f.revision,f.evidence,s.status,s.updated_at,s.value
             FROM sweep_findings f LEFT JOIN servers s ON s.server_name=f.evidence->>'server'
             AND s.version=f.evidence->>'version' AND s.status<>'deleted'
-            WHERE NOT f.reviewed ORDER BY f.id`)
+            WHERE NOT f.reviewed AND (NOT $1 OR (f.evidence->>'reason'='malware' AND f.last_seen >= $2))
+            ORDER BY f.id`, osvOnly, s.ObservedAt)
 		if err != nil {
 			return err
 		}
 		open, err := pgx.CollectRows(rows, pgx.RowToStructByPos[previewRow])
 		if err != nil {
+			return err
+		}
+		plan := buildPreview(s, prior, open)
+		if err := tx.QueryRow(ctx, "SELECT revision FROM moderation_policy").Scan(&plan.PolicyRevision); err != nil {
+			return err
+		}
+		if osvOnly {
+			_, err = tx.Exec(ctx, "UPDATE sweep_preview SET osv_plan=$1", plan)
 			return err
 		}
 		if err := recordRecoveries(ctx, tx, s.Safety); err != nil {
@@ -117,14 +134,10 @@ func (db *PostgreSQL) RecordSweep(ctx context.Context, s malware.Submission) err
 		if s.Safety != nil {
 			recovered = s.Safety.Recovered
 		}
-		plan := buildPreview(s, prior, open)
 		endpoints = reconcileEndpoints(ctx, tx, s)
 		plan.Endpoints = endpoints
 		repositories = reconcileRepositories(ctx, tx, s, prior)
 		plan.Repositories = repositories
-		if err := tx.QueryRow(ctx, "SELECT revision FROM moderation_policy").Scan(&plan.PolicyRevision); err != nil {
-			return err
-		}
 		if updateImages {
 			plan.Coverage.CompareImages(before, s.ImageDigests)
 		}
@@ -133,7 +146,7 @@ func (db *PostgreSQL) RecordSweep(ctx context.Context, s malware.Submission) err
             artifact_cache=COALESCE($4::jsonb,artifact_cache)`, plan, updateImages, s.ImageDigests, s.Cache)
 		return err
 	})
-	if err == nil {
+	if err == nil && !osvOnly {
 		if len(recovered) > 0 {
 			slog.WarnContext(ctx, "REGISTRY_MODERATION_EXCEPTION", "reason", "possible recovery, review before undo", "action_ids", recovered)
 		}
@@ -148,7 +161,7 @@ func comparableSweeps(s malware.Submission, prior *SweepPreview) bool {
 }
 
 func completeSweep(s malware.Submission) bool {
-	return s.Complete && s.CheckedPackages && !s.ExistenceIncomplete && s.Versions > 0 && s.Packages > 0
+	return s.Complete && (s.CheckedPackages || s.Event == malware.OSVReportMarker) && !s.ExistenceIncomplete && s.Versions > 0 && s.Packages > 0
 }
 
 // Only promote a confirmed pin for the exact active listing observed in both
@@ -217,6 +230,7 @@ func buildPreview(s malware.Submission, prior *SweepPreview, open []previewRow) 
 	p := SweepPreview{
 		Safety: s.Safety, Hosted: s.Hosted, Coverage: s.Coverage, ObservedAt: s.ObservedAt, Versions: s.Versions, Packages: s.Packages,
 		ExistenceUnknown: s.ExistenceUnknown, Reported: s.ToReview,
+		OSVOnly:          s.Event == malware.OSVReportMarker,
 		CoverageComplete: completeSweep(s),
 		Counts:           map[string]int{}, Paused: []string{}, Decisions: []SweepDecision{},
 	}
@@ -243,19 +257,27 @@ func buildPreview(s malware.Submission, prior *SweepPreview, open []previewRow) 
 				break
 			}
 		}
+		if p.OSVOnly && (!d.Observed || f.Reason != malware.ReasonMalware) {
+			continue
+		}
 		repeated := prior != nil && previous[r.ID] == r.Revision && r.UpdatedAt != nil && !r.UpdatedAt.After(prior.ObservedAt)
 		d.Recommendation, d.Reason = r.recommend(d.Observed, p.CoverageComplete, repeated, len(matches), p.Coverage)
-		if d.Recommendation == review && d.Observed && r.Listing != nil && r.singleActivePin(len(matches)) &&
-			r.Listing.WebsiteURL != "" && len(r.Listing.Remotes) == 0 {
-			if i := r.websiteIssue(s.Coverage); i >= 0 && s.Coverage.Issues[i].WebsiteCheck != "" {
-				d.SetupIssue = &i
-			}
-		}
+		d.SetupIssue = r.setupIssue(d, len(matches), s.Coverage)
 		p.Counts[d.Recommendation]++
 		p.Decisions = append(p.Decisions, d)
 	}
 	p.routeLargeGroups(prior)
 	return p
+}
+
+func (r previewRow) setupIssue(d SweepDecision, matches int, coverage *malware.Coverage) *int {
+	if d.Recommendation == review && d.Observed && r.Listing != nil && r.singleActivePin(matches) &&
+		r.Listing.WebsiteURL != "" && len(r.Listing.Remotes) == 0 {
+		if i := r.websiteIssue(coverage); i >= 0 && coverage.Issues[i].WebsiteCheck != "" {
+			return &i
+		}
+	}
+	return nil
 }
 
 // Count proposals before any rechecks. A flaky upstream must never turn an

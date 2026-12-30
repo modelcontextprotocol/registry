@@ -72,7 +72,7 @@ func RegisterSweepPreview(api huma.API, prefix string, mgr *auth.JWTManager, sto
 		if err := store.RecordSweep(ctx, s); err != nil {
 			return nil, huma.Error503ServiceUnavailable("Could not record sweep report")
 		}
-		if err := verifySweep(ctx, store, registry, cfg, s.ObservedAt); err != nil {
+		if err := verifySweep(ctx, store, registry, cfg, s); err != nil {
 			slog.WarnContext(ctx, "REGISTRY_MODERATION_EXCEPTION", "reason", "verification or commit failed")
 			return nil, huma.Error503ServiceUnavailable("Could not verify sweep preview")
 		}
