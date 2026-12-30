@@ -41,12 +41,13 @@ var (
 func main() {
 	// Parse command line flags
 	showVersion := flag.Bool("version", false, "Display version information")
+	osvSweep := flag.Bool("osv-sweep", false, "Run the signed OSV-only package sweep and exit")
 	malwareSweep := flag.Bool("malware-sweep", false, "Check every listed package against OSV malware records, report the matches and exit")
 	catalogPublisher := flag.Bool("ai-catalog-publisher", false, "Periodically publish the AI Catalog to Cloud Storage")
 	flag.Parse()
 
-	if *malwareSweep {
-		os.Exit(runMalwareSweep())
+	if *malwareSweep || *osvSweep {
+		os.Exit(runMalwareSweep(*osvSweep))
 	}
 
 	// Show version information if requested
@@ -225,7 +226,7 @@ const (
 // in docs/administration/admin-operations.md. Matches are a finding, not a
 // failure. Scan and delivery failures produce a non-zero status. A
 // sweep that could not finish has still printed the matches it had confirmed.
-func runMalwareSweep() int {
+func runMalwareSweep(osvOnly bool) int {
 	cfg := config.NewConfig()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -233,6 +234,7 @@ func runMalwareSweep() int {
 	defer cancel()
 
 	result, err := malware.ScheduledSweep(ctx, malware.SweepConfig{
+		OSVOnly:            osvOnly,
 		RegistryURL:        cfg.MalwareSweepRegistryURL,
 		SigningKey:         cfg.SweepSigningKey,
 		CoveragePreview:    cfg.MalwareSweepCoveragePreview,

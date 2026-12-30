@@ -506,6 +506,7 @@ Configuration keys are namespaced. Set them with `pulumi config set <key> [--sec
 | `mcp-registry:usageIdentityPhase` | Stages [the migration to keyless usage jobs](#migrating-the-usage-jobs-to-workload-identity) in one hosted stack | No |
 | `mcp-registry:usageCollectorOrganizationAliases` | Names for organizations' own networks in the usage dashboards | No (secret) |
 | `mcp-registry:malwareSweep` | `"true"` creates the [malware sweep](#malware-sweep), scheduled in production and on demand in staging | No |
+| `mcp-registry:osvSweep` | Adds a signed OSV-only CronJob every 30 minutes. Requires `malwareSweep` and `moderationPreview`. | No |
 | `mcp-registry:malwareSweepIntervalHours` | Full scans every `8` or `24` hours. Hosted production selects `8`. | No (default `24`) |
 | `mcp-registry:moderationPreview` | Enable [signed sweep delivery](#automatic-moderation-preview) using a dedicated signing key per stack | No (default off) |
 | `mcp-registry:malwareCheckMode` | What a publish does with a package OSV lists as malware: `report`, `enforce` or `off`; see [The publish-time check](#the-publish-time-check) | No (default: report) |
@@ -1147,17 +1148,31 @@ To disable discovery entirely set `enableAICatalog: "false"`.
 
 ## Malware sweep
 
-The malware sweep checks supported package references against
-the malware records that [OSV.dev](https://osv.dev) publishes, and asks each
-package's own registry whether the package is still there. It reports the
-server versions that point at malware or at a package that is gone. It reports
-only; a maintainer takes the entry down. What it checks, and how to respond to
-its report, is described in
-[Admin Operations](../docs/administration/admin-operations.md#malware-checks);
-this section covers how it is deployed.
+The comprehensive job checks every public listing against [OSV.dev](https://osv.dev)
+and checks installation options. Hosted production runs `registry-malware-sweep`
+at 03:40, 11:40 and 19:40 UTC. The separate `registry-osv-sweep` checks declared
+package versions at minutes 00 and 30 of every hour. Staging suspends both schedules
+and keeps their templates available for manual runs. The registry evaluates signed
+reports under the current [moderation policy](../docs/administration/admin-operations.md#runtime-moderation-controls).
 
-Both hosted stacks set `mcp-registry:malwareSweep` to `"true"`. Production runs every eight hours.
-Staging keeps the CronJob suspended so an operator can start a Job from its template. Removing the setting deletes the CronJob.
+### Half-hour OSV checks
+
+Enable `mcp-registry:osvSweep: "true"` alongside `malwareSweep` and `moderationPreview`
+when promoting an image supporting `-osv-sweep` and migration 034. Older images
+reject the flag. The job uses the same service, signing secret, traffic limits,
+exclusive budget reservation and provider cooldowns as the comprehensive job.
+It reads the registry inventory and contacts only OSV for upstream checks.
+A busy reservation fails the job before inventory access. The next scheduled
+job tries again. A seven-minute scan budget leaves time for signed delivery
+before the comprehensive job starts at minute 40.
+
+The OSV job signs a distinct `REGISTRY_OSV_SWEEP_REPORT`. Migration 034 keeps
+its latest plan in `sweep_preview.osv_plan`. Both jobs archive decisions in
+`moderation_runs` and share the same 24-hour action limits. Check an on-demand
+staging run with `kubectl create job --from=cronjob/registry-osv-sweep JOB_NAME`
+in the staging context, then verify the `osvOnly` record in `automation-runs`.
+The comprehensive `sweep-preview` should be unchanged. Disable only `osvSweep`
+before rolling back to an older binary.
 
 ### The publish-time check
 
@@ -1550,6 +1565,10 @@ python3 tools/admin/configure-malware-alerts.py \
   --project mcp-registry-prod --cluster mcp-registry-prod --email YOUR_EMAIL --sweep-interval-hours 8 --dry-run
 # Review, then rerun without --dry-run.
 ```
+
+For stacks with the half-hour job, include `--osv-sweep` to provision its
+critical malware alerts and a separate 90-minute freshness warning. The
+comprehensive job keeps its own success metric and alert window.
 
 The script reuses an email channel and updates only its labelled policies:
 

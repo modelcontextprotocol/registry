@@ -55,8 +55,13 @@ func newSweepVerifier(store database.ModerationStore, registry listingReader, cf
 
 // Network checks run after the ingestion transaction releases its locks.
 // A duplicate delivery can finish an interrupted verification.
-func verifySweep(ctx context.Context, store database.ModerationStore, registry service.RegistryService, cfg *config.Config, at time.Time) error {
-	plan, err := store.LatestSweepPreview(ctx)
+func verifySweep(ctx context.Context, store database.ModerationStore, registry service.RegistryService, cfg *config.Config, s malware.Submission) error {
+	at := s.ObservedAt
+	load := store.LatestSweepPreview
+	if s.Event == malware.OSVReportMarker {
+		load = store.LatestOSVPreview
+	}
+	plan, err := load(ctx)
 	if err != nil || plan == nil || plan.Verification != nil || !plan.ObservedAt.Equal(at) {
 		return err
 	}
@@ -75,14 +80,20 @@ func verifySweep(ctx context.Context, store database.ModerationStore, registry s
 			return err
 		}
 		for _, row := range rows {
-			open[row.ID] = row
 			after = row.ID
+			// Only malware observations from this delivery (or newer) belong to
+			// this verification. PostgreSQL stores timestamps to microseconds.
+			if plan.OSVOnly && (row.Evidence.Reason != malware.ReasonMalware || row.LastSeen.Before(at.Truncate(time.Microsecond))) {
+				continue
+			}
+			open[row.ID] = row
 		}
 		if len(rows) < 500 {
 			break
 		}
 	}
 	result := summarizeSweep(plan, results, open, cfg)
+	result.OSVOnly = plan.OSVOnly
 	if plan.Coverage != nil {
 		result.CoverageChecks = v.checkCoverage(bounded, plan, check.ConfirmPreviewAdvisory)
 	}

@@ -29,10 +29,10 @@ func (db *PostgreSQL) SaveSweepVerification(ctx context.Context, result *SweepVe
 	var committed bool
 	err := db.InTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		var plan *SweepPreview
-		if err := tx.QueryRow(ctx, "SELECT plan FROM sweep_preview FOR UPDATE").Scan(&plan); err != nil {
+		if err := tx.QueryRow(ctx, "SELECT CASE WHEN $1 THEN osv_plan ELSE plan END FROM sweep_preview FOR UPDATE", result.OSVOnly).Scan(&plan); err != nil {
 			return err
 		}
-		if plan == nil || plan.Verification != nil || !plan.ObservedAt.Equal(result.ObservedAt) {
+		if plan == nil || plan.OSVOnly != result.OSVOnly || plan.Verification != nil || !plan.ObservedAt.Equal(result.ObservedAt) {
 			return nil
 		}
 		p, err := readPolicy(ctx, tx, true)
@@ -58,7 +58,11 @@ func (db *PostgreSQL) SaveSweepVerification(ctx context.Context, result *SweepVe
 		if _, err := tx.Exec(ctx, "UPDATE moderation_runs SET plan=$1 WHERE id=$2", plan, result.RunID); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, "UPDATE sweep_preview SET plan=$1", plan)
+		update := "UPDATE sweep_preview SET plan=$1"
+		if plan.OSVOnly {
+			update = "UPDATE sweep_preview SET osv_plan=$1"
+		}
+		_, err = tx.Exec(ctx, update, plan)
 		coverage = plan.Coverage
 		committed = err == nil
 		return err
@@ -344,6 +348,9 @@ func (plan *SweepPreview) assignRules() error {
 			return ErrFindingChanged
 		}
 		d.Rule = ruleFor(row, *d)
+		if plan.OSVOnly && d.Rule != "" && d.Rule != RuleMalware {
+			return ErrFindingChanged
+		}
 		if d.Rule != "" && d.Rule != RuleDismiss && plan.Safety.Blocks(row.Evidence) {
 			d.Deferred = "Provider health check failed"
 			d.Rule = ""

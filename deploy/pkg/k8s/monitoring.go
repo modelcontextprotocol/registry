@@ -253,7 +253,10 @@ func deployOtelCollectorDaemonSet(ctx *pulumi.Context, cluster *providers.Provid
 			"config": pulumi.Map{
 				"receivers": pulumi.Map{
 					"filelog/sweep": pulumi.Map{
-						"include":           pulumi.StringArray{pulumi.String("/var/log/pods/default_registry-malware-sweep-*/malware-sweep/*.log")},
+						"include": pulumi.StringArray{
+							pulumi.String("/var/log/pods/default_registry-malware-sweep-*/malware-sweep/*.log"),
+							pulumi.String("/var/log/pods/default_registry-osv-sweep-*/malware-sweep/*.log"),
+						},
 						"start_at":          pulumi.String("beginning"),
 						"include_file_path": pulumi.Bool(true),
 						"operators": pulumi.Array{

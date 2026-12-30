@@ -222,7 +222,7 @@ func runImageReplay(t *testing.T, db *database.PostgreSQL, images replayImages, 
 		}
 		require.Empty(t, s.Entries)
 		require.NoError(t, db.RecordSweep(ctx, s))
-		require.NoError(t, verifySweep(ctx, db, registry, cfg, s.ObservedAt))
+		require.NoError(t, verifySweep(ctx, db, registry, cfg, s))
 		plan, err = db.LatestSweepPreview(ctx)
 		require.NoError(t, err)
 		require.Empty(t, plan.Decisions)

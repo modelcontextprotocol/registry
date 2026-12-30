@@ -692,7 +692,14 @@ sweep lists both as `REGISTRY_MALWARE_SWEEP_UNCHECKED`.
   which is longer than the lookup, so a publish takes about that much longer.
   If OSV has not answered within 2 seconds the request goes ahead unchecked; a match OSV did
   confirm in that time is still acted on.
-- **Every eight hours in hosted production**, the sweep re-checks every public server version because OSV usually
+- **Every 30 minutes on stacks with `osvSweep` enabled**, `registry-osv-sweep` reads
+  all public versions and batches distinct declared package pins for OSV. An exact
+  public npm or PyPI malware match can trigger a hold in that run after live
+  advisory and listing verification. Other ecosystems retain their existing
+  review rules. Incomplete results, throttling and shared cooldowns prevent
+  enforcement on uncertain evidence. The job leaves package availability,
+  website checks, hosted probes and recovery checks to the comprehensive sweep.
+- **Every eight hours in hosted production**, the comprehensive sweep re-checks every public server version because OSV usually
   learns about a malicious release after it was published here. It also asks each package's own
   registry whether the package is still there: a package that has been removed leaves an entry
   that cannot be installed. For each active listing with a pinned PyPI package, it also checks
@@ -700,6 +707,19 @@ sweep lists both as `REGISTRY_MALWARE_SWEEP_UNCHECKED`.
   according to the [runtime switches](#runtime-moderation-controls). Preview is the default.
 
 ### Sweep reports
+
+The half-hour job emits `REGISTRY_OSV_SWEEP_REPORT`. Both jobs log the start
+and end of the declared-package lookup under `REGISTRY_SWEEP_OSV`. Compare those
+times with advisory availability when investigating a missed match. An advisory
+can become searchable after a job has already checked that package.
+
+Use `tools/admin/moderation.py automation-runs` to review signed decisions
+from both jobs. Half-hour records carry `osvOnly: true`. The current
+`automation-preview`, approval selections and consecutive missing-release
+observations still use comprehensive reports. Check the audit history before
+acting on a malware alert because the registry may already have applied a hold.
+
+#### Comprehensive reports
 
 Every sweep ends with one line holding everything a maintainer has to look at, in this order:
 

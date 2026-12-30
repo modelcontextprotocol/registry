@@ -47,6 +47,7 @@ type CoverageCheck struct {
 }
 
 type SweepVerification struct {
+	OSVOnly bool `json:"-"` // The enclosing plan persists the scope.
 	// Transient delivery-time signals. The signed plan records only the reasons.
 	Cooldowns                  map[string]int64     `json:"-"`
 	Safety                     *malware.SweepSafety `json:"-"`
