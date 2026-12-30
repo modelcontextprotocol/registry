@@ -872,12 +872,18 @@ func validateRegistryRequest(ctx context.Context, req apiv0.ServerJSON, cfg *con
 		cancel()
 	}
 	remoteErr := <-remote
+	if remoteErr != nil && !preview {
+		cancel()
+	}
 	if report != nil {
 		report.Merge(packages)
 		if remoteErr != nil {
 			report.AddIssue(NewValidationIssueFromError(ValidationIssueTypeOnline, "remotes", remoteErr, "remote-address"))
 		}
-		report.Merge(<-extra)
+		probes := <-extra
+		if (err == nil && remoteErr == nil) || preview {
+			report.Merge(probes)
+		}
 	}
 	if err != nil {
 		return err

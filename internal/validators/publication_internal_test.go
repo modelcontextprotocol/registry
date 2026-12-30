@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,16 +19,19 @@ import (
 )
 
 func TestPublicationBundleIntegrity(t *testing.T) {
-	pkg := model.Package{FileSHA256: strings.Repeat("a", 64)}
+	lower := strings.Repeat("a", 64)
 	for _, tc := range []struct {
+		expected  string
 		digest    string
 		valid     bool
 		reference string
 	}{
-		{pkg.FileSHA256, true, ""},
-		{"", true, "bundle-unverified"},
-		{strings.Repeat("b", 64), false, "bundle-digest-mismatch"},
+		{lower, lower, true, ""},
+		{strings.ToUpper(lower), lower, true, ""},
+		{lower, "", true, "bundle-unverified"},
+		{lower, strings.Repeat("b", 64), false, "bundle-digest-mismatch"},
 	} {
+		pkg := model.Package{FileSHA256: tc.expected}
 		r := &ValidationResult{Valid: true}
 		err := r.verifyBundle(t.Context(), 2, pkg, func(context.Context, model.Package) string { return tc.digest })
 		require.Equal(t, tc.valid, err == nil)
@@ -39,6 +43,65 @@ func TestPublicationBundleIntegrity(t *testing.T) {
 		require.Len(t, r.Issues, 1)
 		require.Equal(t, "packages[2].fileSha256", r.Issues[0].Path)
 		require.Equal(t, tc.reference, r.Issues[0].Reference)
+	}
+}
+
+type staticResolver []net.IPAddr
+
+func (r staticResolver) LookupIPAddr(context.Context, string) ([]net.IPAddr, error) {
+	return r, nil
+}
+
+func TestPublicationFailureSkipsAdvisoryProbes(t *testing.T) {
+	cfg := &config.Config{EnableRegistryValidation: true}
+	SetHostResolverForTest(t, staticResolver{{IP: net.IPv4(127, 0, 0, 1)}})
+
+	for _, tc := range []struct {
+		name string
+		req  apiv0.ServerJSON
+		path string
+	}{
+		{
+			name: "package failure",
+			req: apiv0.ServerJSON{
+				Name:       "com.example/demo",
+				Version:    "1.0.0",
+				WebsiteURL: "https://example.com/setup?demo=1",
+				Packages: []model.Package{{
+					RegistryType: model.RegistryTypeMCPB,
+					Identifier:   "https://example.com/demo.mcpb",
+					FileSHA256:   strings.Repeat("a", 64),
+				}},
+			},
+			path: "packages[0]",
+		},
+		{
+			name: "remote address failure",
+			req: apiv0.ServerJSON{
+				Name:       "com.example/demo",
+				Version:    "1.0.0",
+				WebsiteURL: "https://example.com/setup?demo=1",
+				Remotes: []model.Transport{{
+					Type: model.TransportTypeStreamableHTTP,
+					URL:  "https://service.example/mcp?demo=1",
+				}},
+			},
+			path: "remotes",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			publish, err := ValidatePublication(t.Context(), tc.req, cfg, false)
+			require.Error(t, err)
+			require.False(t, publish.Valid)
+			require.Len(t, publish.Issues, 1)
+			require.Equal(t, tc.path, publish.Issues[0].Path)
+
+			preview, err := ValidatePublication(t.Context(), tc.req, cfg, true)
+			require.Error(t, err)
+			require.False(t, preview.Valid)
+			require.Greater(t, len(preview.Issues), 1)
+			require.Equal(t, tc.path, preview.Issues[0].Path)
+		})
 	}
 }
 
