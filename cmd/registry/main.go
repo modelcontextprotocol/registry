@@ -233,13 +233,19 @@ func runMalwareSweep(osvOnly bool) int {
 	ctx, cancel := context.WithTimeout(ctx, malwareSweepTimeout)
 	defer cancel()
 
+	var probes validators.SweepProbes
+	var oauth malware.OAuthProbe
+	if !osvOnly && cfg.MalwareSweepCoveragePreview && cfg.SweepSigningKey != "" {
+		oauth = probes.NewOAuthPreview(cfg.SweepOAuthGrantsFile)
+	}
 	result, err := malware.ScheduledSweep(ctx, malware.SweepConfig{
+		ProbeOAuth:         oauth,
 		OSVOnly:            osvOnly,
 		RegistryURL:        cfg.MalwareSweepRegistryURL,
 		SigningKey:         cfg.SweepSigningKey,
 		CoveragePreview:    cfg.MalwareSweepCoveragePreview,
-		ProbeHosted:        validators.ProbeHosted,
-		ProbeWebsite:       validators.ProbeWebsite,
+		ProbeHosted:        probes.ProbeHosted,
+		ProbeWebsite:       probes.ProbeWebsite,
 		Limits:             cfg.MalwareSweepLimits,
 		OSV:                malware.NewClient(cfg.OSVAPIURL, malwareSweepOSVTimeout, malwareSweepOSVRetries),
 		CheckPackagesExist: cfg.MalwareSweepMissingPackages,

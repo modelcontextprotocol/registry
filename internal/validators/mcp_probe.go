@@ -16,6 +16,7 @@ import (
 const maxProbeBody = 1 << 20
 
 type mcpProbe struct {
+	oauthMetadata               string
 	transport                   http.RoundTripper
 	endpoint, protocol, session string
 }
@@ -29,7 +30,7 @@ func probeMCP(ctx context.Context, transport http.RoundTripper, endpoint string)
 	}
 	const initialize = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"` + malware.ProbeProtocol + `","capabilities":{},"clientInfo":{"name":"mcp-registry","version":"1"}}}`
 	if code := p.send(ctx, initialize, 1, &init); code != http.StatusOK {
-		return HostedResult{Status: code}
+		return HostedResult{Status: code, OAuthMetadata: p.oauthMetadata}
 	}
 	result := HostedResult{Status: http.StatusOK, Protocol: init.ProtocolVersion}
 	if !result.Verified() {
@@ -84,6 +85,7 @@ func (p *mcpProbe) send(ctx context.Context, payload string, id int, result any)
 		return 0
 	}
 	defer resp.Body.Close()
+	p.recordChallenge(id, resp)
 	if (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone) && !malware.UnambiguousNotFound(resp) {
 		return 0
 	}

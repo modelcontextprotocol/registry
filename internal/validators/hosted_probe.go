@@ -16,7 +16,7 @@ type HostedResult = malware.HostedResult
 
 // ProbeHosted performs discovery only. It never uses the sweep's signing
 // client, ambient proxy configuration, listing headers, cookies or redirects.
-func ProbeHosted(ctx context.Context, raw string) HostedResult {
+func (s *SweepProbes) ProbeHosted(ctx context.Context, raw string) HostedResult {
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	transport := hostedTransport(ctx, raw, net.DefaultResolver.LookupNetIP, (&net.Dialer{}).DialContext)
@@ -24,7 +24,7 @@ func ProbeHosted(ctx context.Context, raw string) HostedResult {
 		return HostedResult{}
 	}
 	defer transport.CloseIdleConnections()
-	return probeMCP(ctx, transport, raw)
+	return probeMCP(ctx, s.guard(transport), raw)
 }
 
 var hostedIPv6Unicast = netip.MustParsePrefix("2000::/3")
@@ -51,7 +51,12 @@ func unsafeHostedIP(ip netip.Addr) bool {
 	return slices.ContainsFunc(hostedReserved, func(p netip.Prefix) bool { return p.Contains(ip) })
 }
 
-func hostedTransport(ctx context.Context, raw string, lookup func(context.Context, string, string) ([]netip.Addr, error), dial func(context.Context, string, string) (net.Conn, error)) *http.Transport {
+type pinnedTransport struct {
+	*http.Transport
+	host, ip string
+}
+
+func hostedTransport(ctx context.Context, raw string, lookup func(context.Context, string, string) ([]netip.Addr, error), dial func(context.Context, string, string) (net.Conn, error)) *pinnedTransport {
 	host := malware.HostedHost(raw)
 	if host == "" || !isValidRemoteURL(raw, false) {
 		return nil
@@ -63,12 +68,12 @@ func hostedTransport(ctx context.Context, raw string, lookup func(context.Contex
 		return nil
 	}
 	target := net.JoinHostPort(ips[0].Unmap().String(), "443")
-	return &http.Transport{
+	return &pinnedTransport{host: host, ip: ips[0].Unmap().String(), Transport: &http.Transport{
 		DisableCompression:     true,
 		MaxResponseHeaderBytes: 32 << 10,
 		TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12},
 		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			return dial(ctx, network, target)
 		},
-	}
+	}}
 }
