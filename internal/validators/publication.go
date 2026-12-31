@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/registry/internal/config"
+	"github.com/modelcontextprotocol/registry/internal/egress"
 	"github.com/modelcontextprotocol/registry/internal/malware"
 	"github.com/modelcontextprotocol/registry/internal/validators/registries"
 	apiv0 "github.com/modelcontextprotocol/registry/pkg/api/v0"
@@ -83,12 +84,14 @@ type advisoryProbe struct {
 	check func(context.Context, *ValidationResult)
 }
 
-func publicationProbes(ctx context.Context, req apiv0.ServerJSON, cfg *config.Config, preview bool) <-chan *ValidationResult {
+func publicationProbes(ctx context.Context, req apiv0.ServerJSON, cfg *config.Config, preview bool, budget egress.Budget) <-chan *ValidationResult {
+	namespace, _, _ := strings.Cut(req.Name, "/")
+	access := publicationAccess{namespace: namespace, budget: budget}
 	var probes []advisoryProbe
 	if len(req.Remotes) != 0 {
 		remotes := slices.Clone(req.Remotes)
 		probes = append(probes, advisoryProbe{"hosted", "remotes", func(ctx context.Context, result *ValidationResult) {
-			result.checkHosted(ctx, remotes)
+			result.checkHosted(ctx, remotes, access)
 		}})
 	}
 	if req.WebsiteURL != "" {
@@ -97,7 +100,8 @@ func publicationProbes(ctx context.Context, req apiv0.ServerJSON, cfg *config.Co
 				result.inconclusive("websiteUrl", "probe-busy", "Website check deferred. Retry later.")
 				return
 			}
-			result.checkWebsiteSetup(ctx, ProbeWebsite(ctx, malware.WebsiteSource(req.WebsiteURL)), cfg, len(req.Packages)+len(req.Remotes) == 0)
+			page := access.website(ctx, malware.WebsiteSource(req.WebsiteURL))
+			result.checkWebsiteSetup(ctx, page, cfg, len(req.Packages)+len(req.Remotes) == 0)
 		}})
 	}
 	if req.Repository != nil && req.Repository.URL != "" {
@@ -178,7 +182,7 @@ func runAdvisoryProbes(ctx context.Context, preview bool, probes []advisoryProbe
 	return done
 }
 
-func (r *ValidationResult) checkHosted(ctx context.Context, remotes []model.Transport) {
+func (r *ValidationResult) checkHosted(ctx context.Context, remotes []model.Transport, access publicationAccess) {
 	seen := map[string]bool{}
 	for i, remote := range remotes {
 		if seen[remote.URL] {
@@ -194,7 +198,7 @@ func (r *ValidationResult) checkHosted(ctx context.Context, remotes []model.Tran
 			return
 		}
 		seen[remote.URL] = true
-		r.checkHandshake(path, ProbeHosted(ctx, remote.URL))
+		r.checkHandshake(path, access.hosted(ctx, remote.URL))
 	}
 }
 

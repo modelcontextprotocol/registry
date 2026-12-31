@@ -62,6 +62,7 @@ type Config struct {
 	SweepPaused             bool     `env:"SWEEP_PAUSED"`
 	SweepMaxHolds           int      `env:"SWEEP_MAX_HOLDS" envDefault:"20"`
 	SweepMaxEdits           int      `env:"SWEEP_MAX_EDITS" envDefault:"100"`
+	SweepOAuthGrantsFile    string   `env:"SWEEP_OAUTH_GRANTS_FILE"`
 	SweepSigningKey         string   `env:"SWEEP_SIGNING_KEY"`
 	MalwareSweepRegistryURL string   `env:"MALWARE_SWEEP_REGISTRY_URL" envDefault:"https://registry.modelcontextprotocol.io"`
 	// MalwareSweepMissingPackages has the sweep also ask each package's own

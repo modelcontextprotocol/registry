@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/registry/internal/config"
+	"github.com/modelcontextprotocol/registry/internal/egress"
 	"github.com/modelcontextprotocol/registry/internal/malware"
 	"github.com/modelcontextprotocol/registry/internal/validators/registries"
 	apiv0 "github.com/modelcontextprotocol/registry/pkg/api/v0"
@@ -814,18 +815,19 @@ func (b *RestoreBudget) Add(req *apiv0.ServerJSON, cfg *config.Config) error {
 // (deleted versions skip outbound checks so takedowns and edits on withdrawn records succeed).
 // Note: ValidateServerJSON should be called separately before this function.
 func ValidateWriteRequest(ctx context.Context, req apiv0.ServerJSON, cfg *config.Config, skipRegistryValidation bool) error {
-	return validateWrite(ctx, req, cfg, skipRegistryValidation, nil, false)
+	return validateWrite(ctx, req, cfg, skipRegistryValidation, nil, false, nil)
 }
 
-// ValidatePublication runs write validation without opening a transaction.
+// ValidatePublication runs before the listing transaction. Only optional
+// destination reservations need short, separate transactions.
 // Preview uses the same policy but must not emit publication audit events.
-func ValidatePublication(ctx context.Context, req apiv0.ServerJSON, cfg *config.Config, preview bool) (*ValidationResult, error) {
+func ValidatePublication(ctx context.Context, req apiv0.ServerJSON, cfg *config.Config, preview bool, budget egress.Budget) (*ValidationResult, error) {
 	result := &ValidationResult{Valid: true, Issues: []ValidationIssue{}}
-	err := validateWrite(ctx, req, cfg, false, result, preview)
+	err := validateWrite(ctx, req, cfg, false, result, preview, budget)
 	return result, err
 }
 
-func validateWrite(ctx context.Context, req apiv0.ServerJSON, cfg *config.Config, skipRegistryValidation bool, report *ValidationResult, preview bool) error {
+func validateWrite(ctx context.Context, req apiv0.ServerJSON, cfg *config.Config, skipRegistryValidation bool, report *ValidationResult, preview bool, budget egress.Budget) error {
 	opts := ValidationOptions{}.WithConfig(cfg)
 	if skipRegistryValidation {
 		opts.EnableRegistryValidation = false
@@ -844,12 +846,12 @@ func validateWrite(ctx context.Context, req apiv0.ServerJSON, cfg *config.Config
 	if report != nil {
 		report.Online = true
 	}
-	return validateRegistryRequest(ctx, req, cfg, preflight, report, preview)
+	return validateRegistryRequest(ctx, req, cfg, preflight, report, preview, budget)
 }
 
 // Keep independent results until all checks finish. Malware takes precedence
 // over ownership failures, regardless of which provider responds first.
-func validateRegistryRequest(ctx context.Context, req apiv0.ServerJSON, cfg *config.Config, plan writePreflight, report *ValidationResult, preview bool) error {
+func validateRegistryRequest(ctx context.Context, req apiv0.ServerJSON, cfg *config.Config, plan writePreflight, report *ValidationResult, preview bool, budget egress.Budget) error {
 	remoteCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	remote := make(chan error, 1)
@@ -860,7 +862,7 @@ func validateRegistryRequest(ctx context.Context, req apiv0.ServerJSON, cfg *con
 	var extra <-chan *ValidationResult
 	var packages *ValidationResult
 	if report != nil {
-		extra = publicationProbes(remoteCtx, req, cfg, preview)
+		extra = publicationProbes(remoteCtx, req, cfg, preview, budget)
 		packages = &ValidationResult{Valid: true}
 	}
 	pkgErr := validateRegistryOwnership(ctx, req, plan.ownershipIndices, packages)

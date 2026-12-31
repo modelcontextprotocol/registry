@@ -479,6 +479,61 @@ def show_coverage(plan, details):
     print("Use --details for evidence and proposed actions. This command never applies changes.")
 
 
+def protected_alternative_report(plan):
+    """Project the signed plan onto public listing identifiers and boolean checks.
+
+    Never serialize the raw proof, credentials or the verification response.
+    """
+    verification = plan.get("verification") or {}
+    verified = {row["id"]: row for row in verification.get("decisions", [])}
+    coverage = plan.get("coverage") or {}
+    blocked = (plan.get("safety") or {}).get("blocked") or {}
+    updates = {u["issue"]: u["state"] for u in plan.get("coverageUpdates", [])}
+    # Match the checked revision and exact pin. A version can have several issues.
+    issues = {}
+    for i, issue in enumerate(coverage.get("issues", [])):
+        key = tuple(issue.get(k) for k in ("server", "version", "registryType", "identifier",
+                                           "pin", "reason", "updatedAt"))
+        issues[key] = (i, issue) if key not in issues else (None, {})
+    rows = []
+    for decision in plan.get("decisions", []):
+        check = verified.get(decision["id"], {})
+        proof = decision.get("oauthPreview") or {}
+        if not proof and 401 not in check.get("hostedStatus", []):
+            continue
+        evidence = proof.get("evidence", {})
+        checks = {"discovery": bool(evidence.get("discovery")),
+                  "publisher": evidence.get("publisher") is True,
+                  "continuity": evidence.get("continuity") is True,
+                  "repeated": proof.get("repeated") is True,
+                  "authenticated": evidence.get("authenticated") is True}
+        finding = decision["evidence"]
+        key = tuple(finding.get(k) for k in ("server", "version", "registry_type", "package",
+                                             "package_version", "reason")) + (check.get("listingUpdatedAt"),)
+        index, issue = issues.get(key, (None, {}))
+        valid = (all(key) and issue.get("recommendation") == "review-alternatives"
+                 and not issue.get("onlyOption") and finding["registry_type"] not in blocked
+                 and index not in updates and not (coverage.get("omitted") or plan.get("existenceUnknown"))
+                 and plan.get("coverageComplete") and decision.get("observed") and verification.get("runId")
+                 and plan.get("observedAt") and verification.get("observedAt") == plan["observedAt"]
+                 and check.get("server") == finding["server"] and check.get("version") == finding["version"]
+                 and not (plan.get("paused") or verification.get("paused") or decision.get("requiresApproval"))
+                 and decision.get("recommendation") == "would-remove-reference"
+                 and check.get("revision") == decision["revision"] and check.get("hostedStatus") == [401]
+                 and check.get("recommendation") == "review" and check.get("removalRevision")
+                 and not (check.get("actionId") or check.get("deferred")))
+        recommendation = "would-remove-reference" if valid and all(checks.values()) else "review"
+        if updates.get(index) in ("held", "reference-removed"):
+            recommendation = "resolved"
+        if not (type(decision["id"]) is int and isinstance(finding["server"], str)
+                and isinstance(finding["version"], str)):
+            raise ValueError("Invalid listing identifiers in protected alternative report")
+        rows.append({"id": decision["id"], "server": finding["server"], "version": finding["version"],
+                     "checks": checks, "recommendation": recommendation})
+    return {"previewOnly": True, "runId": verification.get("runId"), "observedAt": plan.get("observedAt"),
+            "decisions": rows}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -494,6 +549,7 @@ def main():
                        help="Test one matching tagged CLI in an offline sandbox. Never applies changes.")
     commands.add_parser("image-preview", help="Preview Docker tag cleanup and later admin actions without applying changes")
     commands.add_parser("bundle-preview", help="Preview MCPB cleanup by listing version without applying changes")
+    commands.add_parser("oauth-preview", help="Inspect protected hosted alternatives without applying changes")
     commands.add_parser("automation-preview", help="Read the last automatic sweep plan without syncing or applying it")
     approve = commands.add_parser("automation-approve", help="Preview selected verified actions or apply an exact preview")
     approve.add_argument("--run", type=int, required=True, help="Latest signed run ID")
@@ -631,6 +687,9 @@ def main():
     elif args.command in ("bundle-preview", "image-preview"):
         kind = "oci" if args.command == "image-preview" else "mcpb"
         print(json.dumps(artifact_preview(api(url, token, "sweep-preview"), kind), indent=2))
+    elif args.command == "oauth-preview":
+        plan = api(url, token, "sweep-preview")
+        print(json.dumps(protected_alternative_report(plan), indent=2))
     elif args.command == "automation-preview":
         print(json.dumps(api(url, token, "sweep-preview"), indent=2))
     elif args.command == "summary":

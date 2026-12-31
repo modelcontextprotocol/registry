@@ -17,7 +17,7 @@ import (
 
 // ProbeWebsite uses the same pinned public HTTPS transport as MCP discovery.
 // RoundTrip sends a single anonymous GET, with no redirects or linked requests.
-func ProbeWebsite(ctx context.Context, raw string) malware.WebsiteResult {
+func (s *SweepProbes) ProbeWebsite(ctx context.Context, raw string) malware.WebsiteResult {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	tr := hostedTransport(ctx, raw, net.DefaultResolver.LookupNetIP, (&net.Dialer{}).DialContext)
@@ -25,7 +25,7 @@ func ProbeWebsite(ctx context.Context, raw string) malware.WebsiteResult {
 		return malware.WebsiteResult{Check: malware.WebsiteUnchecked, Status: 0}
 	}
 	defer tr.CloseIdleConnections()
-	return checkWebsite(ctx, tr, raw)
+	return checkWebsite(ctx, s.guard(tr), raw)
 }
 
 func checkWebsite(ctx context.Context, tr http.RoundTripper, raw string) malware.WebsiteResult {

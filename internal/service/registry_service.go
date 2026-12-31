@@ -12,6 +12,7 @@ import (
 
 	"github.com/modelcontextprotocol/registry/internal/config"
 	"github.com/modelcontextprotocol/registry/internal/database"
+	"github.com/modelcontextprotocol/registry/internal/egress"
 	"github.com/modelcontextprotocol/registry/internal/validators"
 	apiv0 "github.com/modelcontextprotocol/registry/pkg/api/v0"
 	"github.com/modelcontextprotocol/registry/pkg/model"
@@ -234,7 +235,8 @@ func (s *registryServiceImpl) checkPublication(ctx context.Context, req apiv0.Se
 			}}, err
 		}
 	}
-	return validators.ValidatePublication(ctx, req, cfg, preview)
+	budget, _ := s.db.(egress.Budget)
+	return validators.ValidatePublication(ctx, req, cfg, preview, budget)
 }
 
 func (s *registryServiceImpl) CreateServer(ctx context.Context, req *apiv0.ServerJSON) (result *PublicationResult, err error) {

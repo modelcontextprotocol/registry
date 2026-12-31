@@ -38,6 +38,7 @@ type SweepPreview struct {
 }
 
 type SweepDecision struct {
+	OAuth *OAuthPreview `json:"oauthPreview,omitempty"`
 	// Index into the signed coverage snapshot, never an enforcement input.
 	SetupIssue       *int            `json:"setupIssue,omitempty"`
 	RequiresApproval bool            `json:"requiresApproval,omitempty"`
@@ -241,6 +242,7 @@ func buildPreview(s malware.Submission, prior *SweepPreview, open []previewRow) 
 		p.PreviousAt = &prior.ObservedAt
 	}
 	previous := priorCandidates(prior, s.ObservedAt)
+	priorOAuth := previousOAuth(prior)
 	type target struct{ server, version string }
 	current := map[target][]malware.Finding{}
 	for _, f := range s.Entries {
@@ -263,6 +265,9 @@ func buildPreview(s malware.Submission, prior *SweepPreview, open []previewRow) 
 		repeated := prior != nil && previous[r.ID] == r.Revision && r.UpdatedAt != nil && !r.UpdatedAt.After(prior.ObservedAt)
 		d.Recommendation, d.Reason = r.recommend(d.Observed, p.CoverageComplete, repeated, len(matches), p.Coverage)
 		d.SetupIssue = r.setupIssue(d, len(matches), s.Coverage)
+		if len(s.OAuth) > 0 && (d.Recommendation == wait || d.Recommendation == wouldRemove) {
+			d.OAuth = r.oauthPreview(s, priorOAuth[d.ID], repeated)
+		}
 		p.Counts[d.Recommendation]++
 		p.Decisions = append(p.Decisions, d)
 	}

@@ -45,7 +45,7 @@ func TestWebsiteSetupHints(t *testing.T) {
 		require.Equal(t, 1, calls)
 	}
 	for _, raw := range []string{"http://example.org", "https://127.0.0.1/", "https://example.org/?token=test", "https://user@example.com", "https://metadata.google.internal"} {
-		result := ProbeWebsite(t.Context(), raw)
+		result := new(SweepProbes).ProbeWebsite(t.Context(), raw)
 		require.Equal(t, malware.WebsiteUnchecked, result.Check)
 		require.Zero(t, result.Status)
 	}

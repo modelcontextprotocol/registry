@@ -1271,24 +1271,44 @@ across versions of each project. These checks cannot trigger automatic changes
 or pause unrelated actions. A repeat delivery may finish an incomplete
 verification but cannot overwrite an existing result or a newer snapshot.
 
-The signed sweep checks hosted alternatives automatically when the ecosystem
-preview finds a missing package or release on an active listing. It considers
-the first four remotes per listing and probes each eligible Streamable HTTP URL
-once per run. It starts at most two handshakes per second, serially, with limits
-of 64 per host and 128 overall. A 429 or 5xx stops further probes of that host.
+Publishing and authenticated online validation use a shared PostgreSQL
+budget for optional website and hosted MCP checks. Migration 036 adds the
+reservation table. Admission uses READ COMMITTED even when the database
+has a different default. Website GET and MCP POST reservations for the same
+URL are independent and count against the same quotas. See the
+[limits and cooldowns](../docs/administration/admin-operations.md#outbound-limits-for-hosted-endpoints-and-websites).
+
+The signed comprehensive sweep has a separate allowance. When the ecosystem
+preview finds a missing package or release on an active listing, the sweep
+considers the first four remotes and checks each eligible Streamable HTTP
+URL once per run. It starts up to two anonymous handshakes per second,
+serially, with up to 128 attempts overall. Each handshake can use three
+HTTP requests. Hosted discovery, setup websites and OAuth checks together
+allow up to 64 HTTP requests per hostname and 64 per pinned IP per run.
+A throttle or 5xx stops requests to both for the rest of the run.
 Probe order changes every eight hours. The job logs aggregate counts under
-`REGISTRY_SWEEP_HOSTED`. It allows up to two minutes
-for discovery and reserves the final 15 seconds of its deadline for reporting.
-Unvisited endpoints remain unverified.
+`REGISTRY_SWEEP_HOSTED`. It allows up to two minutes for discovery and
+reserves the final 15 seconds of its deadline for reporting. Unvisited
+endpoints remain unverified.
 
 Discovery requires successful initialization, an accepted initialized notification
 and a nonempty tool list with object input schemas. The sweep never calls a tool.
 Each handshake has six seconds. Only HTTPS URLs with DNS names on port 443 are
 eligible. The sweep rejects mixed public and private DNS answers, pins one public
-IP for all requests, verifies TLS for the original hostname and sends no credentials,
-cookies or listing headers. Redirects, query strings, percent escapes, fragments
+IP for the handshake and verifies TLS for the original hostname. Ordinary
+discovery sends no credentials, cookies or listing headers. Redirects, query strings, percent escapes, fragments
 and URL templates are ineligible. JSON and SSE responses are limited to 1 MiB per RPC.
 Session IDs stay in memory for the handshake.
+
+The [OAuth preview](../docs/administration/admin-operations.md#preview-hosted-alternatives-that-require-oauth)
+can collect additional evidence after a 401. It is read-only and defaults to
+anonymous metadata discovery. No grant file is provisioned by this deployment.
+For authenticated discovery, mount a read-only secret and set
+`MCP_REGISTRY_SWEEP_OAUTH_GRANTS_FILE` only on the comprehensive worker.
+Keep the secret and its path out of the API and the shared environment used
+by the 30-minute malware job. Supply a fresh, resource-scoped token for each
+of two consecutive sweeps. The worker accepts at most one hour of remaining
+grant lifetime for a token and cannot refresh it between eight-hour runs.
 
 After hosted discovery, the signed sweep samples setup websites on active versions.
 It prioritizes sites associated with current malware hits. The next six slots
@@ -1299,7 +1319,8 @@ confirm a missing release.
 For a GitHub repository root the probe reads the default branch’s `README.md`
 from `raw.githubusercontent.com`. It makes one anonymous GET using the public
 HTTPS and DNS safeguards, follows no redirects or links, runs no scripts, and
-reads up to 256 KiB of HTML, Markdown or plain text. The API makes no website requests.
+reads up to 256 KiB of HTML, Markdown or plain text. The admin preview
+reads the recorded evidence without making additional website requests.
 
 The sweep allows 30 seconds in total, reserving six for OSV. It allows four
 seconds per page, one request per second, four per host and 16 per run. It stops

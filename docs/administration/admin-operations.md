@@ -243,6 +243,115 @@ Checksums and MCP discovery do not establish that software is safe to use.
 A failed or inconclusive probe cannot produce a takedown recommendation.
 Review the setup guide before making any separate admin edit.
 
+### Outbound limits for hosted endpoints and websites
+
+Publishing and authenticated online validation share a PostgreSQL budget
+across API replicas. Migration 036 adds the reservation table. The budget
+covers optional MCP discovery and setup page checks. Package ownership,
+malware screening and required address validation remain independent.
+
+| Scope | Maximum reserved HTTP requests per rolling minute |
+| --- | ---: |
+| Hostname across all paths and addresses | 12 |
+| Pinned IP address across all hostnames | 24 |
+| Publisher namespace across servers and versions | 30 |
+| All replicas combined | 120 |
+
+The API reserves three requests for MCP discovery or one for a website
+before contacting the destination. It resolves public HTTPS destinations
+once per probe and charges the IP it will dial. It suppresses another
+probe with the same method, host and path for five minutes across publishers,
+including during the first probe. A website GET and an MCP POST at the
+same URL can both run under the shared quotas. It never shares responses or credentials.
+Reservations contain only fingerprints, counts and times. Subsequent
+admissions prune expired rows.
+
+HTTP 429, 5xx or a Retry-After header starts a cooldown for both the
+hostname and address. A 403, 404 or 410 with zero remaining quota in
+`RateLimit-Remaining` or `X-RateLimit-Remaining` has the same effect.
+The API waits at least one minute and honors longer
+retry hints up to ten minutes. A shared IP can affect unrelated tenants.
+A missed reservation or an unavailable budget leaves the check inconclusive.
+Look for `publication probe deferred` and `budget_error` in the API logs.
+A cooldown write failure logs `publication probe cooldown unavailable`.
+The original reservation still counts against all limits.
+
+The comprehensive sweep uses an independent allowance so publications
+cannot exhaust its checks. Its existing probe limits still apply. MCP,
+website and OAuth requests together can start at most 64 HTTP requests per
+host and 64 per pinned IP per run. A throttle stops both destinations for
+the remainder of the run. Skipped probes cannot verify an installation or
+justify a takedown.
+
+### Preview hosted alternatives that require OAuth
+
+Run `python3 tools/admin/moderation.py oauth-preview` with the usual admin
+credentials to read the latest comprehensive sweep. This command makes one
+admin read. It never imports findings, contacts a publisher or applies edits.
+
+A protected endpoint can return HTTP 401 even when it works. For a broken
+npm or PyPI pin and one streamable HTTP endpoint without custom headers,
+the report shows five checks.
+
+1. The Bearer challenge points to same-origin protected resource metadata.
+   The exact resource, issuer metadata and S256 support agree.
+2. The endpoint matches the publisher's reverse DNS namespace or an operator
+   has verified the publisher and configured an exact grant. GitHub namespaces
+   always need an explicit grant.
+3. Another active version of this server already uses the exact endpoint as
+   its sole remote and has no packages or custom remote headers.
+4. Two consecutive complete sweeps 6–36 hours apart agree on the finding,
+   listing revision, discovery fingerprint and evidence.
+5. An authorized MCP client completed initialization and listed valid tools.
+   The sweep never invokes a tool.
+
+Only a matching, unpaused verification with a package-removal revision and
+all five checks can show `would-remove-reference` in this report. The exact
+package, pin and listing revision must have confirmed coverage. A provider
+block, even one recorded during verification, or a later listing change
+keeps the case in review. A recorded hold or removal of that reference
+appears as `resolved`. This diagnostic cannot authorize automatic edits
+or `automation-approve`. The usual public handshake requirements still apply.
+
+#### Optional publisher grants
+
+By default the sweep has no credentials. Public discovery accepts only
+an issuer under the same registrable domain. To attest to a publisher,
+independently verify it controls the endpoint and trusts the issuer.
+Mount a read-only JSON secret on the comprehensive sweep worker only and
+set `MCP_REGISTRY_SWEEP_OAUTH_GRANTS_FILE` to its path. This expired example
+illustrates a publisher binding without credentials.
+
+```json
+[
+  {
+    "server": "io.github.example/demo",
+    "endpoint": "https://mcp.example.com/",
+    "issuer": "https://login.example.com",
+    "expiresAt": "2020-01-01T00:00:00Z"
+  }
+]
+```
+
+An optional `token` must be a dedicated bearer token scoped to discovery on
+that exact resource. Set `expiresAt` within one hour and no later than token
+expiry. Never supply registry credentials or personal tokens. The worker
+does not acquire or refresh tokens. Rotate the secret before each sweep.
+One short-lived grant cannot cover two qualifying observations.
+The worker sends a token only on MCP requests to
+the granted URL. Metadata requests are anonymous. The signed OAuth evidence
+contains a fingerprint and check results, never tokens or tool contents.
+
+The signed comprehensive sweep shares checks across versions of a server
+and caps extra work at eight server and endpoint pairs, eight seconds and
+16 HTTP requests total. It starts at most two requests per second and
+allows up to six per hostname and six per pinned IP across aliases.
+The worker interleaves endpoints with eligible operator grants and public
+discovery. It keeps the order stable for two scheduled observations, then
+rotates priority to give later candidates a turn. Throttling stops further
+requests to that host and IP. A timeout, missing evidence or exhausted
+budget cannot justify an edit.
+
 ### Preview missing container tags
 
 Run `python3 tools/admin/moderation.py image-preview` with the same admin credentials as

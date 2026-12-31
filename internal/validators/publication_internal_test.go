@@ -92,13 +92,13 @@ func TestPublicationFailureSkipsAdvisoryProbes(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			publish, err := ValidatePublication(t.Context(), tc.req, cfg, false)
+			publish, err := ValidatePublication(t.Context(), tc.req, cfg, false, nil)
 			require.Error(t, err)
 			require.False(t, publish.Valid)
 			require.Len(t, publish.Issues, 1)
 			require.Equal(t, tc.path, publish.Issues[0].Path)
 
-			preview, err := ValidatePublication(t.Context(), tc.req, cfg, true)
+			preview, err := ValidatePublication(t.Context(), tc.req, cfg, true, nil)
 			require.Error(t, err)
 			require.False(t, preview.Valid)
 			require.Greater(t, len(preview.Issues), 1)
@@ -245,7 +245,7 @@ func TestPublishWaitsForRequiredAddressCheck(t *testing.T) {
 		req := apiv0.ServerJSON{Name: "com.example/demo", Version: "1.0.0",
 			Remotes: []model.Transport{{Type: model.TransportTypeStreamableHTTP, URL: "https://service.example/mcp?demo=1"}}}
 		start := time.Now()
-		got, err := ValidatePublication(t.Context(), req, &config.Config{EnableRegistryValidation: true}, false)
+		got, err := ValidatePublication(t.Context(), req, &config.Config{EnableRegistryValidation: true}, false, nil)
 		require.Error(t, err)
 		require.Equal(t, time.Second, time.Since(start))
 		require.False(t, got.Valid)
