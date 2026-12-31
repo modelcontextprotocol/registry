@@ -58,6 +58,23 @@ class SweepCommandsTest(unittest.TestCase):
                 mod.main()
                 api.assert_called_once_with(mod.PROD, "test", "endpoint-mode", body)
 
+    def test_protected_report_excludes_raw_evidence(self):
+        proof = {"evidence": {"discovery": "d" * 64, "token": "private-fixture",
+                              "issuer": "https://issuer.example.com/", "publisher": "not-a-boolean"}}
+        plan = {"decisions": [dict(finding(1), oauthPreview=proof)],
+                "verification": {"decisions": [{"id": 1, "reason": "internal reason"}]}}
+        with patch.object(mod, "api", return_value=plan), \
+             patch("sys.argv", ["cli", "oauth-preview"]), \
+             patch.dict("os.environ", REGISTRY_TOKEN="registry-fixture", REGISTRY_URL=mod.PROD), \
+             redirect_stdout(io.StringIO()) as out:
+            mod.main()
+        for value in ("d" * 64, "private-fixture", "registry-fixture", "issuer.example.com",
+                      "internal reason", "not-a-boolean"):
+            self.assertNotIn(value, out.getvalue())
+        self.assertEqual(json.loads(out.getvalue())["decisions"][0]["checks"],
+                         dict(discovery=True, publisher=False, authenticated=False,
+                              continuity=False, repeated=False))
+
     def test_oauth_preview_requires_all_signals_and_never_applies(self):
         evidence = {"discovery": "a" * 64, "publisher": True, "continuity": True, "authenticated": True}
         row = dict(finding(1), observed=True, recommendation="would-remove-reference",
@@ -89,14 +106,14 @@ class SweepCommandsTest(unittest.TestCase):
                 (issue, "identifier", "another"), (issue, "onlyOption", True),
                 (row, "requiresApproval", True), (check, "removalRevision", None)]:
             with patch.dict(obj, {key: value}):
-                self.assertEqual(mod.oauth_preview(plan)["decisions"][0]["recommendation"], "review", key)
+                self.assertEqual(mod.protected_alternative_report(plan)["decisions"][0]["recommendation"], "review", key)
         for state, expected in [("changed", "review"), ("held", "resolved"), ("reference-removed", "resolved")]:
             with patch.dict(plan, coverageUpdates=[{"issue": 1, "state": state}]):
-                self.assertEqual(mod.oauth_preview(plan)["decisions"][0]["recommendation"], expected)
+                self.assertEqual(mod.protected_alternative_report(plan)["decisions"][0]["recommendation"], expected)
         with patch.dict(plan, coverageUpdates=[{"issue": 0, "state": "changed"}], safety={"blocked": {"pypi": "timeout"}}):
-            self.assertEqual(mod.oauth_preview(plan)["decisions"][0]["recommendation"], "would-remove-reference")
+            self.assertEqual(mod.protected_alternative_report(plan)["decisions"][0]["recommendation"], "would-remove-reference")
         del row["oauthPreview"]
-        self.assertEqual(mod.oauth_preview(plan)["decisions"][0]["recommendation"], "review")
+        self.assertEqual(mod.protected_alternative_report(plan)["decisions"][0]["recommendation"], "review")
 
     def test_repository_preview_filters_observed(self):
         plan = {"observedAt": "now", "repositories": {"checks": [

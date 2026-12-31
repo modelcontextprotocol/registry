@@ -479,8 +479,11 @@ def show_coverage(plan, details):
     print("Use --details for evidence and proposed actions. This command never applies changes.")
 
 
-def oauth_preview(plan):
-    """Report only. Never convert a protected remote into an anonymous MCP success."""
+def protected_alternative_report(plan):
+    """Project the signed plan onto public listing identifiers and boolean checks.
+
+    Never serialize the raw proof, credentials or the verification response.
+    """
     verification = plan.get("verification") or {}
     verified = {row["id"]: row for row in verification.get("decisions", [])}
     coverage = plan.get("coverage") or {}
@@ -522,6 +525,9 @@ def oauth_preview(plan):
         recommendation = "would-remove-reference" if valid and all(checks.values()) else "review"
         if updates.get(index) in ("held", "reference-removed"):
             recommendation = "resolved"
+        if not (type(decision["id"]) is int and isinstance(finding["server"], str)
+                and isinstance(finding["version"], str)):
+            raise ValueError("Invalid listing identifiers in protected alternative report")
         rows.append({"id": decision["id"], "server": finding["server"], "version": finding["version"],
                      "checks": checks, "recommendation": recommendation})
     return {"previewOnly": True, "runId": verification.get("runId"), "observedAt": plan.get("observedAt"),
@@ -682,7 +688,8 @@ def main():
         kind = "oci" if args.command == "image-preview" else "mcpb"
         print(json.dumps(artifact_preview(api(url, token, "sweep-preview"), kind), indent=2))
     elif args.command == "oauth-preview":
-        print(json.dumps(oauth_preview(api(url, token, "sweep-preview")), indent=2))
+        plan = api(url, token, "sweep-preview")
+        print(json.dumps(protected_alternative_report(plan), indent=2))
     elif args.command == "automation-preview":
         print(json.dumps(api(url, token, "sweep-preview"), indent=2))
     elif args.command == "summary":
