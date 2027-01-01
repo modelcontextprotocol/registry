@@ -15,6 +15,18 @@ func TestConvertJSONPointerToBracketNotation(t *testing.T) {
 		description    string
 	}{
 		{
+			name:           "escaped key in a metadata map",
+			jsonPointer:    "/_meta/io.example.2026~1weather/0/region~0name",
+			expectedOutput: "_meta.io.example.2026/weather[0].region~name",
+			description:    "Only slash-delimited tokens can be array indices",
+		},
+		{
+			name:           "literal escape sequence",
+			jsonPointer:    "/properties/a~01b",
+			expectedOutput: "properties.a~1b",
+			description:    "Decode an escaped tilde only once",
+		},
+		{
 			name:           "single array index in middle",
 			jsonPointer:    "/packages/0/transport",
 			expectedOutput: "packages[0].transport",
