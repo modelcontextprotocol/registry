@@ -16,6 +16,7 @@ import (
 // Keep opaque identity history separately from consecutive negative proofs.
 // A missed sample breaks confirmation but must not erase the last owner.
 type repoBaseline struct {
+	RiskAt      int64  `json:"riskAt,omitempty"`
 	Canonical   string `json:"canonical,omitempty"`
 	Identity    string `json:"id,omitempty"`
 	Owner       string `json:"owner,omitempty"`
@@ -49,11 +50,15 @@ func (h repositoryHistory) compare(o *malware.RepositoryCheck, at time.Time) {
 	case o.Visible():
 		switch {
 		case prev.Identity != "" && o.Identity != "" && prev.Identity != o.Identity:
-			o.Change = "identity-changed"
+			o.Change = repoIdentityChanged
 		case prev.Owner != "" && o.Owner != "" && prev.Owner != o.Owner:
 			o.Change = "owner-changed"
 		case o.Canonical != "" && o.Canonical != o.Identifier && prev.Canonical != o.Canonical:
 			o.Change = "renamed-or-transferred"
+			owner, _, _ := strings.Cut(o.Identifier, "/")
+			if !strings.HasPrefix(o.Canonical, owner+"/") {
+				o.Change = "owner-transfer"
+			}
 		case prev.Unavailable:
 			o.Change = "reappeared"
 		}
@@ -107,7 +112,7 @@ func inspectAlternatives(o *malware.RepositoryCheck, l apiv0.ServerJSON, latest 
 			}
 		}
 	}
-	if !o.Confirmed || o.Change != "" || o.State != "publicly-unavailable" {
+	if !o.Confirmed || o.Change != "" || o.State != repoPublicMissing {
 		return
 	}
 	// No website or unverified fallback may silently be dropped.
@@ -132,7 +137,7 @@ func currentRepository(o malware.RepositoryCheck, l apiv0.ServerJSON) bool {
 }
 
 func repeatRepository(before, o malware.RepositoryCheck) bool {
-	return o.State == "publicly-unavailable" && before.State == o.State && before.UpdatedAt.Equal(o.UpdatedAt) &&
+	return o.State == repoPublicMissing && before.State == o.State && before.UpdatedAt.Equal(o.UpdatedAt) &&
 		before.ManifestStatus == o.ManifestStatus && before.RepositoryStatus == o.RepositoryStatus &&
 		before.Corroborated && o.Corroborated && o.RepositoryStatus == 404 &&
 		(o.Kind != model.RegistryTypeOCI || o.ManifestStatus == 404)
@@ -163,8 +168,11 @@ func reviewRepositories(ctx context.Context, tx pgx.Tx, s malware.Submission, pr
 			continue
 		}
 		o.Recommendation = review
-		if r.Complete {
+		if r.Complete && !s.Safety.BlocksObservation(malware.Observation{RegistryType: o.Kind, Identifier: o.Identifier}) {
 			h.compare(o, s.ObservedAt)
+			if o.Kind == githubSource && o.Visible() && !o.MatchesSourceID(l.Repository.ID) {
+				o.Change = repoIdentityChanged
+			}
 			before, ok := prev[[3]string{o.Server, o.Version, o.Key()}]
 			o.Confirmed = ok && repeatRepository(before, *o)
 			inspectAlternatives(o, l, latest, s.Hosted)
@@ -179,8 +187,12 @@ func reviewRepositories(ctx context.Context, tx pgx.Tx, s malware.Submission, pr
 	return rows.Err()
 }
 
-func reconcileRepositories(ctx context.Context, tx pgx.Tx, s malware.Submission, prior *SweepPreview) *malware.RepositoryReport {
+func reconcileRepositories(ctx context.Context, tx pgx.Tx, s malware.Submission, prior, plan *SweepPreview) *malware.RepositoryReport {
 	if s.Repositories == nil {
+		if plan.CoverageComplete && plan.ExistenceUnknown == 0 && plan.Coverage != nil && plan.Coverage.Omitted == 0 && len(plan.Paused) == 0 {
+			plan.FollowUp = &RepositoryFollowUp{PreviewOnly: true}
+			plan.FollowUp.packageNotices(plan)
+		}
 		return nil
 	}
 	err := pgx.BeginFunc(ctx, tx, func(inner pgx.Tx) error {
@@ -193,24 +205,35 @@ func reconcileRepositories(ctx context.Context, tx pgx.Tx, s malware.Submission,
 				delete(h, k)
 			}
 		}
-		if len(s.Repositories.Checks) == 0 {
-			return nil
-		}
+		plan.Repositories = s.Repositories
 		if err := reviewRepositories(ctx, inner, s, prior, h); err != nil {
 			return err
 		}
-		_, err := inner.Exec(ctx, "UPDATE sweep_preview SET repository_history=$1", h)
+		follow, err := repositoryFollowUp(ctx, inner, plan, prior, h)
+		if err != nil {
+			return err
+		}
+		plan.FollowUp = follow
+		_, err = inner.Exec(ctx, "UPDATE sweep_preview SET repository_history=$1", h)
 		return err
 	})
 	if err != nil {
+		plan.FollowUp = nil
 		slog.WarnContext(ctx, "repository preview unavailable")
 		return nil
 	}
 	return s.Repositories
 }
 
-func notifyRepositories(ctx context.Context, r *malware.RepositoryReport) {
-	if r != nil && r.Changes > 0 {
+func notifyRepositories(ctx context.Context, r *malware.RepositoryReport, follow *RepositoryFollowUp) {
+	if r == nil {
+		return
+	}
+	if follow != nil && len(follow.Escalations) > 0 {
+		slog.WarnContext(ctx, "REGISTRY_MODERATION_EXCEPTION", "reason", "repository ownership or identity requires security review (preview)", "count", len(follow.Escalations), "repository_changes", r.Changes)
+		return
+	}
+	if r.Changes > 0 {
 		slog.WarnContext(ctx, "REGISTRY_MODERATION_EXCEPTION", "reason", "repository identity or availability change (preview)", "count", r.Changes)
 	}
 }

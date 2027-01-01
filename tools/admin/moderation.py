@@ -634,7 +634,9 @@ def main():
         report = plan.get("repositories")
         if report:
             report["checks"] = [c for c in report.get("checks", []) if c.get("recommendation") != "observed"]
-        print(json.dumps({"observedAt": plan["observedAt"], "previewOnly": True, "repositories": report}, indent=2))
+        print(json.dumps({"observedAt": plan["observedAt"], "previewOnly": True,
+                          "paused": plan.get("paused", []), "repositories": report,
+                          "followUp": plan.get("repositoryFollowUp")}, indent=2))
     elif args.command == "endpoint-preview":
         body = {"server": args.server, "version": args.version, "remoteIndex": args.remote_index,
                 "incident": args.incident, "days": args.days, "reason": args.reason.strip()}

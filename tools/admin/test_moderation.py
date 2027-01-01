@@ -116,7 +116,9 @@ class SweepCommandsTest(unittest.TestCase):
         self.assertEqual(mod.protected_alternative_report(plan)["decisions"][0]["recommendation"], "review")
 
     def test_repository_preview_filters_observed(self):
-        plan = {"observedAt": "now", "repositories": {"checks": [
+        follow = {"migrations": [{"recommendation": "would-deprecate"}],
+                  "escalations": [{"reason": "owner-changed"}], "notices": []}
+        plan = {"observedAt": "now", "repositoryFollowUp": follow, "repositories": {"checks": [
             {"recommendation": "review"}, {"recommendation": "observed"}]}}
         with patch.object(mod, "api", return_value=plan) as api, \
              patch("sys.argv", ["cli", "repository-preview"]), \
@@ -127,6 +129,7 @@ class SweepCommandsTest(unittest.TestCase):
             report = json.loads(out.getvalue())
             self.assertTrue(report["previewOnly"])
             self.assertEqual(report["repositories"]["checks"], [{"recommendation": "review"}])
+            self.assertEqual(report["followUp"], follow)
 
     def test_approval_is_explicit_and_never_switches_rules(self):
         cmd = ["cli", "automation-approve", "--run", "15", "42", "43"]

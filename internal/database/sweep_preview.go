@@ -16,6 +16,7 @@ import (
 // SweepPreview is a point-in-time recommendation. It cannot be submitted
 // as a review, listing edit or takedown.
 type SweepPreview struct {
+	FollowUp         *RepositoryFollowUp       `json:"repositoryFollowUp,omitempty"`
 	OSVOnly          bool                      `json:"osvOnly,omitempty"`
 	Safety           *malware.SweepSafety      `json:"safety,omitempty"`
 	Repositories     *malware.RepositoryReport `json:"repositories,omitempty"`
@@ -86,6 +87,7 @@ func (db *PostgreSQL) RecordSweep(ctx context.Context, s malware.Submission) err
 	var recovered []int64
 	var endpoints *EndpointSummary
 	var repositories *malware.RepositoryReport
+	var followUp *RepositoryFollowUp
 	err := db.InTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		var prior *SweepPreview
 		updateImages := s.Coverage != nil && !s.Coverage.DigestsOmitted && s.Complete
@@ -137,7 +139,8 @@ func (db *PostgreSQL) RecordSweep(ctx context.Context, s malware.Submission) err
 		}
 		endpoints = reconcileEndpoints(ctx, tx, s)
 		plan.Endpoints = endpoints
-		repositories = reconcileRepositories(ctx, tx, s, prior)
+		repositories = reconcileRepositories(ctx, tx, s, prior, &plan)
+		followUp = plan.FollowUp
 		plan.Repositories = repositories
 		if updateImages {
 			plan.Coverage.CompareImages(before, s.ImageDigests)
@@ -152,7 +155,7 @@ func (db *PostgreSQL) RecordSweep(ctx context.Context, s malware.Submission) err
 			slog.WarnContext(ctx, "REGISTRY_MODERATION_EXCEPTION", "reason", "possible recovery, review before undo", "action_ids", recovered)
 		}
 		endpoints.notify(ctx)
-		notifyRepositories(ctx, repositories)
+		notifyRepositories(ctx, repositories, followUp)
 	}
 	return err
 }

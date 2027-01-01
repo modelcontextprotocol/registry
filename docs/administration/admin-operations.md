@@ -97,6 +97,15 @@ Run `./tools/admin/moderation.py repository-preview` to see the latest exception
 
 The signed report is capped at 512 repository rows and 64 retry hints. Check `imageInconclusive` and `omitted` before interpreting the sample. Incomplete evidence interrupts confirmation. The eight-hour schedule is unchanged.
 
+### Review repository moves and publisher notices
+
+Run `./tools/admin/moderation.py repository-preview` and inspect `followUp`. These previews have no action IDs. They cannot change a listing or block publication.
+
+- **Migrations.** When a sampled GitHub source redirects to another listed source, the sweep tries to check both within the same request budget. Both server names must match the repository paths under the same GitHub namespace. The repository and owner IDs must agree. The destination must have a newer active latest version. Subfolders, conflicting IDs and more than 20 active original versions disqualify the proposal.
+- **Deprecation preview.** Inspect `migrations[].versions`, `replacement` and `statusMessage`. A verified installation option other than MCPB is required to progress from `review` to `wait`. Two consecutive complete samples 6–36 hours apart with unchanged versions can yield `would-deprecate`. Verify publisher intent independently before using the admin status workflow for each original version. Leave the replacement versions untouched.
+- **Security review.** Inspect `escalations` for ownership transfers, changed identities and conflicts with a namespace binding. These trigger a moderation warning and suppress migration proposals while the risk remains in the repository history.
+- **Publisher notices.** Review `notices` and `omittedNotices`. The preview retains up to 100 notices about repeated availability failures, moves and possible migrations. Authenticated online validation can show up to five warnings for the same server while the affected versions remain active and unchanged. Notices expire with the next comprehensive report or after 36 hours, whichever comes first. No email or webhook is sent.
+
 ### Sweep summary
 
 Run `./tools/admin/moderation.py summary` with the same credentials as `queue`. It imports hosted reports, prints the latest sweep time and coverage, and compares it with the most recent review decision by any moderator in that registry. `sweepSinceLastReview` is null before the first decision. A partial sweep or unanswered package checks are visible in `coverageComplete` and `existenceUnknown`.
