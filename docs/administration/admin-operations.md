@@ -164,6 +164,14 @@ just the reference. The MCPB preview groups multiple installation options by lis
 Cargo and NuGet malware releases. Inconclusive checks never authorize cleanup. Review omitted counts before assuming
 the displayed examples cover an entire incident.
 
+### Review missing GitHub bundles during widespread failures
+
+When at least 50 sampled GitHub repositories have missing downloads and their share exceeds 10%, normal bundle confirmation stops. The `bundle-preview` command can still show a potential hold marked `outagePreview`. These observations remain in the waiting totals and produce no findings, publisher notices or automatic actions.
+
+This preview requires a majority of healthy repositories, at most 10% unknown results, two successful download controls and a successful GitHub API control. The sweep checks repositories with a sole installation option within the existing metadata budget. It prioritizes repositories shared by multiple versions for half the sample and rotates both groups across pairs of sweeps. Throttling, low quota or a failed control suppresses the preview. A public repository with a missing release alone does not qualify.
+
+Two consecutive complete reports 6–36 hours apart must agree on the exact listing, missing download and unavailable repository. The registry then rechecks the active listing. A changed listing, another installation option or a different source repository prevents a hold suggestion. A 404 may indicate a private project. Verify public availability again before applying a temporary hold through the admin workflow.
+
 ### Confirm missing npm releases
 
 The registry creates a `missing-release` finding when the same exact npm release is absent

@@ -17,7 +17,8 @@ func artifactGroups(c *malware.Coverage, kind string) [][]int {
 	groups := map[version]int{}
 	var ordered [][]int
 	for i, o := range c.Issues {
-		if o.RegistryType != kind || o.Reason != malware.ReasonMissingRelease || o.Recommendation != "review-alternatives" {
+		preview := kind == model.RegistryTypeMCPB && o.Recommendation == malware.BundleOutageReview
+		if o.RegistryType != kind || o.Reason != malware.ReasonMissingRelease || (!preview && o.Recommendation != "review-alternatives") {
 			continue
 		}
 		key := version{o.Server, o.Version}
@@ -69,6 +70,9 @@ func (v *sweepVerifier) artifactPreview(entry *apiv0.ServerResponse, c *malware.
 		out.ImageIssues = ids
 	} else {
 		out.BundleIssues = ids
+	}
+	if first.Recommendation == malware.BundleOutageReview {
+		return bundleOutagePreview(entry, first, out)
 	}
 	remaining := entry.Server
 	remaining.Packages = nil
@@ -125,5 +129,17 @@ func soleArtifactPreview(entry *apiv0.ServerResponse, first malware.Observation,
 		return out
 	}
 	out.Recommendation, out.Reason = previewHold, "All installation options are confirmed missing bundles"
+	return out
+}
+
+// This preview never removes references or treats an alternative as broken.
+func bundleOutagePreview(entry *apiv0.ServerResponse, o malware.Observation, out database.CoverageCheck) database.CoverageCheck {
+	s := entry.Server
+	if len(out.BundleIssues) == 1 && o.OnlyOption && matchesObservation(entry, o) &&
+		len(s.Packages) == 1 && s.Packages[0].RegistryBaseURL == "" && len(s.Remotes) == 0 && s.WebsiteURL == "" &&
+		(s.Repository == nil || o.MatchesBundleRepository(s.Repository.URL)) {
+		out.Recommendation = previewHold
+		out.Reason = "Preview only. The sole bundle and its repository were unavailable in two sweeps despite healthy GitHub controls."
+	}
 	return out
 }

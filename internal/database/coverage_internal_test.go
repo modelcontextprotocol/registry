@@ -130,3 +130,45 @@ func TestMissingReleaseBacklogDoesNotPauseOtherRules(t *testing.T) {
 	next.routeLargeGroups(&p)
 	require.True(t, next.Decisions[0].RequiresApproval)
 }
+
+func TestBundleOutageNeverEnforces(t *testing.T) {
+	db := NewTestDB(t).(*PostgreSQL)
+	ctx := t.Context()
+	enableCleanup(t, db)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	updated := now.Add(-24 * time.Hour)
+	const id = "https://github.com/acme/demo/releases/download/v1/test.mcpb"
+	l := apiv0.ServerJSON{Name: "org.example/demo", Version: "1", Packages: []model.Package{{RegistryType: "mcpb", Identifier: id}}}
+	_, err := db.CreateServer(ctx, nil, &l, &apiv0.RegistryExtensions{Status: model.StatusActive, UpdatedAt: updated, PublishedAt: updated, StatusChangedAt: updated, IsLatest: true})
+	require.NoError(t, err)
+	for i := range 2 {
+		observed := now.Add(time.Duration(i-1) * 8 * time.Hour)
+		s := malware.Submission{ObservedAt: observed, CheckedPackages: true, Report: malware.Report{Complete: true, Versions: 673, Packages: 673}, Coverage: &malware.Coverage{
+			GitHub:     &malware.BundleHealth{Repositories: 673, Missing: 101, Unknown: 14, Controls: 558},
+			Ecosystems: map[string]*malware.Counts{"mcpb": {Total: 673, Verified: 558, Awaiting: 101, Inconclusive: 14}},
+			Issues:     []malware.Observation{{Server: l.Name, Version: l.Version, RegistryType: "mcpb", Identifier: id, OnlyOption: true, UpdatedAt: updated, Reason: "missing-release", BundleEvidence: "repository-unavailable", Recommendation: wait}},
+		}}
+		require.NoError(t, db.RecordSweep(ctx, s))
+		v := &SweepVerification{ObservedAt: observed}
+		if i == 1 {
+			v.CoverageChecks = []CoverageCheck{{Issue: 0, BundleIssues: []int{0}, Recommendation: wouldHold}}
+		}
+		require.NoError(t, db.SaveSweepVerification(ctx, v, onlyVersion))
+		p, err := db.LatestSweepPreview(ctx)
+		require.NoError(t, err)
+		require.Empty(t, p.Decisions)
+		require.Empty(t, p.FollowUp.Notices)
+		require.Zero(t, p.Verification.Applied)
+		if i == 1 {
+			require.Equal(t, malware.BundleOutageReview, p.Coverage.Issues[0].Recommendation)
+			require.Empty(t, p.imageRule(p.Verification.CoverageChecks[0]))
+			require.Zero(t, p.Verification.CoverageChecks[0].ActionID)
+		}
+	}
+	rows, err := db.ListFindings(ctx, 0, 50, true)
+	require.NoError(t, err)
+	require.Empty(t, rows)
+	var status string
+	require.NoError(t, db.pool.QueryRow(ctx, "SELECT status FROM servers WHERE server_name=$1 AND version=$2", l.Name, l.Version).Scan(&status))
+	require.Equal(t, "active", status)
+}
