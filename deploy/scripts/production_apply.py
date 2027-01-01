@@ -364,6 +364,7 @@ def apply_error_messages(stdout, stderr):
 def apply_failure_category(text):
     text = text.lower()
     categories = {
+        "application-rollout": ("application rollout guard failed",),
         "plan-constraint": ("violates plan", "plan violation", "resource plan", "not allowed by the plan"),
         "field-ownership": ("fieldmanager", "field manager", "conflict"),
         "immutable-field": ("field is immutable", "may not change"),

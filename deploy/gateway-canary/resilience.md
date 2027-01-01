@@ -53,12 +53,22 @@ worker nodes and monitoring pipeline.
 Production prefers to spread the two proxies but can place both on one worker.
 A worker failure or preemption can temporarily take Grafana offline. Check
 worker reservations with `kubectl describe nodes -l registry-role=worker`.
-Allow for old pods draining alongside their replacements even with zero surge.
+
+Grafana uses fixed replicas without an HPA. With `maxSurge: 1` and
+`maxUnavailable: 0`, a replacement must be available before Kubernetes
+drains an old replica. If spare capacity is tight, the rollout can wait.
+Allow for draining pods to keep their reservations until they exit.
 
 | Environment | Fixed replicas | Total requests (CPU, memory, ephemeral storage) | With one full revision draining |
 | --- | ---: | --- | --- |
 | Compact staging | 1 | 100m, 256 MiB, 2 GiB | 200m, 512 MiB, 4 GiB |
 | Production | 2 | 200m, 1 GiB, 4 GiB | 400m, 2 GiB, 8 GiB |
+
+In staging, two production-sized test proxies served all 360 probes without
+adding a worker. A concurrent catalog publisher rollout preempted one proxy,
+and we observed one registry 503 during the overlap. Use the
+[normal deployment order](../README.md#rollout-order) and keep manual proxy
+tests separate from application releases.
 
 1. Set `mcp-registry:gatewayGrafanaPhase` to `prepare`. Check the preview for
    the PriorityClass, one additional protected regional IPv4 reservation and a dedicated

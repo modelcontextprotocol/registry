@@ -85,11 +85,12 @@ func register(ctx *pulumi.Context, provider *kubernetes.Provider, o map[string]a
 	return &result, err
 }
 
-type Addresses struct {
-	Canary, Grafana pulumi.StringOutput
+type DeploymentInputs struct {
+	Canary, Grafana  pulumi.StringOutput
+	ApplicationReady pulumi.ResourceArrayInput
 }
 
-func Deploy(ctx *pulumi.Context, provider *kubernetes.Provider, addresses Addresses, prerequisites ...pulumi.Resource) error {
+func Deploy(ctx *pulumi.Context, provider *kubernetes.Provider, inputs DeploymentInputs, prerequisites ...pulumi.Resource) error {
 	if !Enabled(ctx) {
 		return nil
 	}
@@ -99,7 +100,11 @@ func Deploy(ctx *pulumi.Context, provider *kubernetes.Provider, addresses Addres
 	deps := append([]pulumi.Resource{}, prerequisites...)
 
 	namespace := map[string]any{"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{"name": Namespace}}
-	ns, err := register(ctx, provider, namespace, nil)
+	var options []pulumi.ResourceOption
+	if inputs.ApplicationReady != nil {
+		options = append(options, pulumi.DependsOnInputs(inputs.ApplicationReady))
+	}
+	ns, err := register(ctx, provider, namespace, nil, options...)
 	if err != nil {
 		return err
 	}
@@ -147,7 +152,7 @@ func Deploy(ctx *pulumi.Context, provider *kubernetes.Provider, addresses Addres
 				continue
 			}
 			if o["kind"] == "NginxProxy" && o["metadata"].(map[string]any)["namespace"] == Namespace {
-				o["spec"].(map[string]any)["kubernetes"].(map[string]any)["service"].(map[string]any)["loadBalancerIP"] = addresses.Canary
+				o["spec"].(map[string]any)["kubernetes"].(map[string]any)["service"].(map[string]any)["loadBalancerIP"] = inputs.Canary
 				if Standalone(ctx) {
 					o["spec"].(map[string]any)["kubernetes"].(map[string]any)["service"] = map[string]any{"type": "ClusterIP"}
 				}
@@ -252,7 +257,7 @@ func Deploy(ctx *pulumi.Context, provider *kubernetes.Provider, addresses Addres
 		}
 	}
 	if HandoffEnabled(ctx) {
-		if err := deployHandoff(ctx, provider, addresses.Grafana, deps); err != nil {
+		if err := deployHandoff(ctx, provider, inputs.Grafana, deps); err != nil {
 			return err
 		}
 	}
@@ -260,7 +265,7 @@ func Deploy(ctx *pulumi.Context, provider *kubernetes.Provider, addresses Addres
 		return err
 	}
 	if !Standalone(ctx) {
-		ctx.Export("gatewayCanaryIP", addresses.Canary)
+		ctx.Export("gatewayCanaryIP", inputs.Canary)
 	}
 	if !ProductionStandalone(ctx) {
 		ctx.Export("gatewayCanaryHost", pulumi.String("staging.registry.modelcontextprotocol.io"))

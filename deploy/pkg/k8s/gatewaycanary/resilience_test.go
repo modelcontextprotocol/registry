@@ -44,7 +44,7 @@ func TestGrafanaGatewayPhases(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					return Deploy(ctx, p, Addresses{Canary: pulumi.String("").ToStringOutput(), Grafana: pulumi.String("192.0.2.2").ToStringOutput()})
+					return Deploy(ctx, p, DeploymentInputs{Canary: pulumi.String("").ToStringOutput(), Grafana: pulumi.String("192.0.2.2").ToStringOutput()})
 				}, pulumi.WithMocks("registry", env, m), func(i *pulumi.RunInfo) { i.Config = cfg })
 				if err != nil {
 					t.Fatal(err)
@@ -146,7 +146,7 @@ func assertGrafanaCapacity(t *testing.T, env string, d, priority map[string]any)
 		replicas, memory = 2, "512Mi"
 	}
 	hpa := d["autoscaling"].(map[string]any)
-	if d["replicas"] != replicas || hpa["minReplicas"] != replicas || hpa["maxReplicas"] != replicas {
+	if d["replicas"] != replicas || hpa["enable"] != false || hpa["maxReplicas"] != replicas {
 		t.Fatal("wrong Grafana replica budget", d["replicas"], hpa)
 	}
 	req := d["container"].(map[string]any)["resources"].(map[string]any)["requests"].(map[string]any)
@@ -160,7 +160,10 @@ func assertGrafanaCapacity(t *testing.T, env string, d, priority map[string]any)
 	rollout := patch["strategy"].(map[string]any)["rollingUpdate"].(map[string]any)
 	pod := patch["template"].(map[string]any)["spec"].(map[string]any)
 	spread := pod["topologySpreadConstraints"].([]any)[0].(map[string]any)
-	if rollout["maxSurge"] != float64(0) || spread["whenUnsatisfiable"] != "ScheduleAnyway" ||
+	if rollout["maxSurge"] != float64(1) || rollout["maxUnavailable"] != float64(0) {
+		t.Fatal("Grafana must bring up a replacement before draining a proxy", rollout)
+	}
+	if spread["whenUnsatisfiable"] != "ScheduleAnyway" ||
 		pod["priorityClassName"] != priority["metadata"].(map[string]any)["name"] {
 		t.Fatal("Grafana proxy must fit on spare capacity on a single worker")
 	}

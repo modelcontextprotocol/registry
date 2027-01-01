@@ -62,8 +62,13 @@ func productionImage(conf *config.Config, repository string) (string, error) {
 	return ref + "@" + digest, nil
 }
 
-// DeployMCPRegistry deploys the MCP Registry to the Kubernetes cluster
-func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, environment string, ingressNginx *helm.Chart, pgCluster *apiextensions.CustomResource) (*corev1.Service, error) {
+type RegistryResources struct {
+	Service    *corev1.Service
+	Deployment *v1.Deployment
+}
+
+// DeployMCPRegistry deploys the MCP Registry to the Kubernetes cluster.
+func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, environment string, ingressNginx *helm.Chart, pgCluster *apiextensions.CustomResource) (*RegistryResources, error) {
 	conf := config.New(ctx, "mcp-registry")
 	githubClientId := conf.Require("githubClientId")
 	publicURL := "https://" + environment + ".registry.modelcontextprotocol.io"
@@ -256,7 +261,7 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 	}
 
 	// Create Deployment
-	_, err = v1.NewDeployment(ctx, "mcp-registry", &v1.DeploymentArgs{
+	deployment, err := v1.NewDeployment(ctx, "mcp-registry", &v1.DeploymentArgs{
 		Metadata: &metav1.ObjectMetaArgs{
 			Name:      pulumi.String("mcp-registry"),
 			Namespace: pulumi.String("default"),
@@ -505,7 +510,7 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 
 	if gatewaycanary.Standalone(ctx) {
 		ctx.Export("ingressHosts", pulumi.ToStringArray(gatewaycanary.RegistryHosts(ctx)))
-		return service, nil
+		return &RegistryResources{Service: service, Deployment: deployment}, nil
 	}
 	// Create Ingress
 	hosts := []string{
@@ -663,5 +668,5 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 		return hosts
 	}))
 
-	return service, nil
+	return &RegistryResources{Service: service, Deployment: deployment}, nil
 }

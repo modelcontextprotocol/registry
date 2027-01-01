@@ -76,6 +76,28 @@ The one-off capacity adoption, resize, compression and security-upgrade wrappers
 have been retired. Use the normal full-stack commands below for future changes.
 `securityPatch202611: true` still selects the patched component versions; keep it enabled.
 
+### Rollout order
+
+For standalone staging and production, `make staging-up` and `make prod-up`
+use Python 3, `gcloud`, the GKE auth plugin and `kubectl` to check the target
+cluster. Each workflow keeps its environment lock through the final check.
+
+1. Wait for the previous gateway controller and proxy rollouts to finish.
+   Remove any temporary Grafana test gateway before deploying a shared stack.
+2. Within the saved plan, roll the catalog publisher and registry first.
+   Pulumi waits for ready replicas and for old pods to finish draining before
+   updating Gateway Fabric or its proxies.
+3. Wait for Gateway Fabric to reconcile the generated Deployments and for old
+   proxy pods to exit before reporting success.
+
+Each check requires 15 seconds of stable observations and times out after
+10 minutes. A failed check stops the deployment without undoing completed
+changes. Inspect Deployments and pods in `default`, `registry-gateway-canary`
+and `ingress-nginx` before retrying. Coordinate manual changes separately.
+Autoscaling and preemption can still occur during a release.
+
+### Application images
+
 `REGISTRY_STAGING_IMAGE` supplies the current build digest to staging without
 editing committed stack configuration. An optional `stagingImage` configuration
 value overrides it for an intentional diagnostic freeze and must be digest-pinned.

@@ -174,11 +174,15 @@ func configureGrafanaProxy(o map[string]any, ip pulumi.StringOutput, production 
 		replicas = 2
 	}
 	d["replicas"] = replicas
-	hpa := d["autoscaling"].(map[string]any)
-	hpa["minReplicas"], hpa["maxReplicas"] = replicas, replicas
+	// Override the GatewayClass HPA. The CRD requires maxReplicas even when disabled.
+	d["autoscaling"] = map[string]any{"enable": false, "maxReplicas": replicas}
 	d["container"].(map[string]any)["resources"].(map[string]any)["requests"].(map[string]any)["cpu"] = "100m"
 	for _, raw := range d["patches"].([]any) {
-		template := raw.(map[string]any)["value"].(map[string]any)["spec"].(map[string]any)["template"].(map[string]any)
+		spec := raw.(map[string]any)["value"].(map[string]any)["spec"].(map[string]any)
+		// With externalTrafficPolicy=Local, draining the last ready proxy can
+		// leave the load balancer without a healthy backend.
+		spec["strategy"].(map[string]any)["rollingUpdate"] = map[string]any{"maxSurge": 1, "maxUnavailable": 0}
+		template := spec["template"].(map[string]any)
 		delete(template, "metadata") // never opt into the shared edge selector
 		pod := template["spec"].(map[string]any)
 		pod["priorityClassName"] = grafanaPriority

@@ -276,7 +276,7 @@ func TestStandaloneRegistersWithoutLegacyIngress(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return Deploy(ctx, provider, Addresses{Canary: pulumi.String("").ToStringOutput()}, crds...)
+		return Deploy(ctx, provider, DeploymentInputs{Canary: pulumi.String("").ToStringOutput()}, crds...)
 	}, pulumi.WithMocks("test", "staging", mock), func(info *pulumi.RunInfo) {
 		info.Config = map[string]string{"mcp-registry:gatewayStagingStandalone": "true", "mcp-registry:environment": "staging", "mcp-registry:provider": "gcp", "gcp:project": "mcp-registry-staging", "mcp-registry:gatewayStagingPublicIP": "35.222.36.75"}
 	})
