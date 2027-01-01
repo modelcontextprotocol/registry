@@ -57,7 +57,7 @@ func (h repositoryHistory) compare(o *malware.RepositoryCheck, at time.Time) {
 			o.Change = "renamed-or-transferred"
 			owner, _, _ := strings.Cut(o.Identifier, "/")
 			if !strings.HasPrefix(o.Canonical, owner+"/") {
-				o.Change = "owner-transfer"
+				o.Change = repoOwnerTransfer
 			}
 		case prev.Unavailable:
 			o.Change = "reappeared"
@@ -143,12 +143,62 @@ func repeatRepository(before, o malware.RepositoryCheck) bool {
 		(o.Kind != model.RegistryTypeOCI || o.ManifestStatus == 404)
 }
 
+const (
+	repoOwnerTransfer      = "owner-transfer"
+	githubUsernameChanged  = "username-changed"
+	namespaceOwnerMismatch = "namespace-owner-mismatch"
+)
+
+type sourceBinding struct {
+	id       int64
+	verified bool
+}
+
+// Compare against the state before this sample. Observing the same redirect
+// twice cannot establish who owned the original path.
+func (h repositoryHistory) compareListing(o *malware.RepositoryCheck, at time.Time, l apiv0.ServerJSON, binding sourceBinding) {
+	prev := h[o.Key()]
+	h.compare(o, at)
+	if o.Kind != githubSource || !o.Visible() {
+		return
+	}
+	switch {
+	case binding.id > 0 && o.Owner != "" && malware.GitHubOwnerKey(binding.id) != o.Owner:
+		o.Change = namespaceOwnerMismatch
+	case !o.MatchesSourceID(l.Repository.ID):
+		o.Change = repoIdentityChanged
+	case o.Change == repoOwnerTransfer && prev.sameAccount(*o, binding):
+		o.Change = githubUsernameChanged
+	}
+}
+
+func (prev repoBaseline) sameAccount(o malware.RepositoryCheck, binding sourceBinding) bool {
+	if prev.RiskAt != 0 || prev.Unavailable || o.RepositoryStatus != 200 || o.Owner == "" || o.Identity == "" {
+		return false
+	}
+	_, oldRepo, _ := strings.Cut(o.Identifier, "/")
+	_, newRepo, _ := strings.Cut(o.Canonical, "/")
+	if oldRepo == "" || oldRepo != newRepo {
+		return false
+	}
+	// A cutover observation can contradict a claim, but does not attest
+	// to the original publisher. Only a verified binding can stand alone.
+	return (binding.verified && binding.id > 0 && malware.GitHubOwnerKey(binding.id) == o.Owner) ||
+		(prev.Canonical == o.Identifier && prev.Identity == o.Identity && prev.Owner == o.Owner)
+}
+
 func reviewRepositories(ctx context.Context, tx pgx.Tx, s malware.Submission, prior *SweepPreview, h repositoryHistory) error {
 	r := s.Repositories
 	r.Complete = completeSweep(s) && s.ExistenceUnknown == 0 && r.Omitted == 0 && s.Coverage != nil && !s.Coverage.DigestsOmitted && s.Coverage.Omitted == 0
 	prev := previousRepositories(prior, s.ObservedAt)
-	rows, err := tx.Query(ctx, `SELECT i.ord,s.value,s.is_latest FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS i(item,ord)
- JOIN servers s ON s.server_name=i.item->>'server' AND s.version=i.item->>'version' AND s.updated_at=(i.item->>'updatedAt')::timestamptz WHERE s.status='active' ORDER BY i.ord`, r.Checks)
+	rows, err := tx.Query(ctx, `SELECT i.ord,s.value,s.is_latest,
+   COALESCE(g.owner_id,g.cutover_id,0), g.owner_id IS NOT NULL AND NOT g.require_login
+ FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS i(item,ord)
+ JOIN servers s ON s.server_name=i.item->>'server' AND s.version=i.item->>'version' AND s.updated_at=(i.item->>'updatedAt')::timestamptz
+ LEFT JOIN github_namespace_owners g ON i.item->>'kind'='github'
+   AND g.namespace=lower(split_part(s.server_name,'/',1))
+   AND g.namespace=('io.github.' || lower(split_part(i.item->>'identifier','/',1)))
+ WHERE s.status='active' ORDER BY i.ord`, r.Checks)
 	if err != nil {
 		return err
 	}
@@ -160,7 +210,8 @@ func reviewRepositories(ctx context.Context, tx pgx.Tx, s malware.Submission, pr
 		var ord int
 		var l apiv0.ServerJSON
 		var latest bool
-		if err := rows.Scan(&ord, &l, &latest); err != nil {
+		var binding sourceBinding
+		if err := rows.Scan(&ord, &l, &latest, &binding.id, &binding.verified); err != nil {
 			return err
 		}
 		o := &r.Checks[ord-1]
@@ -169,10 +220,7 @@ func reviewRepositories(ctx context.Context, tx pgx.Tx, s malware.Submission, pr
 		}
 		o.Recommendation = review
 		if r.Complete && !s.Safety.BlocksObservation(malware.Observation{RegistryType: o.Kind, Identifier: o.Identifier}) {
-			h.compare(o, s.ObservedAt)
-			if o.Kind == githubSource && o.Visible() && !o.MatchesSourceID(l.Repository.ID) {
-				o.Change = repoIdentityChanged
-			}
+			h.compareListing(o, s.ObservedAt, l, binding)
 			before, ok := prev[[3]string{o.Server, o.Version, o.Key()}]
 			o.Confirmed = ok && repeatRepository(before, *o)
 			inspectAlternatives(o, l, latest, s.Hosted)
@@ -233,7 +281,13 @@ func notifyRepositories(ctx context.Context, r *malware.RepositoryReport, follow
 		slog.WarnContext(ctx, "REGISTRY_MODERATION_EXCEPTION", "reason", "repository ownership or identity requires security review (preview)", "count", len(follow.Escalations), "repository_changes", r.Changes)
 		return
 	}
-	if r.Changes > 0 {
-		slog.WarnContext(ctx, "REGISTRY_MODERATION_EXCEPTION", "reason", "repository identity or availability change (preview)", "count", r.Changes)
+	changes := r.Changes
+	for _, o := range r.Checks {
+		if o.Change == githubUsernameChanged {
+			changes--
+		}
+	}
+	if changes > 0 {
+		slog.WarnContext(ctx, "REGISTRY_MODERATION_EXCEPTION", "reason", "repository identity or availability change (preview)", "count", changes)
 	}
 }
