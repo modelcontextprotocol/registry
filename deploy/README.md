@@ -570,6 +570,7 @@ repository and provisioned by Pulumi:
 | What | File |
 |------|------|
 | Rule group `application_alerts` in the folder "application alerts" | `pkg/k8s/alerting/rules.yaml` |
+| Rule group `gateway_alerts` in the folder "application alerts" | `pkg/k8s/alerting/gateway.yaml` |
 | Contact point "Registry Dev" (Discord) | `pkg/k8s/alerting/contact-points.yaml` |
 
 They are provisioned only in an environment where
@@ -596,6 +597,18 @@ use the application histograms and evaluate every five minutes.
 The probe logs contain the check category, preview flag, duration and completion
 flag. A completed probe can still report an inconclusive result, for example
 when a rate limit prevents an upstream check.
+
+### Gateway stalls
+
+Every minute the gateway rule checks the last five minutes of completed requests.
+It fires if one proxy recorded at least ten requests taking over ten seconds and
+at least one request over 1,000,000 bytes, or at least fifty slow requests
+regardless of size. The two signals can come from different requests on that
+pod. The query combines Grafana and registry traffic and reports a single
+fleet result. An idle gateway returns zero. Check metric ingestion separately.
+
+See [worker diagnostics and Grafana isolation](gateway-canary/resilience.md)
+for investigation, rollout and rollback instructions.
 
 ### Setting the webhook
 
@@ -633,8 +646,8 @@ missing there may send "DatasourceNoData" notifications.
 Grafana refuses to save a provisioned rule or contact point from the UI, so a
 change goes through a pull request:
 
-1. For a threshold, a duration or a query, edit `pkg/k8s/alerting/rules.yaml`
-   directly. For a larger change, open the rule in Grafana, choose
+1. For a threshold, a duration or a query, edit the corresponding rule file
+   listed above. For a larger change, open the rule in Grafana, choose
    **Export → With modifications**, edit it there and export it as YAML, then
    copy the rule into the file.
 2. Keep the `uid` of an existing rule. Give a new rule a `uid` of its own and a

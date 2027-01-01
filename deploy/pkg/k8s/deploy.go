@@ -55,7 +55,7 @@ func DeployAll(ctx *pulumi.Context, cluster *providers.ProviderInfo, backupStora
 	if ingressNginx != nil {
 		gatewayDependencies = append(gatewayDependencies, ingressNginx)
 	}
-	if err := gatewaycanary.Deploy(ctx, cluster.Provider, cluster.CanaryAddress, gatewayDependencies...); err != nil {
+	if err := gatewaycanary.Deploy(ctx, cluster.Provider, gatewaycanary.Addresses{Canary: cluster.CanaryAddress, Grafana: cluster.GrafanaAddress}, gatewayDependencies...); err != nil {
 		return nil, err
 	}
 	return service, nil

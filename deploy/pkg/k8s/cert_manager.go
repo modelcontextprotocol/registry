@@ -50,6 +50,10 @@ func SetupCertManager(ctx *pulumi.Context, cluster *providers.ProviderInfo, gate
 	if gatewaycanary.NativeCertificates(ctx) {
 		http01 = pulumi.Map{"gatewayHTTPRoute": pulumi.Map{"parentRefs": pulumi.Array{pulumi.Any(gatewaycanary.ACMEParent())}}}
 	}
+	solvers := pulumi.Array{pulumi.Map{"http01": http01}}
+	if solver := gatewaycanary.GrafanaSolver(ctx); solver != nil {
+		solvers = append(solvers, pulumi.Any(solver))
+	}
 	issuer, err := apiextensions.NewCustomResource(ctx, "letsencrypt-prod", &apiextensions.CustomResourceArgs{
 		ApiVersion: pulumi.String("cert-manager.io/v1"),
 		Kind:       pulumi.String("ClusterIssuer"),
@@ -64,11 +68,7 @@ func SetupCertManager(ctx *pulumi.Context, cluster *providers.ProviderInfo, gate
 					"privateKeySecretRef": pulumi.Map{
 						"name": pulumi.String("letsencrypt-prod-key"),
 					},
-					"solvers": pulumi.Array{
-						pulumi.Map{
-							"http01": http01,
-						},
-					},
+					"solvers": solvers,
 				},
 			},
 		},

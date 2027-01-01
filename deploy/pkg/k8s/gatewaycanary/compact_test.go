@@ -42,7 +42,7 @@ func TestCompactRegistersControllerAndVectorOnWorker(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return Deploy(ctx, p, pulumi.String("").ToStringOutput())
+		return Deploy(ctx, p, Addresses{Canary: pulumi.String("").ToStringOutput()})
 	}, pulumi.WithMocks("test", "staging", m), func(i *pulumi.RunInfo) {
 		i.Config = map[string]string{"gcp:project": "mcp-registry-staging"}
 		for k, v := range map[string]string{"gatewayStagingCompact": "true", "gatewayStagingStandalone": "true", "gatewayStagingPublicIP": "35.222.36.75", "environment": "staging", "provider": "gcp", "stagingIdleCapacity": "true", "stagingSmallCapacity": "enabled", "nodeMinCount": "2", "nodeMaxCount": "2"} {

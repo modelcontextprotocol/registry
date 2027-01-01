@@ -216,7 +216,7 @@ func handoffObjectsWithOptions(native, standalone, fixtures bool) ([]map[string]
 	return result, nil
 }
 
-func deployHandoff(ctx *pulumi.Context, provider *kubernetes.Provider, dependencies []pulumi.Resource) error {
+func deployHandoff(ctx *pulumi.Context, provider *kubernetes.Provider, grafanaIP pulumi.StringOutput, dependencies []pulumi.Resource) error {
 	objects, err := handoffObjectsWithOptions(NativeCertificates(ctx), Standalone(ctx), Standalone(ctx) && config.New(ctx, "mcp-registry").GetBool("gatewayCanaryFixtures"))
 	if err != nil {
 		return err
@@ -230,10 +230,20 @@ func deployHandoff(ctx *pulumi.Context, provider *kubernetes.Provider, dependenc
 			return fmt.Errorf("production gzip host contract missing")
 		}
 	}
-	for _, kinds := range [][]string{{"Issuer"}, {"Certificate"}, {"Service", "ReferenceGrant", "SnippetsPolicy", "SnippetsFilter", "RateLimitPolicy", "ProxySettingsPolicy", "ClientSettingsPolicy", "UpstreamSettingsPolicy"}, {"Gateway"}, {"HTTPRoute"}} {
+	if config.New(ctx, "mcp-registry").GetBool("gatewayRejectReadBodies") {
+		guardReadBodies(objects)
+	}
+	if GrafanaPhase(ctx) != "" {
+		objects = splitGrafana(ctx, objects, grafanaIP)
+	}
+	for _, kinds := range [][]string{{"Issuer"}, {"Certificate"}, {"NginxProxy"}, {"Service", "ReferenceGrant", "SnippetsPolicy", "SnippetsFilter", "RateLimitPolicy", "ProxySettingsPolicy", "ClientSettingsPolicy", "UpstreamSettingsPolicy"}, {"Gateway"}, {"HTTPRoute"}} {
 		prior := append([]pulumi.Resource{}, dependencies...)
 		for _, o := range objects {
 			if !contains(kinds, o["kind"].(string)) {
+				continue
+			}
+			// The controller phase already registered the registry proxy.
+			if o["kind"] == "NginxProxy" && o["metadata"].(map[string]any)["name"] == EdgeGateway {
 				continue
 			}
 			// These policies live beside the backend Services and are shared by
@@ -283,8 +293,9 @@ func handoffRBAC() ([]map[string]any, error) {
 // Avoid reserving an extra proxy during rollout on the compact worker pool.
 // Replace at most one replica at a time; production retains two ready proxies.
 func boundedGatewayRollout(proxy map[string]any) {
-	// Avoid auto spawning a worker for every node CPU in each replica.
-	proxy["spec"].(map[string]any)["workerProcesses"] = 1
+	// A second event loop can accept new connections during a worker stall.
+	// Keep the count independent of the number of CPUs on the node.
+	proxy["spec"].(map[string]any)["workerProcesses"] = 2
 	deployment := proxy["spec"].(map[string]any)["kubernetes"].(map[string]any)["deployment"].(map[string]any)
 	for _, raw := range deployment["patches"].([]any) {
 		spec := raw.(map[string]any)["value"].(map[string]any)["spec"].(map[string]any)

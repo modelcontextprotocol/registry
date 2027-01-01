@@ -224,8 +224,8 @@ func TestStandaloneGatewayUsesFinalTopologyForLoadTests(t *testing.T) {
 		if o["kind"] == "NginxProxy" && (spec["kubernetes"].(map[string]any)["deployment"].(map[string]any)["autoscaling"].(map[string]any)["maxReplicas"] != 4 || spec["kubernetes"].(map[string]any)["deployment"].(map[string]any)["autoscaling"].(map[string]any)["minReplicas"] != 4) {
 			t.Fatal("standalone replica count is not fixed at four")
 		}
-		if o["kind"] == "NginxProxy" && spec["workerProcesses"] != 1 {
-			t.Fatal("staging workers must match the shared node CPU budget")
+		if o["kind"] == "NginxProxy" && spec["workerProcesses"] != 2 {
+			t.Fatal("expected two independent NGINX workers")
 		}
 		if o["kind"] == "HTTPRoute" && strings.HasPrefix(name, "fixture-") {
 			fixtureRoutes++
@@ -276,7 +276,7 @@ func TestStandaloneRegistersWithoutLegacyIngress(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return Deploy(ctx, provider, pulumi.String("").ToStringOutput(), crds...)
+		return Deploy(ctx, provider, Addresses{Canary: pulumi.String("").ToStringOutput()}, crds...)
 	}, pulumi.WithMocks("test", "staging", mock), func(info *pulumi.RunInfo) {
 		info.Config = map[string]string{"mcp-registry:gatewayStagingStandalone": "true", "mcp-registry:environment": "staging", "mcp-registry:provider": "gcp", "gcp:project": "mcp-registry-staging", "mcp-registry:gatewayStagingPublicIP": "35.222.36.75"}
 	})
