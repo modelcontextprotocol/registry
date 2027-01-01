@@ -238,8 +238,9 @@ func reviewRepositories(ctx context.Context, tx pgx.Tx, s malware.Submission, pr
 func reconcileRepositories(ctx context.Context, tx pgx.Tx, s malware.Submission, prior, plan *SweepPreview) *malware.RepositoryReport {
 	if s.Repositories == nil {
 		if plan.CoverageComplete && plan.ExistenceUnknown == 0 && plan.Coverage != nil && plan.Coverage.Omitted == 0 && len(plan.Paused) == 0 {
-			plan.FollowUp = &RepositoryFollowUp{PreviewOnly: true}
-			plan.FollowUp.packageNotices(plan)
+			f := newFollowUpBuilder()
+			f.packageNotices(plan)
+			plan.FollowUp = f.RepositoryFollowUp
 		}
 		return nil
 	}

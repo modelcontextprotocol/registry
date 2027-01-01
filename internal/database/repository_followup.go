@@ -161,18 +161,30 @@ func migrationCandidate(ctx context.Context, tx pgx.Tx, p, prior *SweepPreview, 
 	return m, nil
 }
 
-func (f *RepositoryFollowUp) addNotice(n PublisherNotice) {
-	if slices.Contains(f.Notices, n) {
+// Signed coverage and repository samples are already bounded. Keep every
+// distinct notice so one publisher cannot crowd others out of the preview.
+type followUpBuilder struct {
+	*RepositoryFollowUp
+	seen map[PublisherNotice]struct{}
+}
+
+func newFollowUpBuilder() *followUpBuilder {
+	return &followUpBuilder{
+		RepositoryFollowUp: &RepositoryFollowUp{PreviewOnly: true},
+		seen:               make(map[PublisherNotice]struct{}),
+	}
+}
+
+func (f *followUpBuilder) addNotice(n PublisherNotice) {
+	n.UpdatedAt = n.UpdatedAt.UTC()
+	if _, ok := f.seen[n]; ok {
 		return
 	}
-	if len(f.Notices) >= 100 {
-		f.OmittedNotices++
-		return
-	}
+	f.seen[n] = struct{}{}
 	f.Notices = append(f.Notices, n)
 }
 
-func (f *RepositoryFollowUp) packageNotices(p *SweepPreview) {
+func (f *followUpBuilder) packageNotices(p *SweepPreview) {
 	for _, o := range p.Coverage.Issues {
 		if (o.Recommendation != "review-alternatives" && o.Recommendation != wouldHold) || p.Safety.BlocksObservation(o) {
 			continue
@@ -185,7 +197,7 @@ func (f *RepositoryFollowUp) packageNotices(p *SweepPreview) {
 	}
 }
 
-func (f *RepositoryFollowUp) source(ctx context.Context, tx pgx.Tx, p, prior *SweepPreview, h repositoryHistory, o malware.RepositoryCheck) error {
+func (f *followUpBuilder) source(ctx context.Context, tx pgx.Tx, p, prior *SweepPreview, h repositoryHistory, o malware.RepositoryCheck) error {
 	if o.Kind != githubSource || !o.Visible() || o.Canonical == o.Identifier || o.Canonical == "" || h[o.Key()].RiskAt != 0 || h[o.Key()].Seen == 0 {
 		return nil
 	}
@@ -217,10 +229,10 @@ func (f *RepositoryFollowUp) source(ctx context.Context, tx pgx.Tx, p, prior *Sw
 }
 
 func repositoryFollowUp(ctx context.Context, tx pgx.Tx, p, prior *SweepPreview, h repositoryHistory) (*RepositoryFollowUp, error) {
-	f := &RepositoryFollowUp{PreviewOnly: true}
+	f := newFollowUpBuilder()
 	r := p.Repositories
 	if !r.Complete {
-		return f, nil
+		return f.RepositoryFollowUp, nil
 	}
 	if err := f.reviewRisks(p, h); err != nil {
 		return nil, err
@@ -229,11 +241,11 @@ func repositoryFollowUp(ctx context.Context, tx pgx.Tx, p, prior *SweepPreview, 
 	// cap paused the rest of the preview.
 	if len(p.Paused) != 0 {
 		f.Notices = nil
-		return f, nil
+		return f.RepositoryFollowUp, nil
 	}
 	f.packageNotices(p)
 	if p.Safety != nil && p.Safety.Blocked[githubSource] != "" {
-		return f, nil
+		return f.RepositoryFollowUp, nil
 	}
 	for _, o := range r.Checks {
 		if o.Recommendation != repoStale {
@@ -242,11 +254,11 @@ func repositoryFollowUp(ctx context.Context, tx pgx.Tx, p, prior *SweepPreview, 
 			}
 		}
 	}
-	return f, nil
+	return f.RepositoryFollowUp, nil
 }
 
 // Collect all security exceptions before considering either side of a move.
-func (f *RepositoryFollowUp) reviewRisks(p *SweepPreview, h repositoryHistory) error {
+func (f *followUpBuilder) reviewRisks(p *SweepPreview, h repositoryHistory) error {
 	r := p.Repositories
 	seen := map[string]bool{}
 	for _, o := range r.Checks {
@@ -282,12 +294,12 @@ func (f *RepositoryFollowUp) reviewRisks(p *SweepPreview, h repositoryHistory) e
 // this exact server. A later edit, hold, deprecation or stale scan silences it.
 func (db *PostgreSQL) PublisherNotices(ctx context.Context, server string) ([]PublisherNotice, error) {
 	rows, err := db.pool.Query(ctx, `SELECT n.item FROM sweep_preview p
-	 CROSS JOIN LATERAL jsonb_array_elements(p.plan->'repositoryFollowUp'->'notices') n(item)
+	 CROSS JOIN LATERAL jsonb_array_elements(p.plan->'repositoryFollowUp'->'notices') WITH ORDINALITY AS n(item, ord)
 	 JOIN servers s ON s.server_name=$1 AND s.version=n.item->>'version'
 	 WHERE n.item->>'server'=$1 AND s.status='active' AND s.updated_at=(n.item->>'updatedAt')::timestamptz
 	 AND (p.plan->>'observedAt')::timestamptz BETWEEN now()-interval '36 hours' AND now()
 	 AND COALESCE(p.plan->'verification'->'paused','[]'::jsonb) IN ('[]'::jsonb,'null'::jsonb)
-	 LIMIT 5`, server)
+	 ORDER BY n.ord LIMIT 5`, server)
 	if err != nil {
 		return nil, err
 	}
