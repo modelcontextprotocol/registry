@@ -1,6 +1,7 @@
 package database
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -103,4 +104,100 @@ func TestRepositoryAlternativesRequireLiveProof(t *testing.T) {
 	l.WebsiteURL = ""
 	inspectAlternatives(&o, l, true, hosted)
 	require.Equal(t, wouldRemove, o.Recommendation)
+}
+
+func TestGitHubUsernameEvidence(t *testing.T) {
+	owner := malware.GitHubOwnerKey(17)
+	move := malware.RepositoryCheck{Kind: githubSource, Identifier: "old/app", Canonical: "new/app",
+		State: "visible", RepositoryStatus: 200, Owner: owner, Identity: "repository"}
+	bound := sourceBinding{id: 17, verified: true}
+	previous := repoBaseline{Canonical: move.Identifier, Identity: move.Identity, Owner: owner, Seen: 1}
+	for _, tc := range []struct {
+		name     string
+		baseline repoBaseline
+		binding  sourceBinding
+		want     string
+	}{
+		{"prior direct observation", previous, sourceBinding{}, githubUsernameChanged},
+		{"verified account", repoBaseline{}, bound, githubUsernameChanged},
+		{"no prior evidence", repoBaseline{}, sourceBinding{}, "owner-transfer"},
+		{"cutover alone", repoBaseline{}, sourceBinding{id: 17}, "owner-transfer"},
+		{"namespace mismatch", previous, sourceBinding{id: 18, verified: true}, namespaceOwnerMismatch},
+		{"other publisher", repoBaseline{Owner: "other"}, bound, "owner-changed"},
+		{"recreated repository", repoBaseline{Identity: "different"}, bound, repoIdentityChanged},
+		{"unresolved risk", repoBaseline{RiskAt: 1}, bound, "owner-transfer"},
+		{"previously inaccessible", repoBaseline{Unavailable: true}, bound, "owner-transfer"},
+		{"different redirect", repoBaseline{Canonical: "third/app", Identity: move.Identity, Owner: owner}, sourceBinding{}, "owner-transfer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := repositoryHistory{move.Key(): tc.baseline}
+			o := move
+			h.compareListing(&o, time.Now(), apiv0.ServerJSON{Repository: &model.Repository{}}, tc.binding)
+			require.Equal(t, tc.want, o.Change)
+		})
+	}
+	for _, change := range []func(*malware.RepositoryCheck){
+		func(o *malware.RepositoryCheck) { o.Canonical = "new/other" },
+		func(o *malware.RepositoryCheck) { o.RepositoryStatus = 403 },
+		func(o *malware.RepositoryCheck) { o.Owner = "" },
+		func(o *malware.RepositoryCheck) { o.Identity = "" },
+	} {
+		o := move
+		change(&o)
+		require.False(t, previous.sameAccount(o, bound))
+	}
+	h := repositoryHistory{}
+	h.compareListing(&move, time.Now(), apiv0.ServerJSON{Repository: &model.Repository{ID: "123"}}, bound)
+	require.Equal(t, repoIdentityChanged, move.Change)
+}
+
+func TestUsernamePreviewOnFirstSample(t *testing.T) {
+	db := NewTestDB(t).(*PostgreSQL)
+	ctx := t.Context()
+	enableCleanup(t, db)
+	at := time.Now().UTC().Truncate(time.Microsecond).Add(-24 * time.Hour)
+	const name = "io.github.OldName/tool"
+	l := apiv0.ServerJSON{Name: name, Version: "1.0.0", Repository: &model.Repository{Source: githubSource, URL: "https://github.com/OldName/tool"}}
+	_, err := db.CreateServer(ctx, nil, &l, &apiv0.RegistryExtensions{Status: model.StatusActive, PublishedAt: at, UpdatedAt: at, StatusChangedAt: at, IsLatest: true})
+	require.NoError(t, err)
+	_, err = db.pool.Exec(ctx, "INSERT INTO github_namespace_owners(namespace,owner_id) VALUES ('io.github.oldname',17)")
+	require.NoError(t, err)
+	o := malware.RepositoryCheck{Kind: githubSource, Server: name, Version: l.Version, UpdatedAt: at, Identifier: "oldname/tool", Canonical: "newname/tool",
+		State: "visible", RepositoryStatus: 200, Owner: malware.GitHubOwnerKey(17), Identity: strings.Repeat("a", 64)}
+	run := func(hour int, safety *malware.SweepSafety) *SweepPreview {
+		t.Helper()
+		s := malware.Submission{ObservedAt: at.Add(time.Duration(hour) * time.Hour), CheckedPackages: true, Safety: safety,
+			Report:       malware.Report{Complete: true, Versions: 1, Packages: 1},
+			Coverage:     &malware.Coverage{Ecosystems: map[string]*malware.Counts{"oci": {Total: 1}}},
+			Repositories: &malware.RepositoryReport{SourceTotal: 1, SourceChecked: 1, Checks: []malware.RepositoryCheck{o}}}
+		require.NoError(t, db.RecordSweep(ctx, s))
+		p, err := db.LatestSweepPreview(ctx)
+		require.NoError(t, err)
+		require.Empty(t, p.Decisions)
+		require.NotNil(t, p.FollowUp)
+		require.True(t, p.FollowUp.PreviewOnly)
+		require.Empty(t, p.FollowUp.Migrations)
+		require.Len(t, p.Repositories.Checks, 1)
+		return p
+	}
+	blocked := run(1, &malware.SweepSafety{Blocked: map[string]string{githubSource: "throttled"}})
+	require.Empty(t, blocked.FollowUp.Notices)
+	require.Zero(t, blocked.Repositories.Changes)
+	first := run(9, nil)
+	require.Equal(t, githubUsernameChanged, first.Repositories.Checks[0].Change)
+	require.Equal(t, 1, first.Repositories.Changes)
+	require.Empty(t, first.FollowUp.Escalations)
+	require.Len(t, first.FollowUp.Notices, 1)
+	require.Equal(t, githubUsernameChanged, first.FollowUp.Notices[0].Reason)
+	require.Contains(t, first.FollowUp.Notices[0].Message, o.Canonical)
+	require.Zero(t, run(17, nil).Repositories.Changes)
+	o.Owner = malware.GitHubOwnerKey(19)
+	risk := run(23, nil)
+	require.Len(t, risk.FollowUp.Escalations, 1)
+	require.Equal(t, namespaceOwnerMismatch, risk.FollowUp.Escalations[0].Reason)
+	require.Empty(t, risk.FollowUp.Notices)
+	row, err := db.GetServerByNameAndVersion(ctx, nil, name, l.Version, false)
+	require.NoError(t, err)
+	require.Equal(t, model.StatusActive, row.Meta.Official.Status)
+	require.Equal(t, l.Repository, row.Server.Repository)
 }

@@ -2,7 +2,6 @@ package database
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -190,6 +189,11 @@ func (f *RepositoryFollowUp) source(ctx context.Context, tx pgx.Tx, p, prior *Sw
 	if o.Kind != githubSource || !o.Visible() || o.Canonical == o.Identifier || o.Canonical == "" || h[o.Key()].RiskAt != 0 || h[o.Key()].Seen == 0 {
 		return nil
 	}
+	if o.Change == githubUsernameChanged {
+		f.addNotice(PublisherNotice{o.Server, o.Version, o.UpdatedAt, githubUsernameChanged,
+			"GitHub reports the same account under a new username. Review repository.url (https://github.com/" + o.Canonical + ") and any installation references using the old username."})
+		return nil
+	}
 	if o.Change == "renamed-or-transferred" {
 		f.addNotice(PublisherNotice{o.Server, o.Version, o.UpdatedAt, "repository-moved", "GitHub now resolves this repository to https://github.com/" + o.Canonical + ". Verify the move and update repository.url."})
 	}
@@ -212,28 +216,13 @@ func (f *RepositoryFollowUp) source(ctx context.Context, tx pgx.Tx, p, prior *Sw
 	return nil
 }
 
-// Ownership changes are security reviews, never invitations to move. The
-// namespace key is a stronger signal than a matching GitHub login string.
-func namespaceRisk(ctx context.Context, tx pgx.Tx, o malware.RepositoryCheck) (bool, error) {
-	owner, _, _ := strings.Cut(o.Identifier, "/")
-	if o.Kind != githubSource || !o.Visible() || o.Owner == "" || !strings.HasPrefix(o.Server, "io.github."+owner+"/") {
-		return false, nil
-	}
-	var id int64
-	err := tx.QueryRow(ctx, `SELECT COALESCE(owner_id,cutover_id,0) FROM github_namespace_owners WHERE namespace=$1`, "io.github."+owner).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	return id != 0 && malware.GitHubOwnerKey(id) != o.Owner, err
-}
-
 func repositoryFollowUp(ctx context.Context, tx pgx.Tx, p, prior *SweepPreview, h repositoryHistory) (*RepositoryFollowUp, error) {
 	f := &RepositoryFollowUp{PreviewOnly: true}
 	r := p.Repositories
 	if !r.Complete {
 		return f, nil
 	}
-	if err := f.reviewRisks(ctx, tx, p, h); err != nil {
+	if err := f.reviewRisks(p, h); err != nil {
 		return nil, err
 	}
 	// Keep ownership history and security signals even if the proposal
@@ -257,7 +246,7 @@ func repositoryFollowUp(ctx context.Context, tx pgx.Tx, p, prior *SweepPreview, 
 }
 
 // Collect all security exceptions before considering either side of a move.
-func (f *RepositoryFollowUp) reviewRisks(ctx context.Context, tx pgx.Tx, p *SweepPreview, h repositoryHistory) error {
+func (f *RepositoryFollowUp) reviewRisks(p *SweepPreview, h repositoryHistory) error {
 	r := p.Repositories
 	seen := map[string]bool{}
 	for _, o := range r.Checks {
@@ -271,22 +260,14 @@ func (f *RepositoryFollowUp) reviewRisks(ctx context.Context, tx pgx.Tx, p *Swee
 			return fmt.Errorf("duplicate source sample")
 		}
 		seen[o.Key()] = true
-		risk, err := namespaceRisk(ctx, tx, o)
-		if err != nil {
-			return err
-		}
-		reason := o.Change
-		if risk {
-			reason = "namespace-owner-mismatch"
-		}
-		switch reason {
-		case "owner-changed", repoIdentityChanged, "namespace-owner-mismatch", "owner-transfer":
+		switch o.Change {
+		case "owner-changed", repoIdentityChanged, namespaceOwnerMismatch, repoOwnerTransfer:
 			b := h[o.Key()]
 			if b.Seen != 0 {
 				b.RiskAt = p.ObservedAt.Unix()
 				h[o.Key()] = b
 			}
-			f.Escalations = append(f.Escalations, RepositoryRisk{o.Server, o.Version, o.Kind, reason})
+			f.Escalations = append(f.Escalations, RepositoryRisk{o.Server, o.Version, o.Kind, o.Change})
 		default:
 			if o.Confirmed && o.Corroborated && o.State == repoPublicMissing && h[o.Key()].RiskAt == 0 {
 				f.addNotice(PublisherNotice{o.Server, o.Version, o.UpdatedAt, "repository-unavailable",
