@@ -114,6 +114,17 @@ and need to upgrade.
 
 Also see [the guide to publishing from GitHub Actions](../../modelcontextprotocol-io/github-actions.mdx).
 
+#### Print a DNS or HTTP proof record
+
+```bash
+mcp-publisher login dns --print-record --private-key-file key.hex
+mcp-publisher login http --print-record --algorithm ecdsap384 --private-key-file p384.hex
+```
+
+`--print-record` prints one public `v=MCPv1` line and exits. It accepts the usual key options and needs no `--domain`. It skips signing, Registry requests and token storage. Google KMS and Azure Key Vault still require access to read the public key.
+
+Publish the complete line, including any trailing `=`, as a TXT value at the exact login domain or in the HTTPS verification file. Verify it is publicly visible, then log in with the same key and `--domain`, omitting `--print-record`.
+
 #### DNS Verification
 ```bash
 mcp-publisher login dns --domain=example.com --private-key=HEX_KEY [--algorithm=ed25519|ecdsap384] [--registry=URL]
@@ -182,13 +193,13 @@ gcloud kms keys create mykey --default-algorithm=ec-sign-ed25519 --purpose=asymm
 # Enable Application Default Credentials (ADC) so the publisher tool can sign
 gcloud auth application-default login
 
-# Attempt login to show the public key
-mcp-publisher login dns google-kms --domain=example.com --resource=projects/myproject/locations/global/keyRings/mykeyring/cryptoKeys/mykey/cryptoKeyVersions/1
+# Print the public record
+mcp-publisher login dns google-kms --print-record --resource=projects/myproject/locations/global/keyRings/mykeyring/cryptoKeys/mykey/cryptoKeyVersions/1
 
-# Copy the "Expected proof record" and add the TXT record
+# Add the printed line as the TXT value
 # example.com. IN TXT "v=MCPv1; k=ed25519; p=PUBLIC_KEY"
 
-# Re-run the login command
+# Log in once the record is visible
 mcp-publisher login dns google-kms --domain=example.com --resource=projects/myproject/locations/global/keyRings/mykeyring/cryptoKeys/mykey/cryptoKeyVersions/1
 ```
 
@@ -210,13 +221,13 @@ az keyvault create --name MyKeyVault --location westus --resource-group MyResour
 # Create an ECDSA P-384 signing key
 az keyvault key create --name MyKey --vault-name MyKeyVault --curve P-384
 
-# Attempt login to show the public key
-mcp-publisher login dns azure-key-vault --domain=example.com --vault MyKeyVault --key MyKey
+# Print the public record
+mcp-publisher login dns azure-key-vault --print-record --vault MyKeyVault --key MyKey
 
-# Copy the "Expected proof record" and add the TXT record
+# Add the printed line as the TXT value
 # example.com. IN TXT "v=MCPv1; k=ecdsap384; p=PUBLIC_KEY"
 
-# Re-run the login command
+# Log in once the record is visible
 mcp-publisher login dns azure-key-vault --domain=example.com --vault MyKeyVault --key MyKey
 ```
 

@@ -76,12 +76,12 @@ Either way the token needs **no** repository scopes — the registry never reads
 DNS authentication is a domain-based authentication method that relies on a DNS TXT record.
 
 <Warning>
-  The TXT record must be placed on the **apex** of your domain (e.g. `example.com`), **not** under a selector like `_mcp-auth.example.com` or `_mcp-registry.example.com`. MCP DNS auth follows SPF-style placement (apex), not DKIM-style (selector). If you put the record under a selector, the registry will not see it and authentication will fail with a generic signature error.
+  Publish the TXT record at the exact domain passed to `--domain`. For `--domain example.com`, use `example.com`. Records under selectors such as `_mcp-auth.example.com` cannot authorize a login.
 
-  If you rotate keys, also remember to remove the previous TXT record from the apex — a stale record left behind will be tried first and cause verification to fail.
+  The Registry tries all valid MCP keys. For a [planned rotation](#rotating-and-retiring-authentication-keys), verify the new key and switch publishers before removing the retired key.
 </Warning>
 
-To perform DNS authentication using the `mcp-publisher` CLI tool, run the following commands in your server project directory to generate a TXT record based on a public/private key pair:
+If you already have a hex key file, print its public TXT value with `mcp-publisher login dns --print-record --private-key-file key.hex`. Add `--algorithm ecdsap384` for P-384. To set up a new key, follow the steps for your provider below.
 
 <Note>
   The Ed25519 codepath requires **OpenSSL 3.0 or later**. macOS ships with LibreSSL by default (the system `openssl` binary), which does not implement Ed25519 in `genpkey` and fails with `Algorithm Ed25519 not found`. On macOS, install OpenSSL 3 (`brew install openssl@3`) and invoke it explicitly — for example, replace `openssl` with `/opt/homebrew/opt/openssl@3/bin/openssl` (Apple Silicon) or `/usr/local/opt/openssl@3/bin/openssl` (Intel) in the commands below. The ECDSA P-384 codepath works on LibreSSL.
@@ -132,10 +132,10 @@ gcloud kms keys create "${MY_KEY_NAME}" --default-algorithm=ec-sign-ed25519 --pu
 # Enable Application Default Credentials (ADC) so the publisher tool can sign
 gcloud auth application-default login
 
-# Attempt login to show the public key
-mcp-publisher login dns google-kms --domain="${MY_DOMAIN}" --resource="projects/${MY_PROJECT}/locations/global/keyRings/${MY_KEYRING}/cryptoKeys/${MY_KEY_NAME}/cryptoKeyVersions/1"
+# Print the public record without signing or logging in
+mcp-publisher login dns google-kms --print-record --resource="projects/${MY_PROJECT}/locations/global/keyRings/${MY_KEYRING}/cryptoKeys/${MY_KEY_NAME}/cryptoKeyVersions/1"
 
-# Copy the "Expected proof record":
+# Use the printed line as the TXT value
 # ${MY_DOMAIN}. IN TXT "v=MCPv1; k=ed25519; p=${PUBLIC_KEY}"
 ```
 
@@ -161,16 +161,16 @@ az keyvault create --name "${MY_KEY_VAULT}" --location westus --resource-group "
 # Create an ECDSA P-384 signing key
 az keyvault key create --name "${MY_KEY_NAME}" --vault-name "${MY_KEY_VAULT}" --curve P-384
 
-# Attempt login to show the public key
-mcp-publisher login dns azure-key-vault --domain="${MY_DOMAIN}" --vault "${MY_KEY_VAULT}" --key "${MY_KEY_NAME}"
+# Print the public record without signing or logging in
+mcp-publisher login dns azure-key-vault --print-record --vault "${MY_KEY_VAULT}" --key "${MY_KEY_NAME}"
 
-# Copy the "Expected proof record":
+# Use the printed line as the TXT value
 # ${MY_DOMAIN}. IN TXT "v=MCPv1; k=ecdsap384; p=${PUBLIC_KEY}"
 ```
 
 </CodeGroup>
 
-Then add the TXT record using your DNS provider's control panel. It may take several minutes for the TXT record to propagate. After the TXT record has propagated, log in using the `mcp-publisher login` command:
+Add the TXT record using your DNS provider's control panel. If the panel has a separate value field, enter the complete `v=MCPv1` line there, including any trailing `=` characters. [Check the public TXT record](#dns-verify-the-txt-record-before-logging-in) and allow time for DNS caches to update. Once the record is visible, run the login command with the same key.
 
 <CodeGroup>
 
@@ -215,7 +215,7 @@ mcp-publisher login dns azure-key-vault --domain="${MY_DOMAIN}" --vault "${MY_KE
 
 HTTP authentication is a domain-based authentication method that relies on a `/.well-known/mcp-registry-auth` file hosted on your domain. For example, `https://example.com/.well-known/mcp-registry-auth`.
 
-To perform HTTP authentication using the `mcp-publisher` CLI tool, run the following commands in your server project directory to generate an `mcp-registry-auth` file based on a public/private key pair:
+If you already have a hex key file, run `mcp-publisher login http --print-record --private-key-file key.hex`. Add `--algorithm ecdsap384` for P-384. Copy the output into `mcp-registry-auth`, preserving other active records. To set up a new key, follow the steps below.
 
 <Note>
   As with DNS authentication, the Ed25519 codepath requires **OpenSSL 3.0 or later**. macOS's system LibreSSL does not support Ed25519 in `genpkey`. See the note in the [DNS Authentication](#dns-authentication) section for the macOS workaround.
@@ -262,10 +262,10 @@ gcloud kms keys create "${MY_KEY_NAME}" --default-algorithm=ec-sign-ed25519 --pu
 # Enable Application Default Credentials (ADC) so the publisher tool can sign
 gcloud auth application-default login
 
-# Attempt login to show the public key
-mcp-publisher login http google-kms --domain="${MY_DOMAIN}" --resource="projects/${MY_PROJECT}/locations/global/keyRings/${MY_KEYRING}/cryptoKeys/${MY_KEY_NAME}/cryptoKeyVersions/1"
+# Print the public record without signing or logging in
+mcp-publisher login http google-kms --print-record --resource="projects/${MY_PROJECT}/locations/global/keyRings/${MY_KEYRING}/cryptoKeys/${MY_KEY_NAME}/cryptoKeyVersions/1"
 
-# Copy the "Expected proof record" to `./mcp-registry-auth`:
+# Add the printed line to `./mcp-registry-auth`
 # v=MCPv1; k=ed25519; p=${PUBLIC_KEY}
 ```
 
@@ -291,16 +291,16 @@ az keyvault create --name "${MY_KEY_VAULT}" --location westus --resource-group "
 # Create an ECDSA P-384 signing key
 az keyvault key create --name "${MY_KEY_NAME}" --vault-name "${MY_KEY_VAULT}" --curve P-384
 
-# Attempt login to show the public key
-mcp-publisher login http azure-key-vault --domain="${MY_DOMAIN}" --vault "${MY_KEY_VAULT}" --key "${MY_KEY_NAME}"
+# Print the public record without signing or logging in
+mcp-publisher login http azure-key-vault --print-record --vault "${MY_KEY_VAULT}" --key "${MY_KEY_NAME}"
 
-# Copy the "Expected proof record" to `./mcp-registry-auth`:
+# Add the printed line to `./mcp-registry-auth`
 # v=MCPv1; k=ecdsap384; p=${PUBLIC_KEY}
 ```
 
 </CodeGroup>
 
-Then host the `mcp-registry-auth` file at `/.well-known/mcp-registry-auth` on your domain. After the file is hosted, log in using the `mcp-publisher login` command:
+Host the file at `https://<your-domain>/.well-known/mcp-registry-auth`. [Check the response](#troubleshooting-failed-http-verification) before logging in. A direct HTTPS GET should return HTTP 200 with the complete `v=MCPv1` line, including any trailing `=` characters. A default HTML page can also return 200. Once the record is visible, run the login command with the same key.
 
 <CodeGroup>
 
@@ -418,14 +418,16 @@ If `mcp-publisher login dns` or `login http` fails, check the published proof re
 
 ### Compare the "Expected proof record" against what is actually published
 
-Each login invocation prints an `Expected proof record:` line, for example:
+With `login dns` or `login http`, use `--print-record` with the same key options to print just the public record. The domain is optional. This skips signing, Registry requests and token storage. Cloud keys still require authenticated access to read the public key. If your CLI lacks this flag, upgrade it or use the record printed during normal login.
+
+A normal domain login prints the record below `Expected proof record:`.
 
 ```text Output
 Expected proof record:
 v=MCPv1; k=ed25519; p=CmELkdW27Q+pySZRD1ezkXAG/SbeDhGWAjtuKKMKixg=
 ```
 
-Check that the algorithm (`k=`) and public key (`p=`) in the published MCPv1 record match the current login command's output. Rerun the login command after rotating a key so you compare against the freshly derived public key. For HTTP verification, surrounding whitespace and trailing newlines are trimmed; their presence alone does not cause a signature mismatch. Avoid editing or wrapping the public-key data itself.
+Check that the algorithm (`k=`) and public key (`p=`) in the published MCPv1 record match the current login command's output. Run `--print-record` again after rotating a key so you compare against the freshly derived public key. For HTTP verification, surrounding whitespace and trailing newlines are trimmed; their presence alone does not cause a signature mismatch. Avoid editing or wrapping the public-key data itself.
 
 When a signature does not match, the Registry's error includes fingerprints of the published keys it tried. Compare these with the key you intended to publish to help identify a stale record or a mismatch between the private key and published public key.
 

@@ -64,6 +64,16 @@ func (g *Signer) GetSignedTimestamp(ctx context.Context) (*string, []byte, error
 	return g.SignTimestamp(ctx, "")
 }
 
+func (g *Signer) ProofRecord(ctx context.Context) (string, error) {
+	client, err := kms.NewKeyManagementClient(ctx)
+	if err != nil {
+		return "", fmt.Errorf("failed to create KMS client: %w", err)
+	}
+	defer client.Close()
+	record, _, err := g.publicRecord(ctx, client)
+	return record, err
+}
+
 // SignTimestamp creates the timestamp after any key lookup, preserving the freshness window.
 func (g *Signer) SignTimestamp(ctx context.Context, prefix string) (*string, []byte, error) {
 	client, err := kms.NewKeyManagementClient(ctx)
@@ -73,11 +83,12 @@ func (g *Signer) SignTimestamp(ctx context.Context, prefix string) (*string, []b
 	defer client.Close()
 
 	// Fetch public key (PEM) so we can output expected proof record.
-	algo, err := g.showPublicKeyAndGetAlgorithm(ctx, client)
+	record, algo, err := g.publicRecord(ctx, client)
 	if err != nil {
 		return nil, nil, err
 	}
 
+	auth.PrintKeyInfo(record)
 	timestamp := auth.GetTimestamp()
 
 	fmt.Fprintln(os.Stdout, "Executing the sign request...")
@@ -115,38 +126,36 @@ func (g *Signer) SignTimestamp(ctx context.Context, prefix string) (*string, []b
 	return nil, nil, fmt.Errorf("unsupported algorithm: %s", algo)
 }
 
-func (g *Signer) showPublicKeyAndGetAlgorithm(ctx context.Context, client *kms.KeyManagementClient) (auth.CryptoAlgorithm, error) {
+func (g *Signer) publicRecord(ctx context.Context, client *kms.KeyManagementClient) (string, auth.CryptoAlgorithm, error) {
 	pubResp, err := client.GetPublicKey(ctx, &kmspb.GetPublicKeyRequest{Name: g.resource})
 	if err != nil {
-		return "", fmt.Errorf("failed to get public key: %w", err)
+		return "", "", fmt.Errorf("failed to get public key: %w", err)
 	}
 
 	block, _ := pem.Decode([]byte(pubResp.Pem))
 	if block == nil {
-		return "", errors.New("failed to decode PEM public key from KMS")
+		return "", "", errors.New("failed to decode PEM public key from KMS")
 	}
 
 	parsed, err := x509.ParsePKIXPublicKey(block.Bytes)
 	if err != nil {
-		return "", fmt.Errorf("failed to parse public key: %w", err)
+		return "", "", fmt.Errorf("failed to parse public key: %w", err)
 	}
 
 	switch pubResp.Algorithm { //nolint:exhaustive
 	case kmspb.CryptoKeyVersion_EC_SIGN_ED25519:
 		pk, ok := parsed.(ed25519.PublicKey)
 		if !ok {
-			return "", errors.New("KMS reported ED25519 but parsed key is different type")
+			return "", "", errors.New("KMS reported ED25519 but parsed key is different type")
 		}
-		auth.PrintEd25519KeyInfo(pk)
-		return auth.AlgorithmEd25519, nil
+		return auth.Ed25519Record(pk), auth.AlgorithmEd25519, nil
 	case kmspb.CryptoKeyVersion_EC_SIGN_P384_SHA384:
 		pk, ok := parsed.(*ecdsa.PublicKey)
 		if !ok || pk.Curve != elliptic.P384() {
-			return "", errors.New("KMS reported P-384 but parsed key mismatch")
+			return "", "", errors.New("KMS reported P-384 but parsed key mismatch")
 		}
-		auth.PrintEcdsaP384KeyInfo(*pk)
-		return auth.AlgorithmECDSAP384, nil
+		return auth.ECDSAP384Record(*pk), auth.AlgorithmECDSAP384, nil
 	default:
-		return "", fmt.Errorf("unsupported KMS key algorithm: %s", pubResp.Algorithm.String())
+		return "", "", fmt.Errorf("unsupported KMS key algorithm: %s", pubResp.Algorithm.String())
 	}
 }
