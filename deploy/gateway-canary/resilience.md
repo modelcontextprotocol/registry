@@ -25,17 +25,22 @@ The [original qualification](standalone-validation.md) remains historical.
 
 ## Read requests
 
-Staging enables `mcp-registry:gatewayRejectReadBodies`. Production records
-diagnostics first. The policy returns 400 for GET and HEAD with a declared
-positive Content-Length on either gateway. Zero or absent lengths pass, as
-do writes. The rule cannot determine the size of an undeclared body.
-The existing 1 MiB body limit stays in place. Total logged request bytes
-include headers, so a large record alone cannot predict a rejection.
+Both hosted stacks enable `mcp-registry:gatewayLimitHeadRequests`. Registry
+and Grafana return 413 before proxying a HEAD request over **100,000 bytes**.
+The cap uses NGINX's `$request_length`, which includes the request line,
+headers and body. A HEAD request can still query a resource of any size.
 
-Check normal API reads, login, Grafana assets, publishing and HTTP-01 renewal
-on staging. Review declared lengths and 400s by route and protocol before
-setting the same flag in production. Disable the flag to roll back the rule.
-The ordinary access-log sampling policy still applies.
+The gateway uses [client_body_early_read](https://nginx.org/en/docs/http/ngx_http_core_module.html#client_body_early_read)
+for HEAD only, so the check also sees data sent without Content-Length.
+NGINX can buffer the body to disk before deciding. The existing 1 MiB body
+limit still applies. Staging also enables `mcp-registry:gatewayRejectReadBodies`.
+After the size check, this rule returns 400 for GET and HEAD requests that
+declare a positive Content-Length. Production leaves that separate rule off.
+
+After rollout, check `request_bytes`, `declared_length`, `protocol` and
+`upstream` for HEAD responses with status 413. Check gateway CPU and readiness
+during bursts because reading requests still costs work. To roll back the cap
+in one environment, disable `gatewayLimitHeadRequests` in that stack and redeploy.
 
 ## Move Grafana onto separate proxy pods
 

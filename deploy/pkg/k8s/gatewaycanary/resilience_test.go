@@ -27,6 +27,7 @@ func TestGrafanaGatewayPhases(t *testing.T) {
 					}
 				}
 				cfg["mcp-registry:gatewayGrafanaPhase"] = phase
+				cfg["mcp-registry:gatewayLimitHeadRequests"] = "true"
 				m := &vectorReservationMocks{registered: make(chan pulumi.MockResourceArgs, 200)}
 				err := pulumi.RunErr(func(ctx *pulumi.Context) error {
 					solver := GrafanaSolver(ctx)
@@ -94,6 +95,7 @@ func TestGrafanaGatewayPhases(t *testing.T) {
 				if strings.Contains(policy, "$unexpected_length") != (env == "staging") {
 					t.Error("wrong read policy")
 				}
+				assertHeadLimit(t, specs["SnippetsPolicy/shared"])
 				for _, key := range []string{"Gateway/" + EdgeGateway, "HTTPRoute/redirect"} {
 					if strings.Contains(asJSON(specs[key]), host) != (phase != "isolated") {
 						t.Error("wrong shared host", key)
@@ -181,6 +183,35 @@ func assertParents(t *testing.T, raw any, phase, section string) {
 	}
 	if got[EdgeGateway] != (phase != "isolated") || got[grafanaGateway] != (phase != "") {
 		t.Fatalf("wrong parents in %q: %v", phase, got)
+	}
+}
+
+func assertHeadLimit(t *testing.T, policy map[string]any) {
+	t.Helper()
+	values := map[string]string{}
+	for _, raw := range policy["snippets"].([]any) {
+		s := raw.(map[string]any)
+		values[s["context"].(string)] = s["value"].(string)
+	}
+	for _, directive := range []string{
+		"map $request_method $read_head_body", "HEAD 1;",
+		`map "$request_method:$request_length" $head_too_large`, "HEAD:100000 0;", `"~^HEAD:[0-9]{6,}$" 1;`,
+	} {
+		if !strings.Contains(values["http"], directive) {
+			t.Errorf("missing HEAD limit directive %q", directive)
+		}
+	}
+	if !strings.Contains(values["http.server"], "client_body_early_read $read_head_body;\nif ($head_too_large) { return 413; }") {
+		t.Error("expected a HEAD size check after early body reading")
+	}
+}
+
+func TestHeadLimitRequiresStandalone(t *testing.T) {
+	cfg := productionConfig("managed")
+	cfg["mcp-registry:gatewayLimitHeadRequests"] = "true"
+	err := pulumi.RunErr(Validate, pulumi.WithMocks("test", "prod", mocks{}), func(i *pulumi.RunInfo) { i.Config = cfg })
+	if err == nil || !strings.Contains(err.Error(), "gatewayLimitHeadRequests") {
+		t.Fatalf("expected standalone validation error, got %v", err)
 	}
 }
 

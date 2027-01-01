@@ -230,9 +230,7 @@ func deployHandoff(ctx *pulumi.Context, provider *kubernetes.Provider, grafanaIP
 			return fmt.Errorf("production gzip host contract missing")
 		}
 	}
-	if config.New(ctx, "mcp-registry").GetBool("gatewayRejectReadBodies") {
-		guardReadBodies(objects)
-	}
+	configureReadGuards(objects, config.New(ctx, "mcp-registry"))
 	if GrafanaPhase(ctx) != "" {
 		objects = splitGrafana(ctx, objects, grafanaIP)
 	}
