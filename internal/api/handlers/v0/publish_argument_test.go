@@ -19,6 +19,7 @@ import (
 	"github.com/modelcontextprotocol/registry/internal/config"
 	"github.com/modelcontextprotocol/registry/internal/database"
 	"github.com/modelcontextprotocol/registry/internal/service"
+	"github.com/modelcontextprotocol/registry/internal/validators"
 	"github.com/modelcontextprotocol/registry/pkg/model"
 	"github.com/stretchr/testify/require"
 )
@@ -45,21 +46,25 @@ func TestPublishEndpoint_ArgumentPresence(t *testing.T) {
 				mux := http.NewServeMux()
 				api := humago.New(mux, huma.DefaultConfig("Test API", "1.0.0"))
 				v0.RegisterPublishEndpoint(api, prefix, registry, cfg, auth.NewJWTManager(cfg))
+				v0.RegisterValidateEndpoint(api, prefix)
 
 				for i, tc := range []struct {
-					name   string
-					arg    string
-					status int
+					name        string
+					arg         string
+					status      int
+					warnRuntime bool
 				}{
-					{"empty value", `{"type":"positional","value":""}`, http.StatusOK},
-					{"empty hint", `{"type":"positional","valueHint":""}`, http.StatusOK},
-					{"both empty", `{"type":"positional","value":"","valueHint":""}`, http.StatusOK},
-					{"value", `{"type":"positional","value":"file.txt"}`, http.StatusOK},
-					{"hint", `{"type":"positional","valueHint":"file"}`, http.StatusOK},
-					{"named", `{"type":"named","name":"--file","value":""}`, http.StatusOK},
-					{"missing", `{"type":"positional"}`, http.StatusUnprocessableEntity},
-					{"null", `{"type":"positional","value":null}`, http.StatusUnprocessableEntity},
-					{"invalid type", `{"type":"literal","value":"file.txt"}`, http.StatusUnprocessableEntity},
+					{"empty value", `{"type":"positional","value":""}`, http.StatusOK, false},
+					{"empty hint", `{"type":"positional","valueHint":""}`, http.StatusOK, false},
+					{"both empty", `{"type":"positional","value":"","valueHint":""}`, http.StatusOK, false},
+					{"value", `{"type":"positional","value":"file.txt"}`, http.StatusOK, true},
+					{"hint", `{"type":"positional","valueHint":"file"}`, http.StatusOK, true},
+					{"named", `{"type":"named","name":"--file","value":""}`, http.StatusOK, false},
+					{"required switch", `{"type":"named","name":"-y","isRequired":true}`, http.StatusOK, false},
+					{"switch with value", `{"type":"named","name":"-y","value":"serve"}`, http.StatusOK, true},
+					{"missing", `{"type":"positional"}`, http.StatusUnprocessableEntity, false},
+					{"null", `{"type":"positional","value":null}`, http.StatusUnprocessableEntity, false},
+					{"invalid type", `{"type":"literal","value":"file.txt"}`, http.StatusUnprocessableEntity, false},
 				} {
 					t.Run(tc.name, func(t *testing.T) {
 						name := fmt.Sprintf("example/argument-%d", i)
@@ -72,6 +77,30 @@ func TestPublishEndpoint_ArgumentPresence(t *testing.T) {
 						require.Equal(t, tc.status, rr.Code, rr.Body.String())
 						if tc.status != http.StatusOK {
 							return
+						}
+
+						// A server command in the runtime position should warn on both
+						// routes without rejecting the manifest or changing the stored value.
+						var published service.PublicationResult
+						require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &published))
+						check := httptest.NewRequest(http.MethodPost, prefix+"/validate", bytes.NewBufferString(body))
+						check.Header.Set("Content-Type", "application/json")
+						preview := httptest.NewRecorder()
+						mux.ServeHTTP(preview, check)
+						require.Equal(t, http.StatusOK, preview.Code)
+						var validation validators.ValidationResult
+						require.NoError(t, json.Unmarshal(preview.Body.Bytes(), &validation))
+						require.True(t, validation.Valid)
+						if field == "runtimeArguments" && tc.warnRuntime {
+							require.Len(t, validation.Issues, 1)
+							require.Equal(t, "misplaced-runtime-argument", validation.Issues[0].Reference)
+							require.NotNil(t, published.Validation)
+							require.Equal(t, validation.Issues, published.Validation.Issues)
+						} else {
+							require.Empty(t, validation.Issues)
+							if published.Validation != nil {
+								require.Empty(t, published.Validation.Issues)
+							}
 						}
 
 						// Read through the service again to exercise JSONB storage decoding,

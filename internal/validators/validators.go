@@ -372,6 +372,7 @@ func validatePackageField(ctx *ValidationContext, obj *model.Package) *Validatio
 		argResult := validateArgument(ctx.Field("runtimeArguments").Index(i), &arg)
 		result.Merge(argResult)
 	}
+	warnMisplacedRuntimeArgument(ctx, obj, result)
 
 	// Validate package arguments
 	for i, arg := range obj.PackageArguments {
