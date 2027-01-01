@@ -584,37 +584,6 @@ stays in git, but re-importing it by hand would be needed to bring them back.
 
 Alert rules and their contact point are covered in [Grafana Alerts](#grafana-alerts).
 
-## External Grafana availability
-
-Cloud Monitoring checks the public Grafana hostname independently of the cluster
-and Grafana's own alert rules. Every minute, checkers in Iowa, Europe and Asia
-Pacific request `/api/health` over HTTPS. A pass requires a valid certificate,
-HTTP 200 within ten seconds and a JSON `database` value of `ok`. The alert
-requires at least two failing locations for two minutes. Short disruptions can
-appear in Cloud Logging without sending an email.
-
-Like the backup alerts, this is a separate admin operation. Merging or deploying
-the stack does not enable it. Run from the repository root with a gcloud identity
-that can list notification channels and manage uptime checks and alert policies
-in the target project. The default preview only reads Cloud Monitoring.
-
-```bash
-python3 tools/admin/configure-grafana-uptime.py staging
-python3 tools/admin/configure-grafana-uptime.py staging --apply
-```
-
-Check the results for all three locations in **Monitoring → Uptime checks**.
-Verify that the alert references the created check and the existing
-`Registry staging restore alerts` email channel. Repeat with `prod` for the
-`Registry backup alerts` email channel. The tool leaves channel settings
-unchanged. Rerunning it updates the same check and policy using their
-`managed_by=registry-grafana-uptime` label.
-
-The check follows public DNS across the gateway migration. Test the new IP
-separately before cutover. A passing health check does not exercise login or
-dashboard queries. During an incident, compare the failed locations and TLS
-errors with gateway endpoints, Grafana pod readiness and database health.
-
 ## Grafana Alerts
 
 The alert rules and the Discord contact point they notify are kept in this
