@@ -90,3 +90,26 @@ func TestCreateSigner_EmptyKeyKeepsRequiredError(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "private key (hex) is required")
 }
+
+func TestPrintRecordFlags(t *testing.T) {
+	for _, tc := range []struct {
+		args   []string
+		signer SignerType
+	}{
+		{[]string{"dns", "google-kms", "--resource", "key-version", "--print-record"}, GoogleKMSSignerType},
+		{[]string{"http", "azure-key-vault", "--print-record", "--vault", "vault", "--key", "key"}, AzureKeyVaultSignerType},
+	} {
+		flags, err := parseLoginFlags(tc.args[0], tc.args)
+		require.NoError(t, err)
+		require.True(t, flags.PrintRecord)
+		require.Equal(t, tc.signer, flags.SignerType)
+	}
+	for _, args := range [][]string{
+		{"dns", "--print-record", "google-kms", "--resource", "key-version"},
+		{"http", "--domain", "example.com", "azure-key-vault", "--print-record"},
+		{"dns", "--print-record", "--private-key-file="},
+	} {
+		_, err := parseLoginFlags(args[0], args)
+		require.Error(t, err)
+	}
+}
