@@ -205,6 +205,12 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 		deploymentOptions = append(deploymentOptions, pulumi.IgnoreChanges([]string{"spec.replicas"}))
 		maxSurge, maxUnavailable = 0, 1
 	}
+	if environment == coordinatedEnvironment && gatewaycanary.Compact(ctx) {
+		// Compact staging has one serving pod. Keep it until the replacement
+		// is ready and the Gateway has had time to pick up the new endpoint.
+		maxSurge, maxUnavailable = 1, 0
+		minReadySeconds = pulumi.IntPtr(10)
+	}
 	if appAutoscaling || conf.Get("productionAppScaling") == "prepare" {
 		poolMaximum := "30"
 		if conf.Get("productionSyncCapacity") != "" {
