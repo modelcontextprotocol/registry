@@ -3,9 +3,11 @@ package commands
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"testing"
 
+	"github.com/modelcontextprotocol/registry/pkg/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -97,4 +99,24 @@ func TestDetectRepoID(t *testing.T) {
 		assert.Empty(t, id)
 		assert.Error(t, err)
 	})
+}
+
+func TestDetectPyPIPackageIdentifier(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		manifest string
+		want     string
+	}{
+		{"project before inline comment", "[project]\n  name = 'weather-mcp' # package name\r\n", "weather-mcp"},
+		{"project wins over tool metadata", "[tool.poetry]\nname = 'old'\n[project]\nname = \"weather-mcp\"\n", "weather-mcp"},
+		{"legacy Poetry", "[tool.poetry]\nname = \"weather-mcp\"\n", "weather-mcp"},
+		{"unrelated name", "[tool.example]\nname = 'unrelated'\n", "your-package"},
+		{"malformed manifest", "[project]\nname = 'unfinished\n", "your-package"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			require.NoError(t, os.WriteFile("pyproject.toml", []byte(tc.manifest), 0600))
+			assert.Equal(t, tc.want, detectPackageIdentifier("com.example/test", model.RegistryTypePyPI))
+		})
+	}
 }
