@@ -21,6 +21,9 @@ import (
 	"github.com/modelcontextprotocol/registry/internal/auth"
 	"github.com/modelcontextprotocol/registry/internal/config"
 	"github.com/modelcontextprotocol/registry/internal/domainproof"
+	"github.com/modelcontextprotocol/registry/internal/telemetry"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 )
 
 // readErrorBody reads an upstream error response body for inclusion in an
@@ -73,6 +76,7 @@ type KeyFetcher func(ctx context.Context, domain string) ([]string, error)
 
 // CoreAuthHandler represents the common handler structure
 type CoreAuthHandler struct {
+	metrics    *telemetry.Metrics
 	config     *config.Config
 	jwtManager *auth.JWTManager
 }
@@ -87,16 +91,26 @@ func NewCoreAuthHandler(cfg *config.Config, manager *auth.JWTManager) *CoreAuthH
 
 // ValidateDomainAndTimestamp validates the domain format and timestamp
 func ValidateDomainAndTimestamp(domain, timestamp string) (*time.Time, error) {
+	if err := validateDomain(domain); err != nil {
+		return nil, err
+	}
+	return validateTimestamp(timestamp)
+}
+
+func validateDomain(domain string) error {
 	if !IsValidDomain(domain) {
-		return nil, fmt.Errorf("invalid domain format")
+		return fmt.Errorf("invalid domain format")
 	}
 
 	if isGitHubPagesDomain(domain) {
-		return nil, fmt.Errorf(
+		return fmt.Errorf(
 			"github.io domains cannot be used with DNS/HTTP authentication; " +
 				"use GitHub authentication for io.github.* namespaces")
 	}
+	return nil
+}
 
+func validateTimestamp(timestamp string) (*time.Time, error) {
 	ts, err := time.Parse(time.RFC3339, timestamp)
 	if err != nil {
 		return nil, fmt.Errorf("invalid timestamp format: %w", err)
@@ -282,6 +296,17 @@ func (h *CoreAuthHandler) domainProof(method auth.Method, domain, timestamp, sig
 	return []byte(prefix + timestamp), signature, nil
 }
 
+func (h *CoreAuthHandler) recordFailure(ctx context.Context, method auth.Method, format, stage string) {
+	if h.metrics == nil || h.metrics.DomainAuthFailures == nil || (method != auth.MethodDNS && method != auth.MethodHTTP) {
+		return
+	}
+	h.metrics.DomainAuthFailures.Add(ctx, 1, metric.WithAttributes(
+		attribute.String("method", string(method)),
+		attribute.String("proof_format", format),
+		attribute.String("stage", stage),
+	))
+}
+
 // ExchangeToken is a shared method for token exchange that takes a key fetcher function,
 // subdomain inclusion flag, and auth method
 func (h *CoreAuthHandler) ExchangeToken(
@@ -290,21 +315,61 @@ func (h *CoreAuthHandler) ExchangeToken(
 	keyFetcher KeyFetcher,
 	includeSubdomains bool,
 	authMethod auth.Method) (*auth.TokenResponse, error) {
-	_, err := ValidateDomainAndTimestamp(domain, timestamp)
-	if err != nil {
+	// Only attribute a format after parsing the proof. Never use request or error text as labels.
+	format := "unknown"
+	fail := func(stage string, err error) (*auth.TokenResponse, error) {
+		h.recordFailure(ctx, authMethod, format, stage)
 		return nil, err
+	}
+
+	if err := validateDomain(domain); err != nil {
+		return fail("domain", err)
+	}
+	if _, err := validateTimestamp(timestamp); err != nil {
+		return fail("timestamp", err)
 	}
 
 	messageBytes, signature, err := h.domainProof(authMethod, domain, timestamp, signedTimestamp)
 	if err != nil {
-		return nil, err
+		return fail("proof", err)
+	}
+	if strings.HasPrefix(signedTimestamp, domainproof.Marker) {
+		format = "bound"
+	} else if len(signature) != 0 {
+		format = "legacy"
 	}
 
 	keyStrings, err := keyFetcher(ctx, domain)
 	if err != nil {
-		return nil, fmt.Errorf("failed to fetch keys: %w", err)
+		return fail("key_fetch", fmt.Errorf("failed to fetch keys: %w", err))
 	}
 
+	publicKeys, err := domainPublicKeys(keyStrings, authMethod)
+	if err != nil {
+		return fail("key_record", err)
+	}
+
+	err = VerifySignatureWithKeys(publicKeys, messageBytes, signature)
+	if err != nil {
+		return fail("verification", err)
+	}
+
+	permissions := BuildPermissions(domain, includeSubdomains)
+
+	response, err := h.CreateJWTClaimsAndToken(ctx, authMethod, domain, permissions)
+	if err != nil {
+		if errors.Is(err, auth.ErrNamespaceBlocked) || errors.Is(err, auth.ErrNamespacePolicyUnavailable) {
+			return nil, err
+		}
+		return fail("token", err)
+	}
+	if h.config.DomainAuthURL != "" && format == "legacy" {
+		log.Printf("domain-auth: accepted legacy %s proof", authMethod)
+	}
+	return response, nil
+}
+
+func domainPublicKeys(keyStrings []string, authMethod auth.Method) ([]PublicKeyInfo, error) {
 	publicKeysAndErrors := ParseMCPKeysFromStrings(keyStrings)
 	if len(publicKeysAndErrors) == 0 {
 		switch authMethod {
@@ -333,19 +398,7 @@ func (h *CoreAuthHandler) ExchangeToken(
 	if len(publicKeys) == 0 {
 		return nil, fmt.Errorf("no valid MCP public key found")
 	}
-
-	err = VerifySignatureWithKeys(publicKeys, messageBytes, signature)
-	if err != nil {
-		return nil, err
-	}
-
-	permissions := BuildPermissions(domain, includeSubdomains)
-
-	response, err := h.CreateJWTClaimsAndToken(ctx, authMethod, domain, permissions)
-	if err == nil && h.config.DomainAuthURL != "" && !strings.HasPrefix(signedTimestamp, domainproof.Marker) {
-		log.Printf("domain-auth: accepted legacy %s proof", authMethod)
-	}
-	return response, err
+	return publicKeys, nil
 }
 
 func ParseMCPKeysFromStrings(inputs []string) []struct {

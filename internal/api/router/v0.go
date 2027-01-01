@@ -32,7 +32,7 @@ func registerVersionedRoutes(
 	v0.RegisterEditEndpoints(api, pathPrefix, registry, cfg, manager)
 	v0.RegisterStatusEndpoints(api, pathPrefix, registry, manager)
 	v0.RegisterAllVersionsStatusEndpoints(api, pathPrefix, registry, manager)
-	v0auth.RegisterAuthEndpoints(api, pathPrefix, cfg, manager)
+	v0auth.RegisterAuthEndpoints(api, pathPrefix, cfg, manager, metrics)
 	v0.RegisterPublishEndpoint(api, pathPrefix, registry, cfg, manager)
 	v0.RegisterPublisherValidationEndpoint(api, pathPrefix, cfg, registry, manager)
 }

@@ -21,7 +21,8 @@ const (
 )
 
 type Metrics struct {
-	PublishRejections metric.Int64Counter
+	DomainAuthFailures metric.Int64Counter
+	PublishRejections  metric.Int64Counter
 	// Requests tracks completed HTTP requests, including cancellations.
 	Requests         metric.Int64Counter
 	RequestArrivals  metric.Int64Counter
@@ -90,14 +91,21 @@ func NewMetrics(meter metric.Meter) (*Metrics, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to create publish rejection counter: %w", err)
 	}
+	domainFailures, err := meter.Int64Counter(Namespace+".domain.auth.failures",
+		metric.WithDescription("Failed DNS and HTTP domain token exchanges by method, proof format and stage, excluding namespace policy errors"))
+	if err != nil {
+		return nil, fmt.Errorf("failed to create domain authentication counter: %w", err)
+	}
+
 	return &Metrics{
-		PublishRejections: rejections,
-		Requests:          req,
-		RequestArrivals:   arrivals,
-		RequestsInFlight:  inFlight,
-		RequestDuration:   reqDuration,
-		ErrorCount:        errCount,
-		Up:                up,
+		DomainAuthFailures: domainFailures,
+		PublishRejections:  rejections,
+		Requests:           req,
+		RequestArrivals:    arrivals,
+		RequestsInFlight:   inFlight,
+		RequestDuration:    reqDuration,
+		ErrorCount:         errCount,
+		Up:                 up,
 	}, nil
 }
 

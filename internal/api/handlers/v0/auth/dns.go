@@ -12,6 +12,7 @@ import (
 	v0 "github.com/modelcontextprotocol/registry/internal/api/handlers/v0"
 	"github.com/modelcontextprotocol/registry/internal/auth"
 	"github.com/modelcontextprotocol/registry/internal/config"
+	"github.com/modelcontextprotocol/registry/internal/telemetry"
 )
 
 // DNSTokenExchangeInput represents the input for DNS-based authentication
@@ -54,8 +55,9 @@ func (h *DNSAuthHandler) SetResolver(resolver DNSResolver) {
 }
 
 // RegisterDNSEndpoint registers the DNS authentication endpoint
-func RegisterDNSEndpoint(api huma.API, pathPrefix string, cfg *config.Config, manager *auth.JWTManager) {
+func RegisterDNSEndpoint(api huma.API, pathPrefix string, cfg *config.Config, manager *auth.JWTManager, metrics *telemetry.Metrics) {
 	handler := NewDNSAuthHandler(cfg, manager)
+	handler.metrics = metrics
 
 	// DNS authentication endpoint
 	huma.Register(api, huma.Operation{

@@ -17,6 +17,7 @@ import (
 	v0 "github.com/modelcontextprotocol/registry/internal/api/handlers/v0"
 	"github.com/modelcontextprotocol/registry/internal/auth"
 	"github.com/modelcontextprotocol/registry/internal/config"
+	"github.com/modelcontextprotocol/registry/internal/telemetry"
 )
 
 // MaxKeyResponseSize is the maximum size of the response body from the HTTP endpoint.
@@ -371,8 +372,9 @@ func (h *HTTPAuthHandler) SetFetcher(fetcher HTTPKeyFetcher) {
 }
 
 // RegisterHTTPEndpoint registers the HTTP authentication endpoint
-func RegisterHTTPEndpoint(api huma.API, pathPrefix string, cfg *config.Config, manager *auth.JWTManager) {
+func RegisterHTTPEndpoint(api huma.API, pathPrefix string, cfg *config.Config, manager *auth.JWTManager, metrics *telemetry.Metrics) {
 	handler := NewHTTPAuthHandler(cfg, manager)
+	handler.metrics = metrics
 
 	// HTTP authentication endpoint
 	huma.Register(api, huma.Operation{
