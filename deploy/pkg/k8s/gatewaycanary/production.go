@@ -62,11 +62,19 @@ type publicCertificate struct {
 	hosts           []string
 }
 
-func publicCertificates(ctx *pulumi.Context) []publicCertificate {
+func grafanaHost(ctx *pulumi.Context) string {
 	if Production(ctx) {
-		return []publicCertificate{{"default", "mcp-registry-prod-tls", RegistryHosts(ctx)}, {"monitoring", "grafana-tls", []string{"grafana.prod.registry.modelcontextprotocol.io"}}}
+		return "grafana.prod.registry.modelcontextprotocol.io"
 	}
-	return []publicCertificate{{"default", "mcp-registry-staging-tls", RegistryHosts(ctx)}, {"monitoring", "grafana-tls", []string{"grafana.staging.registry.modelcontextprotocol.io"}}}
+	return "grafana.staging.registry.modelcontextprotocol.io"
+}
+
+func publicCertificates(ctx *pulumi.Context) []publicCertificate {
+	cert := "mcp-registry-staging-tls"
+	if Production(ctx) {
+		cert = "mcp-registry-prod-tls"
+	}
+	return []publicCertificate{{"default", cert, RegistryHosts(ctx)}, {"monitoring", "grafana-tls", []string{grafanaHost(ctx)}}}
 }
 
 // Rewrite only public host/Secret references. Policies and metric contracts are

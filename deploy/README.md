@@ -76,6 +76,28 @@ The one-off capacity adoption, resize, compression and security-upgrade wrappers
 have been retired. Use the normal full-stack commands below for future changes.
 `securityPatch202611: true` still selects the patched component versions; keep it enabled.
 
+### Rollout order
+
+For standalone staging and production, `make staging-up` and `make prod-up`
+use Python 3, `gcloud`, the GKE auth plugin and `kubectl` to check the target
+cluster. Each workflow keeps its environment lock through the final check.
+
+1. Wait for the previous gateway controller and proxy rollouts to finish.
+   Remove any temporary Grafana test gateway before deploying a shared stack.
+2. Within the saved plan, roll the catalog publisher and registry first.
+   Pulumi waits for ready replicas and for old pods to finish draining before
+   updating Gateway Fabric or its proxies.
+3. Wait for Gateway Fabric to reconcile the generated Deployments and for old
+   proxy pods to exit before reporting success.
+
+Each check requires 15 seconds of stable observations and times out after
+10 minutes. A failed check stops the deployment without undoing completed
+changes. Inspect Deployments and pods in `default`, `registry-gateway-canary`
+and `ingress-nginx` before retrying. Coordinate manual changes separately.
+Autoscaling and preemption can still occur during a release.
+
+### Application images
+
 `REGISTRY_STAGING_IMAGE` supplies the current build digest to staging without
 editing committed stack configuration. An optional `stagingImage` configuration
 value overrides it for an intentional diagnostic freeze and must be digest-pinned.
@@ -570,6 +592,7 @@ repository and provisioned by Pulumi:
 | What | File |
 |------|------|
 | Rule group `application_alerts` in the folder "application alerts" | `pkg/k8s/alerting/rules.yaml` |
+| Rule group `gateway_alerts` in the folder "application alerts" | `pkg/k8s/alerting/gateway.yaml` |
 | Contact point "Registry Dev" (Discord) | `pkg/k8s/alerting/contact-points.yaml` |
 
 They are provisioned only in an environment where
@@ -596,6 +619,18 @@ use the application histograms and evaluate every five minutes.
 The probe logs contain the check category, preview flag, duration and completion
 flag. A completed probe can still report an inconclusive result, for example
 when a rate limit prevents an upstream check.
+
+### Gateway stalls
+
+Every minute the gateway rule checks the last five minutes of completed requests.
+It fires if one proxy recorded at least ten requests taking over ten seconds and
+at least one request over 1,000,000 bytes, or at least fifty slow requests
+regardless of size. The two signals can come from different requests on that
+pod. The query combines Grafana and registry traffic and reports a single
+fleet result. An idle gateway returns zero. Check metric ingestion separately.
+
+See [worker diagnostics and Grafana isolation](gateway-canary/resilience.md)
+for investigation, rollout and rollback instructions.
 
 ### Setting the webhook
 
@@ -633,8 +668,8 @@ missing there may send "DatasourceNoData" notifications.
 Grafana refuses to save a provisioned rule or contact point from the UI, so a
 change goes through a pull request:
 
-1. For a threshold, a duration or a query, edit `pkg/k8s/alerting/rules.yaml`
-   directly. For a larger change, open the rule in Grafana, choose
+1. For a threshold, a duration or a query, edit the corresponding rule file
+   listed above. For a larger change, open the rule in Grafana, choose
    **Export → With modifications**, edit it there and export it as YAML, then
    copy the rule into the file.
 2. Keep the `uid` of an existing rule. Give a new rule a `uid` of its own and a

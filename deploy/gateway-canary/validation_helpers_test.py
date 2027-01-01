@@ -104,6 +104,22 @@ class ValidationHelpersTest(unittest.TestCase):
         self.assertEqual(signals, [(101, signal.SIGTERM), (101, signal.SIGKILL)])
         self.assertEqual(set(processes), {102, 103, 104})
 
+    def test_grafana_solver_keeps_registry_challenges_on_the_registry(self):
+        from native_acme import GRAFANA, solver_parents
+
+        def solver(*names):
+            refs = [dict(kind='Gateway', namespace='ingress-nginx', name=n, sectionName='http') for n in names]
+            return {'http01': {'gatewayHTTPRoute': {'parentRefs': refs}}}
+
+        default = solver('registry-edge')
+        for parents in [('registry-edge-grafana', 'registry-edge'), ('registry-edge-grafana',)]:
+            extra = dict(solver(*parents), selector={'dnsNames': [GRAFANA]})
+            expected = solver_parents([default, extra])
+            self.assertEqual(expected[GRAFANA], set(parents))
+            self.assertEqual(expected['staging.registry.modelcontextprotocol.io'], {'registry-edge'})
+        with self.assertRaises(AssertionError):
+            solver_parents([default, dict(default, selector={'dnsNames': [GRAFANA]})])
+
     def test_failed_create_cannot_delete_another_runs_secrets(self):
         module = importlib.import_module('native_acme')
         issuer = {'spec': {'acme': {'solvers': [{'http01': {'gatewayHTTPRoute': {'parentRefs': [{'kind': 'Gateway', 'name': 'registry-edge', 'namespace': 'ingress-nginx', 'sectionName': 'http'}]}}}]}}}

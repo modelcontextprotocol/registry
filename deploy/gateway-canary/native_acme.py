@@ -24,6 +24,29 @@ def fingerprints():
             for ns, name in [('default', 'mcp-registry-staging-tls'), ('monitoring', 'grafana-tls')]}
 
 
+GRAFANA = 'grafana.staging.registry.modelcontextprotocol.io'
+
+
+def parent_names(parents):
+    for ref in parents:
+        assert ref['kind'] == 'Gateway' and ref['namespace'] == 'ingress-nginx' and ref['sectionName'] == 'http'
+    return {ref['name'] for ref in parents}
+
+
+def solver_parents(solvers):
+    assert len(solvers) in (1, 2)
+    assert not solvers[0].get('selector')
+    default = parent_names(solvers[0]['http01']['gatewayHTTPRoute']['parentRefs'])
+    assert default == {'registry-edge'}
+    expected = {'staging.registry.modelcontextprotocol.io': default, GRAFANA: default}
+    if len(solvers) == 2:
+        assert solvers[1]['selector']['dnsNames'] == [GRAFANA]
+        names = parent_names(solvers[1]['http01']['gatewayHTTPRoute']['parentRefs'])
+        assert names in ({'registry-edge-grafana'}, {'registry-edge', 'registry-edge-grafana'})
+        expected[GRAFANA] = names
+    return expected
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--cmctl', required=True)
@@ -34,13 +57,11 @@ def main():
     output.write_text(json.dumps(report, indent=2) + '\n')
     issuer = get('get', 'clusterissuer', 'letsencrypt-prod')
     solver = issuer['spec']['acme']['solvers']
-    assert len(solver) == 1 and 'gatewayHTTPRoute' in solver[0]['http01']
-    parent = solver[0]['http01']['gatewayHTTPRoute']['parentRefs'][0]
-    assert all(parent.get(k) == v for k, v in {'kind': 'Gateway', 'name': 'registry-edge', 'namespace': 'ingress-nginx', 'sectionName': 'http'}.items())
+    expected = solver_parents(solver)
     before = fingerprints()
     report['native_gateway_solver'] = True
     name = 'gateway-native-proof-' + uuid.uuid4().hex
-    for ns, host in [('default', 'staging.registry.modelcontextprotocol.io'), ('monitoring', 'grafana.staging.registry.modelcontextprotocol.io')]:
+    for ns, host in [('default', 'staging.registry.modelcontextprotocol.io'), ('monitoring', GRAFANA)]:
         created = []
         proof = {'namespace': ns, 'host': host, 'observed_http_routes': [], 'completed': False, 'cleanup_errors': []}
         report['proofs'].append(proof)
@@ -61,7 +82,7 @@ def main():
                             continue
                         if host not in route['spec'].get('hostnames', []):
                             continue
-                        assert route['spec']['parentRefs'][0]['name'] == parent['name']
+                        assert parent_names(route['spec']['parentRefs']) == expected[host]
                         route_name = route['metadata']['name']
                         if route_name not in proof['observed_http_routes']:
                             proof['observed_http_routes'].append(route_name)

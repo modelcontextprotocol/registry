@@ -41,11 +41,11 @@ TLS Secrets. Inspect Service adoption, certificate ownership and obsolete
 resource recreation before applying a reverse migration. Do not promise an
 instant selector rollback after removing the old controller.
 
-Staging uses one NGINX worker per proxy, rather than inheriting both node CPUs
-per replica when two proxies share a node. Each worker retains the configured
-16,384-connection limit; this is a staging CPU-sizing choice, not a production
-fleet-size recommendation. All caching, compression and log metrics remain
-enabled.
+The original qualification used one NGINX worker per proxy on dedicated nodes.
+The current [gateway configuration](resilience.md) uses two per proxy and
+retains the 16,384-connection limit per worker. The four-replica settings below
+describe the original qualification. Everyday staging uses the
+[compact profile](compact-staging.md).
 
 The standalone HPA has minimum and maximum four replicas on the same two nodes.
 A cooldown test demonstrated that a 4-to-2 scale-down could leave both survivors

@@ -21,6 +21,9 @@ current data sources; metric mappings and real Discord delivery are validated. T
 processed locally; GCP retains 10% of fast successful listing logs after metric
 extraction.
 
+See [gateway resilience](resilience.md) for the worker configuration, read
+policy, stall alert and optional Grafana gateway migration.
+
 ## Capacity and temporary fixtures
 
 Everyday staging has two e2-standard-2 VMs: one isolated database node and one
