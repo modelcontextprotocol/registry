@@ -216,6 +216,25 @@ class SweepCommandsTest(unittest.TestCase):
         self.assertEqual([r["url"] for r in result["versions"][0]["remove"]], ["url", "url2"])
         self.assertEqual(result["warnings"], ["would-remove-reference exceeds maxEdits"])
 
+    def test_bundle_outage_preview_needs_a_current_listing(self):
+        issue = dict(server="demo", version="1", registryType="mcpb", identifier="url",
+                     reason="missing-release", updatedAt="date", recommendation="review-bundle-outage",
+                     bundleEvidence="repository-unavailable")
+        plan = dict(observedAt="now", coverageComplete=True, coverage=dict(omitted=0, issues=[issue]))
+        self.assertEqual(mod.artifact_preview(plan, "mcpb")["counts"], {"review": 1})
+        plan["verification"] = dict(coverageChecks=[dict(issue=0, bundleIssues=[0],
+                                                        recommendation="would-hold", reason="Preview only")])
+        result = mod.artifact_preview(plan, "mcpb")
+        self.assertTrue(result["previewOnly"])
+        self.assertEqual(result["counts"], {"would-hold": 1})
+        self.assertTrue(result["versions"][0]["outagePreview"])
+        self.assertNotIn("actionId", result["versions"][0])
+        for incomplete in (dict(coverageComplete=False), dict(paused=["operator pause"]),
+                           dict(safety={"blocked": {"github": "rate limited"}})):
+            self.assertEqual(mod.artifact_preview({**plan, **incomplete}, "mcpb")["counts"], {"review": 1})
+        plan["coverageUpdates"] = [dict(issue=0, state="held", historyId=42)]
+        self.assertEqual(mod.artifact_preview(plan, "mcpb")["counts"], {"resolved": 1})
+
     def test_image_preview_links_audit_and_never_applies(self):
         image = dict(server="demo", version="1", registryType="oci", identifier="docker.io/demo/app:1",
                      reason="missing-release", updatedAt="date", recommendation="review-alternatives",

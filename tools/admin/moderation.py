@@ -419,6 +419,14 @@ def artifact_preview(plan, kind):
     counts = {}
     for row in versions.values():
         confirmed = [ref for ref in row["references"] if ref["status"] in ("review-alternatives", "would-hold")]
+        if kind == "mcpb" and any(ref["status"] == "review-bundle-outage" for ref in row["references"]):
+            row["outagePreview"] = True
+            blocked = plan.get("safety", {}).get("blocked", {})
+            if (plan.get("paused") or verification.get("paused") or not plan.get("coverageComplete")
+                    or plan.get("existenceUnknown") or coverage["omitted"] or blocked.get("github") or blocked.get("gitlab")):
+                row.update(recommendation="review", reason="Incomplete or paused verification")
+            elif not row.get("checkedIssues"):
+                row.update(recommendation="review", reason="Repeated repository failure requires a current listing check")
         if confirmed and not row.get("checkedIssues"):
             row.update(recommendation="review", reason="No current listing check available")
         changed = [ref.get("update", {}).get("state") for ref in row["references"]]

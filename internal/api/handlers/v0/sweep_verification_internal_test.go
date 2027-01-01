@@ -243,3 +243,34 @@ func TestCoverageQueueReclaimsUnusedSlots(t *testing.T) {
 	}
 	require.Equal(t, map[string]int{"oci": 6, "mcpb": 6, "npm": 88}, counts)
 }
+
+func TestBundleOutagePreviewRequiresOneUnchangedInstall(t *testing.T) {
+	now := time.Now().UTC()
+	const id = "https://github.com/acme/demo/releases/download/v1/test.mcpb"
+	entry := &apiv0.ServerResponse{Server: apiv0.ServerJSON{Name: "org.example/test", Version: "1", Packages: []model.Package{{RegistryType: "mcpb", Identifier: id}}, Repository: &model.Repository{URL: "https://github.com/Acme/demo.git"}}, Meta: apiv0.ResponseMeta{Official: &apiv0.RegistryExtensions{Status: model.StatusActive, UpdatedAt: now}}}
+	o := malware.Observation{Server: entry.Server.Name, Version: "1", RegistryType: "mcpb", Reason: "missing-release", OnlyOption: true, Identifier: id, UpdatedAt: now, Recommendation: malware.BundleOutageReview, BundleEvidence: "repository-unavailable"}
+	plan := &database.SweepPreview{Coverage: &malware.Coverage{Issues: []malware.Observation{o}}, ObservedAt: now}
+	v := sweepVerifier{listings: verificationFixture{entry}}
+	checks := v.checkCoverage(t.Context(), plan, nil)
+	require.Len(t, checks, 1)
+	require.Equal(t, previewHold, checks[0].Recommendation)
+	require.Equal(t, []int{0}, checks[0].BundleIssues)
+	require.Empty(t, checks[0].ImageIssues)
+	require.Empty(t, checks[0].Rule)
+	require.Zero(t, checks[0].ActionID)
+	for _, change := range []func(*apiv0.ServerJSON){
+		func(s *apiv0.ServerJSON) { s.Repository = &model.Repository{URL: "https://github.com/acme/other"} },
+		func(s *apiv0.ServerJSON) { s.WebsiteURL = "https://example.com/install" },
+		func(s *apiv0.ServerJSON) { s.Remotes = []model.Transport{{URL: "https://example.com/mcp"}} },
+		func(s *apiv0.ServerJSON) {
+			s.Packages = append(s.Packages, model.Package{RegistryType: "npm", Identifier: "demo"})
+		},
+	} {
+		original := entry.Server
+		change(&entry.Server)
+		require.Equal(t, previewReview, v.checkCoverage(t.Context(), plan, nil)[0].Recommendation)
+		entry.Server = original
+	}
+	entry.Meta.Official.UpdatedAt = now.Add(time.Minute)
+	require.Empty(t, v.checkCoverage(t.Context(), plan, nil))
+}
