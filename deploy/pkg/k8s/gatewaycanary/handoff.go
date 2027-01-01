@@ -236,7 +236,7 @@ func deployHandoff(ctx *pulumi.Context, provider *kubernetes.Provider, grafanaIP
 	if GrafanaPhase(ctx) != "" {
 		objects = splitGrafana(ctx, objects, grafanaIP)
 	}
-	for _, kinds := range [][]string{{"Issuer"}, {"Certificate"}, {"NginxProxy"}, {"Service", "ReferenceGrant", "SnippetsPolicy", "SnippetsFilter", "RateLimitPolicy", "ProxySettingsPolicy", "ClientSettingsPolicy", "UpstreamSettingsPolicy"}, {"Gateway"}, {"HTTPRoute"}} {
+	for _, kinds := range [][]string{{"Issuer"}, {"Certificate", "PriorityClass"}, {"NginxProxy"}, {"Service", "ReferenceGrant", "SnippetsPolicy", "SnippetsFilter", "RateLimitPolicy", "ProxySettingsPolicy", "ClientSettingsPolicy", "UpstreamSettingsPolicy"}, {"Gateway"}, {"HTTPRoute"}} {
 		prior := append([]pulumi.Resource{}, dependencies...)
 		for _, o := range objects {
 			if !contains(kinds, o["kind"].(string)) {

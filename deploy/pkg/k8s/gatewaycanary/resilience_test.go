@@ -51,7 +51,12 @@ func TestGrafanaGatewayPhases(t *testing.T) {
 				}
 				close(m.registered)
 				specs := map[string]map[string]any{}
+				var priority map[string]any
 				for a := range m.registered {
+					if a.TypeToken == "kubernetes:scheduling.k8s.io/v1:PriorityClass" {
+						priority = a.Inputs.Mappable()
+						continue
+					}
 					if !strings.HasPrefix(a.TypeToken, "kubernetes:gateway.") {
 						continue
 					}
@@ -74,6 +79,9 @@ func TestGrafanaGatewayPhases(t *testing.T) {
 					return string(b)
 				}
 				edge := specs["NginxProxy/"+EdgeGateway]
+				if strings.Contains(asJSON(edge), "priorityClassName") || (env == "prod" && !strings.Contains(asJSON(edge), "DoNotSchedule")) {
+					t.Fatal("registry proxy placement changed")
+				}
 				if edge["workerProcesses"] != float64(2) || edge["kubernetes"].(map[string]any)["service"].(map[string]any)["type"] != "ClusterIP" {
 					t.Fatal("registry proxy changed service or worker count")
 				}
@@ -100,7 +108,7 @@ func TestGrafanaGatewayPhases(t *testing.T) {
 				g := specs["Gateway/"+grafanaGateway]
 				proxy := specs["NginxProxy/"+grafanaGateway]
 				if phase == "" {
-					if g != nil || proxy != nil || strings.Contains(policy, grafanaGateway) {
+					if g != nil || proxy != nil || priority != nil || strings.Contains(policy, grafanaGateway) {
 						t.Fatal("unexpected Grafana resources")
 					}
 					return
@@ -122,12 +130,39 @@ func TestGrafanaGatewayPhases(t *testing.T) {
 				if !strings.Contains(asJSON(d["patches"]), grafanaGateway) || strings.Contains(asJSON(d["patches"]), EdgeLabel) {
 					t.Fatal("Grafana shares the registry selector")
 				}
-				hpa := d["autoscaling"].(map[string]any)
-				if env == "prod" && (hpa["minReplicas"] != float64(2) || hpa["maxReplicas"] != float64(4)) || env == "staging" && hpa["maxReplicas"] != float64(1) {
-					t.Fatal("wrong scaling policy", hpa)
-				}
+				assertGrafanaCapacity(t, env, d, priority)
 			})
 		}
+	}
+}
+
+func assertGrafanaCapacity(t *testing.T, env string, d, priority map[string]any) {
+	t.Helper()
+	if priority == nil || priority["value"].(float64) >= -10 || priority["preemptionPolicy"] != "Never" || priority["globalDefault"] != false {
+		t.Fatal("Grafana proxy could trigger GKE scale-up or preempt other workloads", priority)
+	}
+	replicas, memory := 1.0, "256Mi"
+	if env == "prod" {
+		replicas, memory = 2, "512Mi"
+	}
+	hpa := d["autoscaling"].(map[string]any)
+	if d["replicas"] != replicas || hpa["minReplicas"] != replicas || hpa["maxReplicas"] != replicas {
+		t.Fatal("wrong Grafana replica budget", d["replicas"], hpa)
+	}
+	req := d["container"].(map[string]any)["resources"].(map[string]any)["requests"].(map[string]any)
+	if req["cpu"] != "100m" || req["memory"] != memory || req["ephemeral-storage"] != "2Gi" {
+		t.Fatal("wrong Grafana requests", req)
+	}
+	if d["pod"].(map[string]any)["nodeSelector"].(map[string]any)["registry-role"] != "worker" {
+		t.Fatal("Grafana proxy must use the worker pool")
+	}
+	patch := d["patches"].([]any)[0].(map[string]any)["value"].(map[string]any)["spec"].(map[string]any)
+	rollout := patch["strategy"].(map[string]any)["rollingUpdate"].(map[string]any)
+	pod := patch["template"].(map[string]any)["spec"].(map[string]any)
+	spread := pod["topologySpreadConstraints"].([]any)[0].(map[string]any)
+	if rollout["maxSurge"] != float64(0) || spread["whenUnsatisfiable"] != "ScheduleAnyway" ||
+		pod["priorityClassName"] != priority["metadata"].(map[string]any)["name"] {
+		t.Fatal("Grafana proxy must fit on spare capacity on a single worker")
 	}
 }
 

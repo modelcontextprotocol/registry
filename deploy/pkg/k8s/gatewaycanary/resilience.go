@@ -36,6 +36,8 @@ map "$request_method:$http_content_length" $unexpected_length {
 // Keep the registry-edge- prefix so Vector collects both gateways' logs.
 const grafanaGateway = EdgeGateway + "-grafana"
 
+const grafanaPriority = grafanaGateway + "-spare"
+
 func GrafanaPhase(ctx *pulumi.Context) string {
 	return config.New(ctx, "mcp-registry").Get("gatewayGrafanaPhase")
 }
@@ -149,7 +151,17 @@ func splitGrafana(ctx *pulumi.Context, objects []map[string]any, ip pulumi.Strin
 			objects = append(objects, policy)
 		}
 	}
-	return objects
+	// Below GKE's -10 scale-up cutoff, above the -100 usage batch jobs.
+	// Only the dedicated proxy may use this class.
+	return append(objects, map[string]any{
+		"apiVersion":       "scheduling.k8s.io/v1",
+		"kind":             "PriorityClass",
+		"metadata":         map[string]any{"name": grafanaPriority},
+		"value":            -50,
+		"globalDefault":    false,
+		"preemptionPolicy": "Never",
+		"description":      "Run the Grafana gateway on spare worker capacity without triggering GKE scale-up.",
+	})
 }
 
 func configureGrafanaProxy(o map[string]any, ip pulumi.StringOutput, production bool) {
@@ -157,18 +169,23 @@ func configureGrafanaProxy(o map[string]any, ip pulumi.StringOutput, production 
 	k := o["spec"].(map[string]any)["kubernetes"].(map[string]any)
 	k["service"] = map[string]any{"type": "LoadBalancer", "externalTrafficPolicy": "Local", "loadBalancerIP": ip}
 	d := k["deployment"].(map[string]any)
-	d["replicas"] = 1
+	replicas := 1
 	if production {
-		d["replicas"] = 2
-		hpa := d["autoscaling"].(map[string]any)
-		hpa["minReplicas"], hpa["maxReplicas"] = 2, 4
-		d["container"].(map[string]any)["resources"].(map[string]any)["requests"].(map[string]any)["cpu"] = "200m"
+		replicas = 2
 	}
+	d["replicas"] = replicas
+	hpa := d["autoscaling"].(map[string]any)
+	hpa["minReplicas"], hpa["maxReplicas"] = replicas, replicas
+	d["container"].(map[string]any)["resources"].(map[string]any)["requests"].(map[string]any)["cpu"] = "100m"
 	for _, raw := range d["patches"].([]any) {
 		template := raw.(map[string]any)["value"].(map[string]any)["spec"].(map[string]any)["template"].(map[string]any)
 		delete(template, "metadata") // never opt into the shared edge selector
-		for _, c := range template["spec"].(map[string]any)["topologySpreadConstraints"].([]any) {
-			c.(map[string]any)["labelSelector"].(map[string]any)["matchLabels"].(map[string]any)["gateway.networking.k8s.io/gateway-name"] = grafanaGateway
+		pod := template["spec"].(map[string]any)
+		pod["priorityClassName"] = grafanaPriority
+		for _, c := range pod["topologySpreadConstraints"].([]any) {
+			spread := c.(map[string]any)
+			spread["whenUnsatisfiable"] = "ScheduleAnyway"
+			spread["labelSelector"].(map[string]any)["matchLabels"].(map[string]any)["gateway.networking.k8s.io/gateway-name"] = grafanaGateway
 		}
 	}
 }

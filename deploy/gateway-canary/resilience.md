@@ -43,18 +43,34 @@ The default configuration continues to serve both hostnames on the existing
 public IP. Each environment can migrate independently. Use the normal reviewed
 Pulumi preview and deployment workflow throughout. Start in compact staging.
 
+The dedicated proxy uses spare capacity on existing workers. Its non-preempting
+`registry-edge-grafana-spare` PriorityClass has value -50, below the
+[GKE scale-up threshold](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/capacity-provisioning)
+of -10. Pending proxy pods won't trigger new nodes. Registry workloads retain
+their normal priority and autoscaling. Both gateways share the controller,
+worker nodes and monitoring pipeline.
+
+Production prefers to spread the two proxies but can place both on one worker.
+A worker failure or preemption can temporarily take Grafana offline. Check
+worker reservations with `kubectl describe nodes -l registry-role=worker`.
+Allow for old pods draining alongside their replacements even with zero surge.
+
+| Environment | Fixed replicas | Total requests (CPU, memory, ephemeral storage) | With one full revision draining |
+| --- | ---: | --- | --- |
+| Compact staging | 1 | 100m, 256 MiB, 2 GiB | 200m, 512 MiB, 4 GiB |
+| Production | 2 | 200m, 1 GiB, 4 GiB | 400m, 2 GiB, 8 GiB |
+
 1. Set `mcp-registry:gatewayGrafanaPhase` to `prepare`. Check the preview for
-   one additional protected regional IPv4 reservation and a dedicated
+   the PriorityClass, one additional protected regional IPv4 reservation and a dedicated
    `registry-edge-grafana` Gateway with its own NginxProxy. Gateway Fabric
    creates a billable external LoadBalancer Service. Verify that the registry
    Service, address, node ports and certificate names remain unchanged.
-   Budget for one extra proxy in staging (100m CPU, 256 MiB) and two to four
-   in production (200m CPU, 512 MiB each). These are initial requests. Both
-   gateways still share the controller, worker nodes and monitoring pipeline.
 2. After applying, get the stack output `grafanaGatewayIP`. Check the new
    Service address and ready endpoints, Gateway Programmed condition, route
    Accepted and ResolvedRefs conditions and policy status in `ingress-nginx`.
-   Confirm that the two Services select disjoint pods. Verify TLS, HTTP
+   Confirm that the two Services select disjoint pods. Verify the Grafana
+   pods have priority -50 and all replicas are ready on existing workers.
+   If any remain pending, keep DNS on the shared gateway. Verify TLS, HTTP
    redirects and login on **both** addresses before changing DNS. Substitute
    the environment's Grafana hostname and new IP below.
 
