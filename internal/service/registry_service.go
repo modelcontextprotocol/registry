@@ -215,7 +215,36 @@ func (s *registryServiceImpl) GetAllVersionsByServerName(ctx context.Context, se
 
 // PreviewPublication checks the same policy as CreateServer without writing a version.
 func (s *registryServiceImpl) PreviewPublication(ctx context.Context, req apiv0.ServerJSON) (*validators.ValidationResult, error) {
-	return s.checkPublication(ctx, req, true)
+	report, err := s.checkPublication(ctx, req, true)
+	if report != nil && (err == nil || !report.Valid) {
+		s.previewPublisherNotices(ctx, req.Name, report)
+	}
+	return report, err
+}
+
+// Online validation already authenticates the publisher for this exact server.
+// Optional notices must never affect real publication or admission decisions.
+func (s *registryServiceImpl) previewPublisherNotices(ctx context.Context, name string, report *validators.ValidationResult) {
+	store, ok := s.db.(interface {
+		PublisherNotices(context.Context, string) ([]database.PublisherNotice, error)
+	})
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	notices, err := store.PublisherNotices(ctx, name)
+	if err != nil {
+		return
+	}
+	for _, n := range notices {
+		if n.Server != name {
+			continue
+		}
+		report.AddIssue(validators.NewValidationIssue(validators.ValidationIssueTypeOnline, "name",
+			fmt.Sprintf("Sweep preview for version %q. %s", n.Version, n.Message),
+			validators.ValidationIssueSeverityWarning, "sweep-"+n.Reason))
+	}
 }
 
 func (s *registryServiceImpl) checkPublication(ctx context.Context, req apiv0.ServerJSON, preview bool) (*validators.ValidationResult, error) {

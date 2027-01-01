@@ -65,7 +65,7 @@ func TestSourceContinuity(t *testing.T) {
 	now := time.Now()
 	o := malware.RepositoryCheck{Kind: "github", Identifier: "old/app", State: "visible", Canonical: "new/app", Owner: "a", Identity: "x"}
 	h.compare(&o, now)
-	require.Equal(t, "renamed-or-transferred", o.Change)
+	require.Equal(t, "owner-transfer", o.Change)
 	o.Change = ""
 	h.compare(&o, now)
 	require.Empty(t, o.Change)

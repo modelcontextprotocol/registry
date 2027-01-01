@@ -294,6 +294,8 @@ mcp-publisher publish server.json
 
 Online validation checks package releases and ownership, including image labels, and compares MCPB checksums for complete downloads up to 16 MiB. It also checks configured malware policy, public GitHub repository metadata, website setup instructions and anonymous MCP discovery. The command exits unsuccessfully for errors and incomplete mandatory checks such as a rate-limited ownership lookup. Warnings and inconclusive optional checks let you continue. Review the field paths and guidance before publishing.
 
+When you use `--online`, the registry can also show up to five sweep warnings about active versions of the same server. These can flag broken package references, repository moves or a possible replacement listing. Verify the affected version and the publisher's intent before changing an existing listing. These warnings do not block publication.
+
 `publish` runs the registry checks again and displays diagnostics even on success. A preflight does not reserve a version. Providers, listings and advisories can change later, so scheduled sweeps still check published entries.
 
 **Behavior:**
