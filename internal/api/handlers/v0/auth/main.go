@@ -5,13 +5,14 @@ import (
 
 	"github.com/modelcontextprotocol/registry/internal/auth"
 	"github.com/modelcontextprotocol/registry/internal/config"
+	"github.com/modelcontextprotocol/registry/internal/telemetry"
 )
 
 // tagAuth is the OpenAPI tag grouping all token exchange operations.
 const tagAuth = "auth"
 
 // RegisterAuthEndpoints registers all authentication endpoints with a custom path prefix
-func RegisterAuthEndpoints(api huma.API, pathPrefix string, cfg *config.Config, manager *auth.JWTManager) {
+func RegisterAuthEndpoints(api huma.API, pathPrefix string, cfg *config.Config, manager *auth.JWTManager, metrics *telemetry.Metrics) {
 	// Register GitHub access token authentication endpoint
 	RegisterGitHubATEndpoint(api, pathPrefix, cfg, manager)
 
@@ -25,10 +26,10 @@ func RegisterAuthEndpoints(api huma.API, pathPrefix string, cfg *config.Config, 
 	RegisterOIDCEndpoints(api, pathPrefix, cfg, manager)
 
 	// Register DNS-based authentication endpoint
-	RegisterDNSEndpoint(api, pathPrefix, cfg, manager)
+	RegisterDNSEndpoint(api, pathPrefix, cfg, manager, metrics)
 
 	// Register HTTP-based authentication endpoint
-	RegisterHTTPEndpoint(api, pathPrefix, cfg, manager)
+	RegisterHTTPEndpoint(api, pathPrefix, cfg, manager, metrics)
 
 	// Register anonymous authentication endpoint
 	RegisterNoneEndpoint(api, pathPrefix, cfg, manager)
