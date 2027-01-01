@@ -88,22 +88,24 @@ func pageText(reader io.Reader) (string, error) {
 	var b strings.Builder
 	skip := false
 	for {
-		switch z.Next() {
+		switch token := z.Next(); token {
 		case html.ErrorToken:
 			if !errors.Is(z.Err(), io.EOF) {
 				return "", z.Err()
 			}
 			return b.String(), nil
-		case html.SelfClosingTagToken, html.CommentToken, html.DoctypeToken:
+		case html.CommentToken, html.DoctypeToken:
 			continue
-		case html.StartTagToken:
+		case html.StartTagToken, html.EndTagToken, html.SelfClosingTagToken:
 			tag, _ := z.TagName()
 			switch string(tag) {
 			case "script", "style":
-				skip = true
+				skip = token == html.StartTagToken
+			case "code", "pre", "kbd", "samp", "br", "p", "div", "li", "td", "th", "h1", "h2", "h3", "h4", "h5", "h6":
+				// Keep examples separate from adjacent prose and table cells.
+				// Inline highlighting spans can still form a single command.
+				b.WriteByte('\n')
 			}
-		case html.EndTagToken:
-			skip = false
 		case html.TextToken:
 			if !skip {
 				b.Write(z.Text())
