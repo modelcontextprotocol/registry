@@ -358,23 +358,23 @@ func detectDescription() string {
 	return "An MCP server that provides [describe what your server does]"
 }
 
-func detectRepoURL() string {
-	sanitizeURL := func(url string) string {
-		return strings.TrimPrefix(url, "git+")
+func normalizeRepoURL(remote string) string {
+	remote = strings.TrimSuffix(strings.TrimPrefix(remote, "git+"), ".git")
+	for _, prefix := range []string{"git@github.com:", "github:", "ssh://git@github.com/"} {
+		if path, ok := strings.CutPrefix(remote, prefix); ok {
+			return "https://github.com/" + path
+		}
 	}
+	return remote
+}
 
+func detectRepoURL() string {
 	// Try git remote
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", "remote", "get-url", "origin")
 	if output, err := cmd.Output(); err == nil {
-		url := strings.TrimSpace(string(output))
-		// Convert SSH URL to HTTPS if needed
-		if strings.HasPrefix(url, "git@github.com:") {
-			url = strings.Replace(url, "git@github.com:", "https://github.com/", 1)
-		}
-		url = strings.TrimSuffix(url, ".git")
-		return url
+		return normalizeRepoURL(strings.TrimSpace(string(output)))
 	}
 
 	// Try package.json repository field
@@ -383,11 +383,11 @@ func detectRepoURL() string {
 		if json.Unmarshal(data, &pkg) == nil {
 			if repo, ok := pkg["repository"].(map[string]any); ok {
 				if url, ok := repo["url"].(string); ok {
-					return sanitizeURL(strings.TrimSuffix(url, ".git"))
+					return normalizeRepoURL(url)
 				}
 			}
 			if repo, ok := pkg["repository"].(string); ok {
-				return sanitizeURL(strings.TrimSuffix(repo, ".git"))
+				return normalizeRepoURL(repo)
 			}
 		}
 	}
