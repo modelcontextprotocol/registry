@@ -115,7 +115,7 @@ func TestMigrationRejectsAmbiguousSources(t *testing.T) {
 func TestBrokenPackageNoticePreview(t *testing.T) {
 	o := malware.Observation{Server: "org.example/app", Version: "1", RegistryType: "npm", Reason: malware.ReasonMissingRelease, Recommendation: "review-alternatives"}
 	p := &SweepPreview{Coverage: &malware.Coverage{Issues: []malware.Observation{o, o}}}
-	var f RepositoryFollowUp
+	f := newFollowUpBuilder()
 	p.Safety = &malware.SweepSafety{Blocked: map[string]string{"npm": "throttled"}}
 	f.packageNotices(p)
 	require.Empty(t, f.Notices)
@@ -123,4 +123,46 @@ func TestBrokenPackageNoticePreview(t *testing.T) {
 	f.packageNotices(p)
 	require.Len(t, f.Notices, 1)
 	require.Equal(t, "package-unavailable", f.Notices[0].Reason)
+}
+
+func TestPublisherNoticesAcrossServers(t *testing.T) {
+	db := NewTestDB(t).(*PostgreSQL)
+	ctx := t.Context()
+	at := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Hour)
+	p := &SweepPreview{CoverageComplete: true, ObservedAt: at.Add(time.Minute), Coverage: &malware.Coverage{}}
+	o := malware.Observation{Server: "org.example/early", UpdatedAt: at, RegistryType: "npm", Reason: malware.ReasonMissingRelease, Recommendation: "review-alternatives"}
+	for i := range 100 {
+		o.Version = fmt.Sprintf("1.0.%d", i)
+		p.Coverage.Issues = append(p.Coverage.Issues, o)
+	}
+	o.Server = "org.example/late"
+	for i := range 7 {
+		o.Version = fmt.Sprintf("1.0.%d", i)
+		p.Coverage.Issues = append(p.Coverage.Issues, o, o)
+		l := apiv0.ServerJSON{Name: o.Server, Version: o.Version}
+		updated := at
+		if i == 0 {
+			updated = at.Add(time.Minute) // Edited since the observation.
+		}
+		_, err := db.CreateServer(ctx, nil, &l, &apiv0.RegistryExtensions{Status: model.StatusActive, PublishedAt: at, UpdatedAt: updated, StatusChangedAt: at, IsLatest: i == 6})
+		require.NoError(t, err)
+	}
+	reconcileRepositories(ctx, nil, malware.Submission{}, nil, p)
+	require.Len(t, p.FollowUp.Notices, 107)
+	require.Zero(t, p.FollowUp.OmittedNotices)
+	require.True(t, p.FollowUp.PreviewOnly)
+
+	source := malware.RepositoryCheck{Server: "io.github.old/tool", Version: "1.0.0", UpdatedAt: at, Kind: githubSource, State: "visible", Identifier: "old/tool", Canonical: "new/tool", Change: githubUsernameChanged}
+	p.Repositories = &malware.RepositoryReport{Complete: true, Checks: []malware.RepositoryCheck{source}}
+	f, err := repositoryFollowUp(ctx, nil, p, nil, repositoryHistory{source.Key(): {Seen: at.Unix()}})
+	require.NoError(t, err)
+	require.Len(t, f.Notices, 108)
+	require.Equal(t, githubUsernameChanged, f.Notices[107].Reason)
+	require.Equal(t, p.FollowUp.Notices, f.Notices[:107])
+	p.FollowUp = f
+	_, err = db.pool.Exec(ctx, "UPDATE sweep_preview SET plan=$1", p)
+	require.NoError(t, err)
+	notices, err := db.PublisherNotices(ctx, o.Server)
+	require.NoError(t, err)
+	require.Equal(t, f.Notices[101:106], notices)
 }
