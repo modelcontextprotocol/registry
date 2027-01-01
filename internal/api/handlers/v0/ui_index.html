@@ -439,6 +439,17 @@
             });
         }
 
+        // Show only fixed flags. Leave named arguments, values and prompts in the full record.
+        function packageArgumentSummary(args) {
+            if (!Array.isArray(args)) return '';
+            const flagsOnly = args.every(arg =>
+                arg?.type === 'positional' && typeof arg.value === 'string' &&
+                !arg.isSecret && !arg.variables && /^--?[a-zA-Z][a-zA-Z0-9-]*$/.test(arg.value)
+            );
+            if (!flagsOnly) return 'See package arguments in server.json';
+            return `Package flags <code>${escapeHtml(args.map(arg => arg.value).join(' '))}</code>`;
+        }
+
         // Toggle expanded details
         function toggleDetails(card, item) {
             const existingDetails = card.querySelector('.details-content');
@@ -462,7 +473,13 @@
                             ${server.packages.map(pkg => `
                                 <li class="text-sm">
                                     <span class="font-mono bg-gray-100 px-2 py-1 rounded">${escapeHtml(pkg.registryType)}</span>
-                                    <span class="text-gray-600">${escapeHtml(pkg.identifier)}</span>
+                                    <span class="text-gray-600 break-all">${escapeHtml(pkg.identifier)}</span>
+                                    ${pkg.version ? `
+                                        <div class="text-gray-600 break-all">Package version <code>${escapeHtml(pkg.version)}</code></div>
+                                    ` : ''}
+                                    ${pkg.packageArguments?.length ? `
+                                        <div class="text-gray-600 break-all">${packageArgumentSummary(pkg.packageArguments)}</div>
+                                    ` : ''}
                                 </li>
                             `).join('')}
                         </ul>

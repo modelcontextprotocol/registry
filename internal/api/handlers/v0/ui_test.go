@@ -29,3 +29,11 @@ func TestUIHTML_RecentlyUpdatedIsCollapsibleAndHiddenDuringSearch(t *testing.T) 
 	require.Contains(t, html, "RECENT_PREVIEW_COUNT", "recently updated section must be capped to a preview count")
 	require.Contains(t, html, "function updateRecentlyUpdatedVisibility(", "recently updated visibility must depend on search state")
 }
+
+func TestUIHTML_PackageDetails(t *testing.T) {
+	html := v0.GetUIHTML()
+
+	require.Contains(t, html, "escapeHtml(pkg.version)", "package rows must show their own version when available")
+	require.Contains(t, html, "packageArgumentSummary(pkg.packageArguments)", "package rows must distinguish flags from configurable arguments")
+	require.Contains(t, html, "See package arguments in server.json", "other arguments should point to the full record")
+}
