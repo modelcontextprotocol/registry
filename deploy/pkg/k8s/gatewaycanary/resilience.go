@@ -9,9 +9,41 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi/config"
 )
 
-// Match only an explicitly declared positive length. $request_length includes
-// headers and is unsuitable for deciding whether a request has a body.
-func guardReadBodies(objects []map[string]any) {
+// Read HEAD bodies before the server rewrite phase, including when the client
+// omits Content-Length. The cap counts the whole request. An exact map key
+// takes precedence over the regex, so exactly 100,000 bytes still passes.
+const headLimitHTTP = `
+map $request_method $read_head_body {
+    default 0;
+    HEAD 1;
+}
+map "$request_method:$request_length" $head_too_large {
+    default 0;
+    HEAD:100000 0;
+    "~^HEAD:[0-9]{6,}$" 1;
+}
+`
+
+const headLimitServer = `
+client_body_early_read $read_head_body;
+if ($head_too_large) { return 413; }
+`
+
+func configureReadGuards(objects []map[string]any, c *config.Config) {
+	var http, server string
+	if c.GetBool("gatewayLimitHeadRequests") {
+		http, server = headLimitHTTP, headLimitServer
+	}
+	// This independent staging rule only tests the declared body length.
+	if c.GetBool("gatewayRejectReadBodies") {
+		http += `
+map "$request_method:$http_content_length" $unexpected_length {
+    default 0;
+    ~^(GET|HEAD):0*[1-9] 1;
+}
+`
+		server += "\nif ($unexpected_length) { return 400; }\n"
+	}
 	for _, o := range objects {
 		if o["kind"] != "SnippetsPolicy" || o["metadata"].(map[string]any)["name"] != "shared" {
 			continue
@@ -20,14 +52,9 @@ func guardReadBodies(objects []map[string]any) {
 			s := raw.(map[string]any)
 			switch s["context"] {
 			case "http":
-				s["value"] = s["value"].(string) + `
-map "$request_method:$http_content_length" $unexpected_length {
-    default 0;
-    ~^(GET|HEAD):0*[1-9] 1;
-}
-`
+				s["value"] = s["value"].(string) + http
 			case "http.server":
-				s["value"] = s["value"].(string) + "\nif ($unexpected_length) { return 400; }\n"
+				s["value"] = s["value"].(string) + server
 			}
 		}
 	}

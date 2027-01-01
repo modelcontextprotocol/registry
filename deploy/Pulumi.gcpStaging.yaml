@@ -4,6 +4,7 @@ config:
   mcp-registry:gatewayStagingStandalone: "true"
   mcp-registry:gatewayStagingCompact: "true"
   mcp-registry:gatewayRejectReadBodies: "true"
+  mcp-registry:gatewayLimitHeadRequests: "true"
   mcp-registry:gatewayStagingPublicIP: 35.222.36.75
   mcp-registry:securityPatch202611: "true"
   mcp-registry:publicReadCompression: "true"

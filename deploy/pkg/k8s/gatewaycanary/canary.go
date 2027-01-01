@@ -33,6 +33,9 @@ func Validate(ctx *pulumi.Context) error {
 	if c.GetBool("gatewayRejectReadBodies") && !Standalone(ctx) {
 		return fmt.Errorf("gatewayRejectReadBodies requires standalone mode")
 	}
+	if c.GetBool("gatewayLimitHeadRequests") && !Standalone(ctx) {
+		return fmt.Errorf("gatewayLimitHeadRequests requires standalone mode")
+	}
 	if Compact(ctx) && (!Standalone(ctx) || !c.GetBool("stagingIdleCapacity") || c.Get("stagingSmallCapacity") != "enabled" || c.Get("nodeMinCount") != "2" || c.Get("nodeMaxCount") != "2") {
 		return fmt.Errorf("gatewayStagingCompact requires standalone small idle staging with exactly two total nodes")
 	}
