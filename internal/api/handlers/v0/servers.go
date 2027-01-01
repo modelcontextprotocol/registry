@@ -60,6 +60,10 @@ func applySearchFilter(filter *database.ServerFilter, search string) error {
 	if search == "" {
 		return nil
 	}
+	// PostgreSQL text requires valid UTF-8 and cannot contain a zero byte.
+	if !utf8.ValidString(search) || strings.IndexByte(search, 0) >= 0 {
+		return huma.Error400BadRequest("search must be valid UTF-8 without NUL bytes")
+	}
 	if utf8.RuneCountInString(strings.TrimSpace(search)) < 3 {
 		return huma.Error422UnprocessableEntity("search must contain at least 3 characters after trimming surrounding whitespace")
 	}

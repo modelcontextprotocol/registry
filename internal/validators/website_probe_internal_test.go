@@ -60,6 +60,28 @@ func TestWebsiteSetupPackagesOnlyFromPageText(t *testing.T) {
 	require.Equal(t, []malware.Package{{RegistryType: "pypi", Identifier: "demo", Version: "1.2.3"}}, result.Packages)
 }
 
+func TestWebsiteInstallerBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		html string
+		want []malware.Package
+	}{
+		{`<td><code>node</code> or <code>npx</code> is missing</td><td>Install Node.js</td>`, nil},
+		{`<p><code>uvx</code> requires Python</p><p>npx<br>another</p>`, nil},
+		{`<td>npx</td><td>other</td><p>npm</p><p>install demo</p>`, nil},
+		{`<pre><code><span>npx</span> <span>is</span></code></pre> missing`,
+			[]malware.Package{{RegistryType: "npm", Identifier: "is"}}},
+		{`<code>npx</code> is missing. Run <code>npx -y @demo/tool@1.2.3</code>`,
+			[]malware.Package{{RegistryType: "npm", Identifier: "@demo/tool", Version: "1.2.3"}}},
+	} {
+		tr := probeTransport(func(*http.Request) *http.Response {
+			return probeReply(http.StatusOK, "text/html", "<h1>MCP setup</h1>"+tc.html)
+		})
+		result := checkWebsite(t.Context(), tr, "https://example.org/setup")
+		require.Equal(t, malware.WebsiteSetup, result.Check)
+		require.Equal(t, tc.want, result.Packages, tc.html)
+	}
+}
+
 func TestSetupIgnoresPartialAndThrottledPages(t *testing.T) {
 	for _, header := range []string{"Retry-After", "X-RateLimit-Remaining", "Content-Range", "oversize"} {
 		tr := probeTransport(func(*http.Request) *http.Response {
