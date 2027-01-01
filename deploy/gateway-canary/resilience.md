@@ -43,6 +43,10 @@ The default configuration continues to serve both hostnames on the existing
 public IP. Each environment can migrate independently. Use the normal reviewed
 Pulumi preview and deployment workflow throughout. Start in compact staging.
 
+Enable the [external Grafana check](../README.md#external-grafana-availability)
+before changing DNS and confirm it stays healthy through the cutover. It follows
+the public hostname, so keep the direct checks of both IPs below.
+
 The dedicated proxy uses spare capacity on existing workers. Its non-preempting
 `registry-edge-grafana-spare` PriorityClass has value -50, below the
 [GKE scale-up threshold](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/capacity-provisioning)
