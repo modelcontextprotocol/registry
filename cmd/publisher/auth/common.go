@@ -16,6 +16,7 @@ import (
 	"math/big"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/registry/internal/domainproof"
@@ -309,7 +310,11 @@ func (c *CryptoProvider) exchangeTokenForRegistry(ctx context.Context, domain, t
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("token exchange failed with status %d: %s", resp.StatusCode, body)
+		var hint string
+		if resp.StatusCode == http.StatusUnauthorized {
+			hint = c.signatureHint(body, strings.HasPrefix(signedTimestamp, domainproof.Marker))
+		}
+		return "", fmt.Errorf("token exchange failed with status %d: %s%s", resp.StatusCode, body, hint)
 	}
 
 	var tokenResp RegistryTokenResponse
@@ -319,4 +324,34 @@ func (c *CryptoProvider) exchangeTokenForRegistry(ctx context.Context, domain, t
 	}
 
 	return tokenResp.RegistryToken, nil
+}
+
+// Only recognize signature errors in the Registry's structured 401 response.
+// Older or unrelated responses retain their original error text.
+func (c *CryptoProvider) signatureHint(body []byte, bound bool) string {
+	var problem struct {
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	if json.Unmarshal(body, &problem) != nil || len(problem.Errors) == 0 {
+		return ""
+	}
+	message := problem.Errors[0].Message
+	mismatch := strings.HasPrefix(message, "signature verification failed") ||
+		strings.HasSuffix(message, "signature does not match public key")
+	if !mismatch && !strings.HasPrefix(message, "invalid signature size for ") {
+		return ""
+	}
+
+	location := "the DNS TXT records for your login domain"
+	if c.authMethod == httpAuthMethod {
+		location = "the file at https://<domain>/.well-known/mcp-registry-auth"
+	}
+	hint := "\nRun the same login command with --print-record. Check that the full line appears in " + location + "."
+	hint += " If you rotated keys, check for a cached copy of the old record."
+	if bound && mismatch {
+		hint += "\nIf the record matches, compare --registry with the Registry's public base URL (scheme, host, port and base path)."
+	}
+	return hint
 }
