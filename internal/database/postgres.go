@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -590,6 +592,26 @@ func (db *PostgreSQL) GetServerByNameAndVersion(ctx context.Context, tx pgx.Tx, 
 	return serverResponse, nil
 }
 
+// ListRestoreCandidates omits the JSON payload when rechecking under the publish lock.
+func (db *PostgreSQL) ListRestoreCandidates(ctx context.Context, tx pgx.Tx, name string, version *string, withContent bool) ([]RestoreCandidate, error) {
+	rows, err := db.getExecutor(tx).Query(ctx, `SELECT version, updated_at, moderation_hold, CASE WHEN $3::boolean THEN value END
+		FROM servers WHERE server_name = $1 AND ($2::varchar IS NULL OR version = $2) AND status = 'deleted'
+		ORDER BY published_at DESC`, name, version, withContent)
+	if err != nil {
+		return nil, err
+	}
+	// Bound the JSON decoded into memory, independently of the number of
+	// versions. The locked metadata-only recheck never fetches these bytes.
+	remaining := 4 << 20
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (RestoreCandidate, error) {
+		remaining -= len(row.RawValues()[3])
+		if remaining < 0 {
+			return RestoreCandidate{}, errors.New("restore exceeds 4 MiB of version data; restore individual versions first")
+		}
+		return pgx.RowToStructByPos[RestoreCandidate](row)
+	})
+}
+
 // ListVersionMetadata includes deleted versions for the all-deleted fallback.
 func (db *PostgreSQL) ListVersionMetadata(ctx context.Context, tx pgx.Tx, serverName string) ([]VersionMetadata, error) {
 	rows, err := db.getExecutor(tx).Query(ctx, `SELECT version, status, published_at
@@ -600,7 +622,63 @@ func (db *PostgreSQL) ListVersionMetadata(ctx context.Context, tx pgx.Tx, server
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[VersionMetadata])
 }
 
-// GetAllVersionsByServerName retrieves all versions of a server by server name
+// The cursor carries both ordering keys at PostgreSQL precision. This avoids
+// re-reading the anchor row after a withdrawal or scanning past older pages.
+func versionPageAnchor(serverName, cursor string) (time.Time, string, error) {
+	rest, matches := strings.CutPrefix(cursor, serverName+":")
+	stamp, version, ok := strings.Cut(rest, ":")
+	micros, err := strconv.ParseInt(stamp, 10, 64)
+	if !matches || !ok || err != nil || micros <= 0 || version == "" || strings.ContainsRune(version, 0) || !utf8.ValidString(version) {
+		return time.Time{}, "", ErrInvalidInput
+	}
+	return time.UnixMicro(micros), version, nil
+}
+
+// ListServerVersions returns a page in descending publication order.
+func (db *PostgreSQL) ListServerVersions(ctx context.Context, tx pgx.Tx, serverName string, includeDeleted bool, cursor string, limit int) ([]*apiv0.ServerResponse, string, error) {
+	if limit < 1 || limit > 100 {
+		return nil, "", ErrInvalidInput
+	}
+	// Page over the covering index first. Selecting value directly can make
+	// PostgreSQL scan the global publication index and filter unrelated servers.
+	where := "server_name = $1"
+	args := []any{serverName, limit + 1}
+	if !includeDeleted {
+		where += " AND status != 'deleted'"
+	}
+	if cursor != "" {
+		published, version, err := versionPageAnchor(serverName, cursor)
+		if err != nil {
+			return nil, "", err
+		}
+		where += " AND (published_at, version) < ($3, $4)"
+		args = append(args, published, version)
+	}
+	query := `SELECT s.server_name, s.version, s.status, s.status_changed_at, s.status_message,
+			s.published_at, s.updated_at, s.is_latest, s.value
+		FROM (
+			SELECT server_name, published_at, version FROM servers
+			WHERE ` + where + `
+			ORDER BY published_at DESC, version DESC LIMIT $2
+		) page
+		JOIN servers s USING (server_name, published_at, version)
+		ORDER BY page.published_at DESC, page.version DESC`
+	versions, err := db.queryServerVersions(ctx, tx, query, args...)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(versions) == 0 && cursor == "" {
+		return nil, "", ErrNotFound
+	}
+	if len(versions) <= limit {
+		return versions, "", nil
+	}
+	last := versions[limit-1]
+	next := fmt.Sprintf("%s:%d:%s", serverName, last.Meta.Official.PublishedAt.UnixMicro(), last.Server.Version)
+	return versions[:limit], next, nil
+}
+
+// GetAllVersionsByServerName is for internal operations that require every version.
 func (db *PostgreSQL) GetAllVersionsByServerName(ctx context.Context, tx pgx.Tx, serverName string, includeDeleted bool) ([]*apiv0.ServerResponse, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -627,6 +705,14 @@ func (db *PostgreSQL) GetAllVersionsByServerName(ctx context.Context, tx pgx.Tx,
 		ORDER BY published_at DESC
 	`, whereClause)
 
+	versions, err := db.queryServerVersions(ctx, tx, query, args...)
+	if err == nil && len(versions) == 0 {
+		return nil, ErrNotFound
+	}
+	return versions, err
+}
+
+func (db *PostgreSQL) queryServerVersions(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]*apiv0.ServerResponse, error) {
 	rows, err := db.getExecutor(tx).Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query server versions: %w", err)
@@ -674,15 +760,16 @@ func (db *PostgreSQL) GetAllVersionsByServerName(ctx context.Context, tx pgx.Tx,
 		return nil, fmt.Errorf("error iterating rows: %w", err)
 	}
 
-	if len(results) == 0 {
-		return nil, ErrNotFound
-	}
-
 	return results, nil
 }
 
 // CreateServer inserts a new server version with official metadata
 func (db *PostgreSQL) CreateServer(ctx context.Context, tx pgx.Tx, serverJSON *apiv0.ServerJSON, officialMeta *apiv0.RegistryExtensions) (*apiv0.ServerResponse, error) {
+	if tx == nil {
+		return InTransactionT(ctx, db, func(ctx context.Context, tx pgx.Tx) (*apiv0.ServerResponse, error) {
+			return db.CreateServer(ctx, tx, serverJSON, officialMeta)
+		})
+	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -738,11 +825,19 @@ func (db *PostgreSQL) CreateServer(ctx context.Context, tx pgx.Tx, serverJSON *a
 		},
 	}
 
+	if err := checkEndpointWrites(ctx, tx, "publish", serverResponse); err != nil {
+		return nil, err
+	}
 	return serverResponse, nil
 }
 
 // UpdateServer updates an existing server record with new server details
 func (db *PostgreSQL) UpdateServer(ctx context.Context, tx pgx.Tx, serverName, version string, serverJSON *apiv0.ServerJSON) (*apiv0.ServerResponse, error) {
+	if tx == nil {
+		return InTransactionT(ctx, db, func(ctx context.Context, tx pgx.Tx) (*apiv0.ServerResponse, error) {
+			return db.UpdateServer(ctx, tx, serverName, version, serverJSON)
+		})
+	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -804,11 +899,19 @@ func (db *PostgreSQL) UpdateServer(ctx context.Context, tx pgx.Tx, serverName, v
 		},
 	}
 
+	if err := checkEndpointWrites(ctx, tx, "edit", serverResponse); err != nil {
+		return nil, err
+	}
 	return serverResponse, nil
 }
 
 // SetServerStatus updates the status of a specific server version
 func (db *PostgreSQL) SetServerStatus(ctx context.Context, tx pgx.Tx, serverName, version string, status model.Status, statusMessage *string, moderator bool) (*apiv0.ServerResponse, error) {
+	if tx == nil {
+		return InTransactionT(ctx, db, func(ctx context.Context, tx pgx.Tx) (*apiv0.ServerResponse, error) {
+			return db.SetServerStatus(ctx, tx, serverName, version, status, statusMessage, moderator)
+		})
+	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -862,11 +965,19 @@ func (db *PostgreSQL) SetServerStatus(ctx context.Context, tx pgx.Tx, serverName
 		},
 	}
 
+	if err := checkEndpointWrites(ctx, tx, "status", serverResponse); err != nil {
+		return nil, err
+	}
 	return serverResponse, nil
 }
 
 // SetAllVersionsStatus updates the status of all versions of a server in a single query
 func (db *PostgreSQL) SetAllVersionsStatus(ctx context.Context, tx pgx.Tx, serverName string, status model.Status, statusMessage *string, moderator bool) ([]*apiv0.ServerResponse, error) {
+	if tx == nil {
+		return InTransactionT(ctx, db, func(ctx context.Context, tx pgx.Tx) ([]*apiv0.ServerResponse, error) {
+			return db.SetAllVersionsStatus(ctx, tx, serverName, status, statusMessage, moderator)
+		})
+	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -942,6 +1053,9 @@ func (db *PostgreSQL) SetAllVersionsStatus(ctx context.Context, tx pgx.Tx, serve
 		return nil, db.statusWriteMiss(ctx, tx, serverName, nil)
 	}
 
+	if err := checkEndpointWrites(ctx, tx, "status", results...); err != nil {
+		return nil, err
+	}
 	return results, nil
 }
 
@@ -1007,6 +1121,21 @@ func (db *PostgreSQL) AcquirePublishLock(ctx context.Context, tx pgx.Tx, serverN
 	}
 
 	lockID := hashServerName(serverName)
+	// All publisher writes take this lock. Scope the ownership check to the
+	// server being written, leaving unrelated transactions side-effect free.
+	if owner, ok := ctx.Value(githubOwnerKey{}).(githubOwner); ok {
+		namespace, _, found := strings.Cut(serverName, "/")
+		if tx == nil || !found || strings.ToLower(namespace) != owner.namespace {
+			return ErrGitHubOwner
+		}
+		if owner.existingServer != "" {
+			if owner.existingServer != serverName {
+				return ErrGitHubOwner
+			}
+			return acquireExistingGitHubLock(ctx, tx, owner, lockID)
+		}
+		return acquireGitHubPublishLock(ctx, tx, owner, lockID, serverName)
+	}
 
 	if _, err := db.getExecutor(tx).Exec(ctx, "SELECT pg_advisory_xact_lock($1)", lockID); err != nil {
 		return fmt.Errorf("failed to acquire publish lock: %w", err)

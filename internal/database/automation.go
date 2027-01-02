@@ -29,10 +29,10 @@ func (db *PostgreSQL) SaveSweepVerification(ctx context.Context, result *SweepVe
 	var committed bool
 	err := db.InTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		var plan *SweepPreview
-		if err := tx.QueryRow(ctx, "SELECT plan FROM sweep_preview FOR UPDATE").Scan(&plan); err != nil {
+		if err := tx.QueryRow(ctx, "SELECT CASE WHEN $1 THEN osv_plan ELSE plan END FROM sweep_preview FOR UPDATE", result.OSVOnly).Scan(&plan); err != nil {
 			return err
 		}
-		if plan == nil || plan.Verification != nil || !plan.ObservedAt.Equal(result.ObservedAt) {
+		if plan == nil || plan.OSVOnly != result.OSVOnly || plan.Verification != nil || !plan.ObservedAt.Equal(result.ObservedAt) {
 			return nil
 		}
 		p, err := readPolicy(ctx, tx, true)
@@ -40,6 +40,9 @@ func (db *PostgreSQL) SaveSweepVerification(ctx context.Context, result *SweepVe
 			return err
 		}
 		result.Controls = &p
+		if err := plan.applySafety(ctx, tx, result); err != nil {
+			return err
+		}
 		result.PreviewOnly = true
 		result.Applied = 0
 		for i := range result.Decisions {
@@ -55,7 +58,11 @@ func (db *PostgreSQL) SaveSweepVerification(ctx context.Context, result *SweepVe
 		if _, err := tx.Exec(ctx, "UPDATE moderation_runs SET plan=$1 WHERE id=$2", plan, result.RunID); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, "UPDATE sweep_preview SET plan=$1", plan)
+		update := "UPDATE sweep_preview SET plan=$1"
+		if plan.OSVOnly {
+			update = "UPDATE sweep_preview SET osv_plan=$1"
+		}
+		_, err = tx.Exec(ctx, update, plan)
 		coverage = plan.Coverage
 		committed = err == nil
 		return err
@@ -71,7 +78,7 @@ func (db *PostgreSQL) SaveSweepVerification(ctx context.Context, result *SweepVe
 
 func ruleFor(row SweepDecision, d VerifiedDecision) string {
 	switch {
-	case row.RequiresApproval:
+	case row.RequiresApproval || row.Evidence.Reason == malware.ReasonWebsiteMalware:
 		return ""
 	case row.Recommendation == wouldDismiss && d.Recommendation == wouldDismiss && row.Evidence.Reason != malware.ReasonMalware:
 		return RuleDismiss
@@ -88,7 +95,9 @@ func ruleFor(row SweepDecision, d VerifiedDecision) string {
 	}
 }
 
-func pauseReason(plan *SweepPreview) string {
+const verificationWindow = 10 * time.Minute
+
+func pauseReason(plan *SweepPreview, maxAge time.Duration) string {
 	v := plan.Verification
 	switch {
 	case v.Controls.Rules[RulePause]:
@@ -97,7 +106,7 @@ func pauseReason(plan *SweepPreview) string {
 		return "policy changed since observation"
 	case !plan.CoverageComplete || plan.ExistenceUnknown != 0 || len(plan.Decisions) != len(v.Decisions):
 		return "incomplete observations"
-	case time.Since(plan.ObservedAt) > 10*time.Minute || time.Until(plan.ObservedAt) > time.Minute:
+	case time.Since(plan.ObservedAt) > maxAge || time.Until(plan.ObservedAt) > time.Minute:
 		return "expired verification"
 	case len(v.NewOpenIDs) > 0 || len(v.AdditionalAffectedVersions) > 0:
 		return "unverified additional findings"
@@ -107,51 +116,46 @@ func pauseReason(plan *SweepPreview) string {
 
 // Restrict aggregate impact across consecutive runs, including retries with
 // a new timestamp. Undo does not replenish the budget.
-func withinLimits(ctx context.Context, tx pgx.Tx, v *SweepVerification) (bool, error) {
+func withinLimits(ctx context.Context, tx pgx.Tx, policy SweepPolicy, rules []string) (bool, error) {
 	var holds, edits, dismissals int
-	err := tx.QueryRow(ctx, `SELECT count(*) FILTER(WHERE rule IN ('malware','broken')),
- count(*) FILTER(WHERE rule='remove'),count(*) FILTER(WHERE rule='dismiss')
+	err := tx.QueryRow(ctx, `SELECT count(*) FILTER(WHERE rule IN ('malware','broken','endpoint','image-hold')),
+ count(*) FILTER(WHERE rule IN ('remove','image-remove')),count(*) FILTER(WHERE rule='dismiss')
  FROM moderation_actions WHERE acted_at>now()-interval '24 hours'`).Scan(&holds, &edits, &dismissals)
 	if err != nil {
 		return false, err
 	}
-	for _, d := range v.Decisions {
-		if !v.Controls.Enabled(d.Rule) {
-			continue
-		}
-		switch d.Rule {
-		case RuleMalware, RuleBroken:
+	for _, rule := range rules {
+		switch rule {
+		case RuleMalware, RuleBroken, endpointRuleName, RuleImageHold:
 			holds++
-		case RuleRemove:
+		case RuleRemove, RuleImageRemove:
 			edits++
 		case RuleDismiss:
 			dismissals++
 		}
 	}
-	return holds <= min(20, v.Policy.MaxHolds) && edits <= min(100, v.Policy.MaxEdits) && dismissals <= 100, nil
+	return holds <= min(20, policy.MaxHolds) && edits <= min(100, policy.MaxEdits) && dismissals <= 100, nil
 }
 
 func (db *PostgreSQL) processDecisions(ctx context.Context, tx pgx.Tx, plan *SweepPreview, choose LatestSelector) error {
 	v := plan.Verification
-	if reason := pauseReason(plan); reason != "" {
+	if reason := pauseReason(plan, verificationWindow); reason != "" {
 		v.Paused = append(v.Paused, reason)
 	}
 	if len(v.Paused) > 0 {
 		v.NeedsAttention = true
 		return nil
 	}
-	for i, row := range plan.Decisions {
-		d := &v.Decisions[i]
-		if d.ID != row.ID || d.Revision != row.Revision || d.Server != row.Evidence.Server || d.Version != row.Evidence.Version {
-			return ErrFindingChanged
-		}
-		d.Rule = ruleFor(row, *d)
-		if d.Rule == "" && slices.Contains([]string{wouldHold, wouldRemove, wouldDismiss}, d.Recommendation) {
-			d.Deferred = "Requires individual review"
-			v.NeedsAttention = true
+	if err := plan.assignRules(); err != nil {
+		return err
+	}
+	var rules []string
+	for _, d := range v.Decisions {
+		if v.Controls.Enabled(d.Rule) {
+			rules = append(rules, d.Rule)
 		}
 	}
-	ok, err := withinLimits(ctx, tx, v)
+	ok, err := withinLimits(ctx, tx, v.Policy, rules)
 	if err != nil {
 		return err
 	}
@@ -160,12 +164,13 @@ func (db *PostgreSQL) processDecisions(ctx context.Context, tx pgx.Tx, plan *Swe
 		v.NeedsAttention = true
 		return nil
 	}
+	batch := actionBatch{runID: v.RunID, hosted: plan.Hosted, actor: automationActor, choose: choose}
 	for i, row := range plan.Decisions {
 		d := &v.Decisions[i]
 		if d.Rule == "" || !v.Controls.Enabled(d.Rule) {
 			continue
 		}
-		err := db.applyVerified(ctx, tx, v, row, d, choose)
+		err := db.applyVerified(ctx, tx, batch, row, d)
 		if errors.Is(err, errDeferred) {
 			d.Deferred = "Finding or listing changed, or a previous action was reversed"
 			v.NeedsAttention = true
@@ -177,7 +182,10 @@ func (db *PostgreSQL) processDecisions(ctx context.Context, tx pgx.Tx, plan *Swe
 		v.PreviewOnly = false
 		v.Applied++
 	}
-	return nil
+	if err := db.applyEndpointHolds(ctx, tx, plan, choose); err != nil {
+		return err
+	}
+	return db.applyImageActions(ctx, tx, plan, choose)
 }
 
 // Lock the open finding first, then the exact server. A restored finding
@@ -197,7 +205,17 @@ func lockFinding(ctx context.Context, tx pgx.Tx, row SweepDecision) error {
 	return nil
 }
 
-func (db *PostgreSQL) applyVerified(ctx context.Context, tx pgx.Tx, v *SweepVerification, row SweepDecision, d *VerifiedDecision, choose LatestSelector) error {
+// Both signed delivery and explicit admin approval enter here after selection.
+// The actor and reason come from the authenticated request, never a listing.
+type actionBatch struct {
+	runID         int64
+	hosted        malware.HostedEvidence
+	actor, reason string
+	preview       bool
+	choose        LatestSelector
+}
+
+func (db *PostgreSQL) applyVerified(ctx context.Context, tx pgx.Tx, batch actionBatch, row SweepDecision, d *VerifiedDecision) error {
 	if err := lockFinding(ctx, tx, row); err != nil {
 		if errors.Is(err, ErrFindingChanged) {
 			return errDeferred
@@ -211,13 +229,16 @@ func (db *PostgreSQL) applyVerified(ctx context.Context, tx pgx.Tx, v *SweepVeri
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return err
 	}
-	if !matchesLive(row.Evidence, d, entry, v.Policy) {
+	if !matchesLive(row.Evidence, d, entry, batch.hosted) {
 		return errDeferred
 	}
-	return db.writeDecision(ctx, tx, v.RunID, d, entry, choose)
+	if batch.preview {
+		return nil
+	}
+	return db.writeDecision(ctx, tx, batch, d, entry)
 }
 
-func matchesLive(f malware.Finding, d *VerifiedDecision, entry *apiv0.ServerResponse, policy SweepPolicy) bool {
+func matchesLive(f malware.Finding, d *VerifiedDecision, entry *apiv0.ServerResponse, hosted malware.HostedEvidence) bool {
 	if d.Rule == RuleDismiss {
 		return entry == nil || !f.ReferencesPackage(entry.Server.Packages)
 	}
@@ -233,17 +254,22 @@ func matchesLive(f malware.Finding, d *VerifiedDecision, entry *apiv0.ServerResp
 		return false
 	}
 	if d.Rule == RuleBroken {
-		return len(entry.Server.Remotes) == 0
+		return len(entry.Server.Remotes) == 0 && entry.Server.WebsiteURL == ""
 	}
-	return d.Rule == RuleRemove && d.RemovalRevision != "" && d.VerifiedRemote(entry.Server.Remotes, policy) != ""
+	status, protocols := HostedResults(entry, hosted)
+	return d.Rule == RuleRemove && d.RemovalRevision != "" && len(protocols) > 0 && slices.Equal(protocols, d.HostedProtocols) && slices.Equal(status, d.HostedStatus)
 }
 
-func (db *PostgreSQL) writeDecision(ctx context.Context, tx pgx.Tx, runID int64, d *VerifiedDecision, entry *apiv0.ServerResponse, choose LatestSelector) error {
+func (db *PostgreSQL) writeDecision(ctx context.Context, tx pgx.Tx, batch actionBatch, d *VerifiedDecision, entry *apiv0.ServerResponse) error {
+	reason := batch.reason
+	if reason == "" {
+		reason = d.Reason
+	}
 	var written *time.Time
 	outcome := "dismissed"
 	if d.Rule != RuleDismiss {
 		outcome = "actioned"
-		if err := setAudit(ctx, tx, automationActor, d.Rule, d.Reason); err != nil {
+		if err := setAudit(ctx, tx, batch.actor, d.Rule, reason); err != nil {
 			return err
 		}
 		var updated *apiv0.ServerResponse
@@ -253,7 +279,7 @@ func (db *PostgreSQL) writeDecision(ctx context.Context, tx pgx.Tx, runID int64,
 			remaining.Packages = nil
 			updated, err = db.UpdateServer(ctx, tx, d.Server, d.Version, &remaining)
 		} else {
-			updated, err = db.changeHold(ctx, tx, d.Server, d.Version, model.StatusDeleted, &d.Reason, choose)
+			updated, err = db.changeHold(ctx, tx, d.Server, d.Version, model.StatusDeleted, &d.Reason, batch.choose)
 		}
 		if err != nil {
 			return err
@@ -262,16 +288,16 @@ func (db *PostgreSQL) writeDecision(ctx context.Context, tx pgx.Tx, runID int64,
 	} else {
 		entry = nil
 	}
-	if err := reviewFinding(ctx, tx, d.ID, d.Revision, automationActor, outcome, d.Reason); err != nil {
+	if err := reviewFinding(ctx, tx, d.ID, d.Revision, batch.actor, outcome, reason); err != nil {
 		return err
 	}
 	return tx.QueryRow(ctx, `INSERT INTO moderation_actions(run_id,finding_id,revision,rule,previous_listing,written_at)
- VALUES($1,$2,$3,$4,$5,$6) RETURNING id`, runID, d.ID, d.Revision, d.Rule, entry, written).Scan(&d.ActionID)
+ VALUES($1,$2,$3,$4,$5,$6) RETURNING id`, batch.runID, d.ID, d.Revision, d.Rule, entry, written).Scan(&d.ActionID)
 }
 
 func setAudit(ctx context.Context, tx pgx.Tx, actor, rule, reason string) error {
 	action := "status"
-	if rule == RuleRemove {
+	if rule == RuleRemove || rule == RuleImageRemove {
 		action = "remove-package"
 	}
 	data, err := json.Marshal(ModerationAction{Actor: actor, Action: action, Reason: reason})
@@ -312,4 +338,29 @@ func logCoverage(ctx context.Context, run int64, c *malware.Coverage) {
 			"integrity_checked", n.IntegrityChecked, "integrity_unknown", n.IntegrityUnknown,
 			"omitted", c.Omitted, "tag_changes", len(c.TagChanges), "baseline_omitted", omitted)
 	}
+}
+
+func (plan *SweepPreview) assignRules() error {
+	v := plan.Verification
+	for i, row := range plan.Decisions {
+		d := &v.Decisions[i]
+		if d.ID != row.ID || d.Revision != row.Revision || d.Server != row.Evidence.Server || d.Version != row.Evidence.Version {
+			return ErrFindingChanged
+		}
+		d.Rule = ruleFor(row, *d)
+		if plan.OSVOnly && d.Rule != "" && d.Rule != RuleMalware {
+			return ErrFindingChanged
+		}
+		if d.Rule != "" && d.Rule != RuleDismiss && plan.Safety.Blocks(row.Evidence) {
+			d.Deferred = "Provider health check failed"
+			d.Rule = ""
+			v.NeedsAttention = true
+			continue
+		}
+		if d.Rule == "" && slices.Contains([]string{wouldHold, wouldRemove, wouldDismiss}, d.Recommendation) {
+			d.Deferred = "Requires individual review"
+			v.NeedsAttention = true
+		}
+	}
+	return nil
 }

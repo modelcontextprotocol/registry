@@ -72,7 +72,15 @@ func (d *countingDB) GetServerByNameAndVersion(context.Context, pgx.Tx, string, 
 	return nil, errUnexpectedCall
 }
 
+func (d *countingDB) ListServerVersions(context.Context, pgx.Tx, string, bool, string, int) ([]*apiv0.ServerResponse, string, error) {
+	return nil, "", errUnexpectedCall
+}
+
 func (d *countingDB) GetAllVersionsByServerName(context.Context, pgx.Tx, string, bool) ([]*apiv0.ServerResponse, error) {
+	return nil, errUnexpectedCall
+}
+
+func (d *countingDB) ListRestoreCandidates(context.Context, pgx.Tx, string, *string, bool) ([]database.RestoreCandidate, error) {
 	return nil, errUnexpectedCall
 }
 
@@ -96,6 +104,10 @@ func (d *countingDB) UnmarkAsLatest(context.Context, pgx.Tx, string) error { ret
 
 func (d *countingDB) SetLatestVersion(context.Context, pgx.Tx, string, string) error {
 	return errUnexpectedCall
+}
+
+func (d *countingDB) GitHubServerOwnerID(context.Context, string) (int64, error) {
+	return 0, errUnexpectedCall
 }
 
 func (d *countingDB) AcquirePublishLock(context.Context, pgx.Tx, string) error {

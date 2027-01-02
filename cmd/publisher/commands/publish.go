@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -75,11 +76,29 @@ func readSubmission(serverFile string) ([]byte, apiv0.ServerJSON, error) {
 	return serverData, serverJSON, nil
 }
 
+// Warn once per invocation without reading credentials or changing the submission.
+func warnLegacyTokens(serverFile string) {
+	dirs := []string{"."}
+	if dir := filepath.Dir(serverFile); dir != "." {
+		dirs = append(dirs, dir)
+	}
+	for _, dir := range dirs {
+		for _, name := range legacyIntermediateFiles {
+			if info, err := os.Lstat(filepath.Join(dir, name)); err == nil && !info.IsDir() {
+				_, _ = fmt.Fprintf(os.Stderr, "warning: legacy token file %s found. Remove it before packaging and revoke any exposed credentials.\n", name)
+				return
+			}
+		}
+	}
+}
+
 func publishFile(ctx context.Context, serverFile string, skip bool, timeout time.Duration) error {
 	serverData, serverJSON, err := readSubmission(serverFile)
 	if err != nil {
 		return err
 	}
+
+	warnLegacyTokens(serverFile)
 
 	// Load saved token
 	tokenPath, err := tokenFilePath()
@@ -147,7 +166,7 @@ func publish(ctx context.Context, registryURL string, tokenInfo map[string]strin
 			if problem.Code == apiv0.PackageVersionNotFound {
 				return missingVersionError(problem, serverJSON, time.Since(start))
 			}
-			return fmt.Errorf("publish failed: %w", err)
+			return fmt.Errorf("publish failed: %w%s", err, npmPublishHints(problem, serverJSON))
 		}
 		last = problem
 		_, _ = fmt.Fprintf(os.Stdout, "Package version unavailable. Retrying in %s (retry %d).\n", delay, attempt+1)
@@ -200,12 +219,18 @@ func publishToRegistry(ctx context.Context, registryURL string, jsonData []byte,
 		return nil, resp.StatusCode, &rejection
 	}
 
-	var serverResponse apiv0.ServerResponse
+	var serverResponse struct {
+		apiv0.ServerResponse
+		Validation *validators.ValidationResult `json:"validation"`
+	}
 	if err := json.Unmarshal(body, &serverResponse); err != nil {
 		return nil, resp.StatusCode, err
 	}
 
-	return &serverResponse, resp.StatusCode, nil
+	if report := serverResponse.Validation; report != nil && len(report.Issues) > 0 {
+		printValidationIssues(report, &serverResponse.Server)
+	}
+	return &serverResponse.ServerResponse, resp.StatusCode, nil
 }
 
 type publishError struct {

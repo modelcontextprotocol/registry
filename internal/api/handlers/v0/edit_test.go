@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -67,7 +68,7 @@ func TestEditServerEndpoint(t *testing.T) {
 
 	// Create the test servers
 	for _, server := range testServers {
-		_, err := registryService.CreateServer(context.Background(), server)
+		_, err := registryService.CreateServer(database.WithGitHubOwner(t.Context(), strings.SplitN(server.Name, "/", 2)[0], 101), server)
 		require.NoError(t, err)
 	}
 
@@ -105,7 +106,7 @@ func TestEditServerEndpoint(t *testing.T) {
 				AuthMethod:        auth.MethodGitHubAT,
 				AuthMethodSubject: "testuser",
 				Permissions: []auth.Permission{
-					{Action: auth.PermissionActionEdit, ResourcePattern: "io.github.testuser/*"},
+					{Action: auth.PermissionActionEdit, ResourcePattern: "io.github.testuser/*", GitHubOwnerID: 101},
 				},
 			},
 			requestBody: apiv0.ServerJSON{
@@ -133,7 +134,7 @@ func TestEditServerEndpoint(t *testing.T) {
 			name:       "reject edit that removes the last setup option",
 			serverName: "io.github.testuser/editable-server", version: "1.0.0",
 			authClaims: &auth.JWTClaims{AuthMethod: auth.MethodGitHubAT, AuthMethodSubject: "testuser",
-				Permissions: []auth.Permission{{Action: auth.PermissionActionEdit, ResourcePattern: "io.github.testuser/*"}}},
+				Permissions: []auth.Permission{{Action: auth.PermissionActionEdit, ResourcePattern: "io.github.testuser/*", GitHubOwnerID: 101}}},
 			requestBody: apiv0.ServerJSON{
 				Schema:      model.CurrentSchemaURL,
 				Name:        "io.github.testuser/editable-server",
@@ -187,7 +188,7 @@ func TestEditServerEndpoint(t *testing.T) {
 				AuthMethod:        auth.MethodGitHubAT,
 				AuthMethodSubject: "testuser",
 				Permissions: []auth.Permission{
-					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*"}, // Only publish, not edit
+					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*", GitHubOwnerID: 101}, // Only publish, not edit
 				},
 			},
 			requestBody: apiv0.ServerJSON{
@@ -207,7 +208,7 @@ func TestEditServerEndpoint(t *testing.T) {
 				AuthMethod:        auth.MethodGitHubAT,
 				AuthMethodSubject: "testuser",
 				Permissions: []auth.Permission{
-					{Action: auth.PermissionActionEdit, ResourcePattern: "io.github.testuser/*"}, // Wrong namespace
+					{Action: auth.PermissionActionEdit, ResourcePattern: "io.github.testuser/*", GitHubOwnerID: 101}, // Wrong namespace
 				},
 			},
 			requestBody: apiv0.ServerJSON{
@@ -227,7 +228,7 @@ func TestEditServerEndpoint(t *testing.T) {
 				AuthMethod:        auth.MethodGitHubAT,
 				AuthMethodSubject: "testuser",
 				Permissions: []auth.Permission{
-					{Action: auth.PermissionActionEdit, ResourcePattern: "io.github.testuser/*"},
+					{Action: auth.PermissionActionEdit, ResourcePattern: "io.github.testuser/*", GitHubOwnerID: 101},
 				},
 			},
 			requestBody: apiv0.ServerJSON{
@@ -247,7 +248,7 @@ func TestEditServerEndpoint(t *testing.T) {
 				AuthMethod:        auth.MethodGitHubAT,
 				AuthMethodSubject: "testuser",
 				Permissions: []auth.Permission{
-					{Action: auth.PermissionActionEdit, ResourcePattern: "io.github.testuser/*"},
+					{Action: auth.PermissionActionEdit, ResourcePattern: "io.github.testuser/*", GitHubOwnerID: 101},
 				},
 			},
 			requestBody: apiv0.ServerJSON{
@@ -267,7 +268,7 @@ func TestEditServerEndpoint(t *testing.T) {
 				AuthMethod:        auth.MethodGitHubAT,
 				AuthMethodSubject: "testuser",
 				Permissions: []auth.Permission{
-					{Action: auth.PermissionActionEdit, ResourcePattern: "io.github.testuser/*"},
+					{Action: auth.PermissionActionEdit, ResourcePattern: "io.github.testuser/*", GitHubOwnerID: 101},
 				},
 			},
 			requestBody: apiv0.ServerJSON{
@@ -287,7 +288,7 @@ func TestEditServerEndpoint(t *testing.T) {
 				AuthMethod:        auth.MethodGitHubAT,
 				AuthMethodSubject: "testuser",
 				Permissions: []auth.Permission{
-					{Action: auth.PermissionActionEdit, ResourcePattern: "io.github.testuser/*"},
+					{Action: auth.PermissionActionEdit, ResourcePattern: "io.github.testuser/*", GitHubOwnerID: 101},
 				},
 			},
 			requestBody: apiv0.ServerJSON{

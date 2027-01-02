@@ -2,6 +2,7 @@
 """Review registry sweep findings and moderation history."""
 import argparse
 import ast
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import json
@@ -12,12 +13,13 @@ import re
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 PROD = "https://registry.modelcontextprotocol.io"
 PROJECTS = {PROD: "mcp-registry-prod",
             "https://staging.registry.modelcontextprotocol.io": "mcp-registry-staging"}
-REASONS = {"HIT": "malware", "UNCHECKED": "unchecked", "MISSING": "missing-package",
+REASONS = {"HIT": "malware", "WEBSITE": "website-malware", "UNCHECKED": "unchecked", "MISSING": "missing-package",
            "NO_FILES": "pinned_release_has_no_files"}
 MARKER = "REGISTRY_MALWARE_SWEEP_"
 FIELD = re.compile(r' ([a-z_]+)=("(?:[^"\\]|\\.)*")')
@@ -60,7 +62,7 @@ def report_findings(record, project, days):
     if report["truncated"]:
         pod = record["resource"]["labels"]["pod_name"]
         expression = ('resource.labels.pod_name=' + json.dumps(pod)
-                      + ' AND textPayload =~ "^REGISTRY_MALWARE_SWEEP_(HIT|MISSING|UNCHECKED|NO_FILES) "')
+                      + ' AND textPayload =~ "^REGISTRY_MALWARE_SWEEP_(HIT|WEBSITE|MISSING|UNCHECKED|NO_FILES) "')
         # The report can finish just inside the selected window after earlier
         # per-finding lines fell outside it. Read the whole pod's run.
         entries = [finding_from_line(row["textPayload"])
@@ -260,6 +262,200 @@ def apply_dismissals(url, token, filename):
 
 
 
+def current_local_target(url, token, decision, issue):
+    """Check that the exact finding and the public listing are still current."""
+    rows = api(url, token, f"sweep-findings?limit=1&after={decision['id'] - 1}").get("findings", [])
+    if not rows or rows[0]["id"] != decision["id"] or rows[0]["revision"] != decision["revision"] or rows[0].get("reviewed"):
+        return False
+    evidence = rows[0]["evidence"]
+    if evidence != decision.get("evidence") or finding_key(evidence) != (
+            issue["server"], issue["version"], "missing-package", "npm", issue["identifier"], issue["pin"]):
+        return False
+    endpoint = "/v0.1/servers/{}/versions/{}".format(
+        urllib.parse.quote(issue["server"], safe=""), urllib.parse.quote(issue["version"], safe=""))
+    request = urllib.request.Request(url + endpoint, headers={"Cache-Control": "no-cache"})
+    with urllib.request.build_opener(NoRedirect()).open(request, timeout=6) as response:
+        entry = json.load(response)
+    server = entry["server"]
+    meta = entry["_meta"]["io.modelcontextprotocol.registry/official"]
+    packages = server.get("packages") or []
+    website = server.get("websiteUrl", "")
+    return (server["name"] == issue["server"] and server["version"] == issue["version"]
+            and meta["status"] == "active" and timestamp(meta["updatedAt"]) == timestamp(issue["updatedAt"])
+            and server["repository"]["url"].rstrip("/") == "https://github.com/" + issue["setup"]["cli"]["repository"]
+            and hashlib.sha256(("setup-site\x00" + website).encode()).hexdigest() == issue["setup"]["source"]
+            and not server.get("remotes") and len(packages) == 1
+            and packages[0]["identifier"] == issue["identifier"] and packages[0]["version"] == issue["pin"]
+            and packages[0]["registryType"] == "npm"
+            and packages[0].get("registryBaseUrl", "") in ("", "https://registry.npmjs.org"))
+
+
+def probe_local(url, token, decision, issue):
+    if url not in PROJECTS:
+        return {"status": "unsupported-registry"}
+    try:
+        if not current_local_target(url, token, decision, issue):
+            return {"status": "changed"}
+        # A separate interpreter receives no token, environment or open admin connections.
+        worker = Path(__file__).with_name("local_mcp_preview.py").resolve()
+        result = subprocess.run([sys.executable, "-I", "-S", str(worker)], input=json.dumps(issue),
+                                env={"PATH": "/usr/bin:/bin"}, cwd="/", capture_output=True,
+                                text=True, timeout=32, check=True)
+        proof = json.loads(result.stdout)
+        if proof["status"] == "verified" and not current_local_target(url, token, decision, issue):
+            return {"status": "changed"}
+        return proof
+    except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError):
+        return {"status": "inconclusive"}
+
+
+def local_preview_ready(plan, issue):
+    proof = issue["setup"]
+    return (issue.get("recommendation") == "review-alternatives" and not issue.get("onlyOption")
+            and issue.get("websiteCheck") == "setup-hints" and issue["registryType"] == "npm"
+            and issue["reason"] == "missing-package" and proof.get("page") == "unknown"
+            and proof.get("source") and timedelta() <= datetime.now(timezone.utc) - timestamp(plan["observedAt"])
+            <= timedelta(hours=8))
+
+
+def setup_preview(plan, verify_local=None, probe=None):
+    """Report only review decisions matched to the live listing by the registry."""
+    coverage = plan.get("coverage") or {}
+    issues = coverage.get("issues", [])
+    verification = plan.get("verification") or {}
+    warnings = list(plan.get("paused") or []) + list(verification.get("paused") or [])
+    if not plan.get("coverageComplete") or plan.get("existenceUnknown") or coverage.get("omitted"):
+        warnings.append("Incomplete sweep evidence")
+    verified = {(v["id"], v["revision"]) for v in verification.get("decisions", [])
+                if v.get("recommendation") == "review" and not v.get("actionId")}
+    updates = {u["issue"]: u["state"] for u in plan.get("coverageUpdates", [])}
+    groups, counts = {}, {}
+    blocked = (plan.get("safety") or {}).get("blocked") or {}
+    for d in plan.get("decisions", []):
+        i = d.get("setupIssue")
+        if i is None or d["recommendation"] != "review" or not d.get("observed"):
+            continue
+        issue = issues[i]
+        proof = issue.get("setup") or {}
+        key = (issue["server"], issue["registryType"], issue["identifier"], proof.get("source"),
+               proof.get("page"), proof.get("readme"))
+        group = groups.setdefault(key, dict(server=key[0], registryType=key[1], package=key[2],
+                                            source=key[3], page=key[4], readme=key[5], versions=[]))
+        action = "review"
+        extra = {}
+        if proof.get("cli"):
+            extra["cli"] = proof["cli"]
+            extra["handshake"] = {"status": "not-checked"}
+        if updates.get(i) in ("held", "reference-removed"):
+            action = "resolved"
+        elif not warnings and i not in updates and (d["id"], d["revision"]) in verified:
+            if "github" in blocked or issue["registryType"] in blocked:
+                extra["deferred"] = "Provider health check failed"
+            elif proof.get("cli"):
+                if d["id"] == verify_local and probe and local_preview_ready(plan, issue):
+                    extra["handshake"] = probe(d, issue)
+                    if extra["handshake"]["status"] == "verified":
+                        action = "would-remove-reference"
+            else:
+                action = setup_action(issue, proof)
+        counts[action] = counts.get(action, 0) + 1
+        group["versions"].append(dict(finding=d["id"], revision=d["revision"], version=issue["version"],
+                                      pin=issue.get("pin"), updatedAt=issue["updatedAt"],
+                                      websiteCheck=issue.get("websiteCheck"), release=proof.get("release"),
+                                      historical=proof.get("historical", False), recommendation=action, **extra))
+    return dict(previewOnly=True, runId=verification.get("runId"), observedAt=plan["observedAt"],
+                counts=counts, warnings=warnings, groups=list(groups.values()))
+
+
+def setup_action(issue, proof):
+    # Only Coverage.Compare can establish a repeat. Missing metadata, a generic
+    # page alone or the absence of an installer cannot establish a broken listing.
+    if issue["recommendation"] == "wait":
+        return "wait"
+    if (issue["recommendation"] != "review-alternatives" or issue.get("onlyOption")
+            or issue.get("websiteCheck") != "setup-hints" or not proof.get("source")):
+        return "review"
+    if (proof.get("release") == "installer" and proof.get("readme") == "local-app"
+            and proof.get("page") in ("unpinned", "local-app")):
+        return "would-remove-reference"
+    if (proof.get("historical") and proof.get("page") == proof.get("readme") == "unpinned"
+            and proof.get("release") == "no-assets" and issue["reason"] == "pinned_release_has_no_files"
+            and issue["registryType"] == "pypi" and issue["version"] == issue.get("pin")):
+        return "would-hold"
+    return "review"
+
+
+def artifact_preview(plan, kind):
+    """Group signed coverage by version. This has no apply or import path."""
+    coverage = plan.get("coverage")
+    if not coverage:
+        raise ValueError("This sweep has no ecosystem preview")
+    verification = plan.get("verification") or {}
+    group = "imageIssues" if kind == "oci" else "bundleIssues"
+    checks = {c["issue"]: c for c in verification.get("coverageChecks", []) if c.get(group)}
+    updates = {u["issue"]: u for u in plan.get("coverageUpdates", [])}
+    versions = {}
+    for i, issue in enumerate(coverage.get("issues", [])):
+        if issue["registryType"] != kind or issue["reason"] != "missing-release":
+            continue
+        key = (issue["server"], issue["version"])
+        row = versions.setdefault(key, {"server": key[0], "version": key[1], "updatedAt": issue["updatedAt"],
+                                       "recommendation": "wait", "references": []})
+        row["references"].append({"issue": i, "url": issue["identifier"], "pin": issue.get("pin"),
+                                  "evidence": issue.get("bundleEvidence"), "status": issue["recommendation"]})
+        if kind == "oci":
+            row["references"][-1].update(control=issue.get("imageControl"), websiteCheck=issue.get("websiteCheck"))
+        if i in updates:
+            row["references"][-1]["update"] = updates[i]
+        if i in checks:
+            check = checks[i]
+            for field in ("rule", "actionId", "deferred"):
+                if field in check:
+                    row[field] = check[field]
+            row.update(recommendation=check["recommendation"], reason=check["reason"],
+                       checkedIssues=check[group], verifiedPackages=check.get("verifiedPackages", []),
+                       hostedProtocols=check.get("hostedProtocols", []))
+
+    counts = {}
+    for row in versions.values():
+        confirmed = [ref for ref in row["references"] if ref["status"] in ("review-alternatives", "would-hold")]
+        if kind == "mcpb" and any(ref["status"] == "review-bundle-outage" for ref in row["references"]):
+            row["outagePreview"] = True
+            blocked = plan.get("safety", {}).get("blocked", {})
+            if (plan.get("paused") or verification.get("paused") or not plan.get("coverageComplete")
+                    or plan.get("existenceUnknown") or coverage["omitted"] or blocked.get("github") or blocked.get("gitlab")):
+                row.update(recommendation="review", reason="Incomplete or paused verification")
+            elif not row.get("checkedIssues"):
+                row.update(recommendation="review", reason="Repeated repository failure requires a current listing check")
+        if confirmed and not row.get("checkedIssues"):
+            row.update(recommendation="review", reason="No current listing check available")
+        changed = [ref.get("update", {}).get("state") for ref in row["references"]]
+        if any(changed):
+            if all(state in ("held", "reference-removed") for state in changed):
+                row.update(recommendation="resolved", reason="Verified against current listing and moderation history")
+            else:
+                row.update(recommendation="review", reason="Listing changed since the sweep")
+        action = row["recommendation"]
+        if action == "would-remove-reference":
+            row["remove"] = [ref for ref in confirmed if ref["issue"] in row["checkedIssues"]]
+        counts[action] = counts.get(action, 0) + 1
+    policy = verification.get("policy", {})
+    warnings = sorted(set(plan.get("paused", [])) | set(verification.get("paused", [])))
+    for provider, reason in sorted(plan.get("safety", {}).get("blocked", {}).items()):
+        warnings.append(f"Provider check deferred for {provider} ({reason})")
+    if coverage["omitted"] or not plan.get("coverageComplete") or plan.get("existenceUnknown"):
+        warnings.append("Incomplete evidence")
+    for action, limit in (("would-hold", "maxHolds"), ("would-remove-reference", "maxEdits")):
+        if counts.get(action, 0) > policy.get(limit, 0):
+            warnings.append(f"{action} exceeds {limit}")
+    return {"previewOnly": True, "observedAt": plan["observedAt"], "runId": verification.get("runId"),
+            **({"github": coverage.get("github")} if kind == "mcpb" else {
+                "imagesRechecked": coverage.get("imagesRechecked", False),
+                "applied": sum(bool(row.get("actionId")) for row in versions.values())}), "warnings": warnings, "counts": counts,
+            "limits": {key: policy.get(key) for key in ("maxHolds", "maxEdits")},
+            "versions": list(versions.values())}
+
+
 def show_coverage(plan, details):
     coverage = plan.get("coverage")
     if not coverage:
@@ -267,7 +463,7 @@ def show_coverage(plan, details):
     verification = plan.get("verification") or {}
     if details:
         print(json.dumps({"observedAt": plan["observedAt"], **coverage,
-                          "checks": verification.get("coverageChecks", [])}, indent=2))
+                          "updates": plan.get("coverageUpdates", []), "checks": verification.get("coverageChecks", [])}, indent=2))
         return
     print(f'Ecosystem preview   {plan["observedAt"]}   Run {verification.get("runId", "pending")}')
     print(f'{"Source":<9}{"Total":>9}{"Verified":>10}{"Skipped":>9}{"Unknown":>9}'
@@ -283,9 +479,67 @@ def show_coverage(plan, details):
     print(f'OCI tag changes {len(coverage.get("tagChanges", []))}   '
           f'Inconclusive integrity checks {sum(r["integrityUnknown"] for r in coverage["ecosystems"].values())}   '
           f'Details omitted {coverage["omitted"]}')
+    images = artifact_preview(plan, "oci")["counts"]
+    if images:
+        print("Image preview   " + "   ".join(f"{key} {count}" for key, count in sorted(images.items())))
     if coverage.get("digestsOmitted"):
         print("Image digests omitted from this run.")
     print("Use --details for evidence and proposed actions. This command never applies changes.")
+
+
+def protected_alternative_report(plan):
+    """Project the signed plan onto public listing identifiers and boolean checks.
+
+    Never serialize the raw proof, credentials or the verification response.
+    """
+    verification = plan.get("verification") or {}
+    verified = {row["id"]: row for row in verification.get("decisions", [])}
+    coverage = plan.get("coverage") or {}
+    blocked = (plan.get("safety") or {}).get("blocked") or {}
+    updates = {u["issue"]: u["state"] for u in plan.get("coverageUpdates", [])}
+    # Match the checked revision and exact pin. A version can have several issues.
+    issues = {}
+    for i, issue in enumerate(coverage.get("issues", [])):
+        key = tuple(issue.get(k) for k in ("server", "version", "registryType", "identifier",
+                                           "pin", "reason", "updatedAt"))
+        issues[key] = (i, issue) if key not in issues else (None, {})
+    rows = []
+    for decision in plan.get("decisions", []):
+        check = verified.get(decision["id"], {})
+        proof = decision.get("oauthPreview") or {}
+        if not proof and 401 not in check.get("hostedStatus", []):
+            continue
+        evidence = proof.get("evidence", {})
+        checks = {"discovery": bool(evidence.get("discovery")),
+                  "publisher": evidence.get("publisher") is True,
+                  "continuity": evidence.get("continuity") is True,
+                  "repeated": proof.get("repeated") is True,
+                  "authenticated": evidence.get("authenticated") is True}
+        finding = decision["evidence"]
+        key = tuple(finding.get(k) for k in ("server", "version", "registry_type", "package",
+                                             "package_version", "reason")) + (check.get("listingUpdatedAt"),)
+        index, issue = issues.get(key, (None, {}))
+        valid = (all(key) and issue.get("recommendation") == "review-alternatives"
+                 and not issue.get("onlyOption") and finding["registry_type"] not in blocked
+                 and index not in updates and not (coverage.get("omitted") or plan.get("existenceUnknown"))
+                 and plan.get("coverageComplete") and decision.get("observed") and verification.get("runId")
+                 and plan.get("observedAt") and verification.get("observedAt") == plan["observedAt"]
+                 and check.get("server") == finding["server"] and check.get("version") == finding["version"]
+                 and not (plan.get("paused") or verification.get("paused") or decision.get("requiresApproval"))
+                 and decision.get("recommendation") == "would-remove-reference"
+                 and check.get("revision") == decision["revision"] and check.get("hostedStatus") == [401]
+                 and check.get("recommendation") == "review" and check.get("removalRevision")
+                 and not (check.get("actionId") or check.get("deferred")))
+        recommendation = "would-remove-reference" if valid and all(checks.values()) else "review"
+        if updates.get(index) in ("held", "reference-removed"):
+            recommendation = "resolved"
+        if not (type(decision["id"]) is int and isinstance(finding["server"], str)
+                and isinstance(finding["version"], str)):
+            raise ValueError("Invalid listing identifiers in protected alternative report")
+        rows.append({"id": decision["id"], "server": finding["server"], "version": finding["version"],
+                     "checks": checks, "recommendation": recommendation})
+    return {"previewOnly": True, "runId": verification.get("runId"), "observedAt": plan.get("observedAt"),
+            "decisions": rows}
 
 
 def main():
@@ -298,17 +552,46 @@ def main():
     commands.add_parser("summary", help="Summarize the latest hosted sweep and current review decisions")
     coverage = commands.add_parser("coverage", help="Read the signed ecosystem coverage preview")
     coverage.add_argument("--details", action="store_true", help="Show JSON evidence and preview checks")
+    setup = commands.add_parser("setup-preview", help="Group website and release evidence for manual review only")
+    setup.add_argument("--verify-local", type=int, metavar="FINDING_ID",
+                       help="Test one matching tagged CLI in an offline sandbox. Never applies changes.")
+    commands.add_parser("image-preview", help="Preview Docker tag cleanup and later admin actions without applying changes")
+    commands.add_parser("bundle-preview", help="Preview MCPB cleanup by listing version without applying changes")
+    commands.add_parser("oauth-preview", help="Inspect protected hosted alternatives without applying changes")
     commands.add_parser("automation-preview", help="Read the last automatic sweep plan without syncing or applying it")
+    approve = commands.add_parser("automation-approve", help="Preview selected verified actions or apply an exact preview")
+    approve.add_argument("--run", type=int, required=True, help="Latest signed run ID")
+    approve.add_argument("finding_ids", type=int, nargs="+", metavar="FINDING_ID")
+    approve.add_argument("--apply", metavar="REVISION", help="Revision from the selection preview")
+    approve.add_argument("--reason", help="Private audit reason required when applying")
+    commands.add_parser("repository-preview", help="Review repository and inconclusive image evidence")
+    watch = commands.add_parser("endpoint-preview", help="Preview literal reuse or register a preview-only watch")
+    watch.add_argument("server")
+    watch.add_argument("version")
+    watch.add_argument("--remote-index", type=int, required=True, help="Zero-based remote number")
+    watch.add_argument("--incident", type=int, required=True, help="Registry issue number")
+    watch.add_argument("--days", type=int, default=90)
+    watch.add_argument("--reason", required=True)
+    watch.add_argument("--watch", metavar="REVISION", help="Register the reviewed preview without enforcing it")
+    switch = commands.add_parser("endpoint-mode", help="Review or apply enforcement for one exact watch")
+    switch.add_argument("watch_id", type=int)
+    switch.add_argument("mode", choices=("preview", "enforce"))
+    switch.add_argument("--reason", required=True)
+    switch.add_argument("--apply", metavar="REVISION")
+    commands.add_parser("endpoint-incidents", help="Show current endpoint matches by incident")
+    revoke = commands.add_parser("endpoint-revoke", help="Retire one endpoint watch and stop enforcement")
+    revoke.add_argument("watch_id", type=int)
+    revoke.add_argument("--reason", required=True)
     commands.add_parser("automation-policy", help="Read the current policy and revision")
     rule = commands.add_parser("automation-rule", help="Preview one switch, or apply with the reviewed revision")
-    rule.add_argument("rule", choices=("malware", "broken", "remove", "dismiss", "publish", "pause"))
+    rule.add_argument("rule", choices=("malware", "broken", "remove", "dismiss", "publish", "image-hold", "image-remove", "pause"))
     rule.add_argument("state", choices=("on", "off"))
     rule.add_argument("--apply-revision", type=int)
     rule.add_argument("--reason")
     runs = commands.add_parser("automation-runs", help="Read archived decisions, exceptions and action IDs")
     runs.add_argument("--before", type=int)
     runs.add_argument("--limit", type=int, default=7)
-    undo = commands.add_parser("automation-undo", help="Reopen a finding and undo an unchanged automatic action")
+    undo = commands.add_parser("automation-undo", help="Undo an unchanged automatic action and reopen its finding when applicable")
     undo.add_argument("action_id", type=int)
     undo.add_argument("--reason", required=True)
     dismiss = commands.add_parser("dismiss-stale", help="Preview or apply stale finding dismissals")
@@ -342,6 +625,46 @@ def main():
         if not args.no_sync:
             sync(url, token, args.days)
         pages(url, token, args.command, args.all)
+    elif args.command == "automation-approve":
+        ids = args.finding_ids
+        if args.run < 1 or len(ids) > 100 or min(ids) < 1 or len(ids) != len(set(ids)):
+            parser.error("Choose a positive run ID and 1 to 100 distinct positive finding IDs")
+        body = {"runId": args.run, "findingIds": ids}
+        if args.apply is not None:
+            if not args.apply.strip() or not (args.reason or "").strip():
+                parser.error("--apply requires the selection revision and --reason")
+            body.update(revision=args.apply, reason=args.reason.strip())
+        elif args.reason is not None:
+            parser.error("--reason is only used with --apply")
+        print(json.dumps(api(url, token, "automation-approval", body), indent=2))
+    elif args.command == "repository-preview":
+        plan = api(url, token, "sweep-preview")
+        report = plan.get("repositories")
+        if report:
+            report["checks"] = [c for c in report.get("checks", []) if c.get("recommendation") != "observed"]
+        print(json.dumps({"observedAt": plan["observedAt"], "previewOnly": True,
+                          "paused": plan.get("paused", []), "repositories": report,
+                          "followUp": plan.get("repositoryFollowUp")}, indent=2))
+    elif args.command == "endpoint-preview":
+        body = {"server": args.server, "version": args.version, "remoteIndex": args.remote_index,
+                "incident": args.incident, "days": args.days, "reason": args.reason.strip()}
+        if args.watch is not None:
+            if not args.watch.strip():
+                parser.error("--watch requires the reviewed revision")
+            body["revision"] = args.watch
+        print(json.dumps(api(url, token, args.command, body), indent=2))
+    elif args.command == "endpoint-mode":
+        body = {"watchId": args.watch_id, "enforce": args.mode == "enforce", "reason": args.reason.strip()}
+        if args.apply is not None:
+            if not args.apply.strip():
+                parser.error("--apply requires the reviewed revision")
+            body["revision"] = args.apply
+        print(json.dumps(api(url, token, args.command, body), indent=2))
+    elif args.command == "endpoint-incidents":
+        print(json.dumps(api(url, token, args.command), indent=2))
+    elif args.command == "endpoint-revoke":
+        api(url, token, args.command, {"watchId": args.watch_id, "reason": args.reason.strip()})
+        print(f"Retired endpoint watch {args.watch_id}.")
     elif args.command == "automation-policy":
         print(json.dumps(api(url, token, "automation-policy"), indent=2))
     elif args.command == "automation-rule":
@@ -362,9 +685,21 @@ def main():
         print(json.dumps(api(url, token, path), indent=2))
     elif args.command == "automation-undo":
         api(url, token, "automation-undo", {"actionId": args.action_id, "reason": args.reason})
-        print(f"Reversed action {args.action_id} and reopened the finding for review.")
+        print(f"Reversed action {args.action_id}. Any associated finding was reopened for review.")
     elif args.command == "coverage":
         show_coverage(api(url, token, "sweep-preview"), args.details)
+    elif args.command == "setup-preview":
+        if args.verify_local is not None and args.verify_local < 1:
+            parser.error("Choose one positive finding ID")
+        plan = api(url, token, "sweep-preview")
+        print(json.dumps(setup_preview(plan, args.verify_local,
+                                       lambda d, issue: probe_local(url, token, d, issue)), indent=2))
+    elif args.command in ("bundle-preview", "image-preview"):
+        kind = "oci" if args.command == "image-preview" else "mcpb"
+        print(json.dumps(artifact_preview(api(url, token, "sweep-preview"), kind), indent=2))
+    elif args.command == "oauth-preview":
+        plan = api(url, token, "sweep-preview")
+        print(json.dumps(protected_alternative_report(plan), indent=2))
     elif args.command == "automation-preview":
         print(json.dumps(api(url, token, "sweep-preview"), indent=2))
     elif args.command == "summary":

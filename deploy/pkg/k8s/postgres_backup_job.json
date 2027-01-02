@@ -23,6 +23,9 @@
           "metadata": {
             "labels": {
               "app": "registry-database-backup"
+            },
+            "annotations": {
+              "cluster-autoscaler.kubernetes.io/safe-to-evict": "false"
             }
           },
           "spec": {

@@ -2,10 +2,8 @@ package registries
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -82,7 +80,7 @@ func ValidateNuGet(ctx context.Context, pkg model.Package, serverName string) er
 	// Fetch the service serviceIndex
 	serviceIndex, err := fetchAndCacheServiceIndex(ctx, client, pkg.RegistryBaseURL)
 	if err != nil {
-		return err
+		return failuref(model.RegistryTypeNuGet, apiv0.PackageRegistryUnavailable, "%w", err)
 	}
 
 	lowerID := strings.ToLower(pkg.Identifier)
@@ -95,7 +93,7 @@ func ValidateNuGet(ctx context.Context, pkg model.Package, serverName string) er
 
 	status, err := validateReadme(ctx, serverName, lowerID, lowerVersion, client, serviceIndex)
 	if err != nil {
-		return err
+		return failuref(model.RegistryTypeNuGet, apiv0.PackageRegistryUnavailable, "%w", err)
 	}
 
 	switch status {
@@ -113,7 +111,7 @@ func ValidateNuGet(ctx context.Context, pkg model.Package, serverName string) er
 
 	existenceState, err := validatePackageExists(ctx, lowerID, lowerVersion, client, serviceIndex)
 	if err != nil {
-		return err
+		return failuref(model.RegistryTypeNuGet, apiv0.PackageRegistryUnavailable, "%w", err)
 	}
 
 	switch existenceState {
@@ -188,7 +186,7 @@ func fetchAndCacheServiceIndex(ctx context.Context, client *http.Client, baseURL
 	}
 
 	var index serviceIndex
-	if err := json.NewDecoder(resp.Body).Decode(&index); err != nil {
+	if err := decodePackageResponse(resp.Body, &index); err != nil {
 		return nil, fmt.Errorf("failed to parse NuGet service index: %w", err)
 	}
 
@@ -236,9 +234,12 @@ func validateReadme(ctx context.Context, serverName, lowerID, lowerVersion strin
 	}
 	defer resp.Body.Close()
 
+	if Throttled(resp) {
+		return InvalidReadme, fmt.Errorf("NuGet README request throttled, retry later")
+	}
 	if resp.StatusCode == http.StatusOK {
 		// Check README content
-		readmeBytes, err := io.ReadAll(resp.Body)
+		readmeBytes, err := readPackageResponse(resp.Body)
 		if err != nil {
 			return NoReadme, fmt.Errorf("failed to read NuGet README content: %w", err)
 		}
@@ -299,7 +300,7 @@ func validatePackageExists(ctx context.Context, lowerID, lowerVersion string, cl
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode == http.StatusNotFound {
+	if resp.StatusCode == http.StatusNotFound && !Throttled(resp) {
 		return PackageIDNotFound, nil // Package ID does not exist
 	}
 
@@ -308,7 +309,7 @@ func validatePackageExists(ctx context.Context, lowerID, lowerVersion string, cl
 	}
 
 	var contentIndex packageContentIndex
-	if err := json.NewDecoder(resp.Body).Decode(&contentIndex); err != nil {
+	if err := decodePackageResponse(resp.Body, &contentIndex); err != nil {
 		return PackageIDNotFound, fmt.Errorf("failed to parse NuGet package index: %w", err)
 	}
 

@@ -31,28 +31,16 @@ func RegisterPublishEndpoint(api huma.API, pathPrefix string, registry service.R
 		Security: []map[string][]string{
 			{securitySchemeBearer: {}},
 		},
-	}, func(ctx context.Context, input *PublishServerInput) (*Response[apiv0.ServerResponse], error) {
-		// Extract bearer token
-		const bearerPrefix = "Bearer "
-		authHeader := input.Authorization
-		if len(authHeader) < len(bearerPrefix) || !strings.EqualFold(authHeader[:len(bearerPrefix)], bearerPrefix) {
-			return nil, publishProblem(apiv0.TokenInvalid, huma.Error401Unauthorized("Invalid Authorization header format. Expected 'Bearer <token>'"))
-		}
-		token := authHeader[len(bearerPrefix):]
-
-		// Validate Registry JWT token
-		claims, err := jwtManager.ValidateToken(ctx, token)
+	}, func(ctx context.Context, input *PublishServerInput) (*Response[service.PublicationResult], error) {
+		ctx, err := authorizePublisher(ctx, registry, jwtManager, input.Authorization, input.Body.Name)
 		if err != nil {
-			return nil, publishTokenProblem(err)
-		}
-
-		// Verify that the token has permission to publish the server
-		if !jwtManager.HasPermission(input.Body.Name, auth.PermissionActionPublish, claims.Permissions) {
-			return nil, publishProblem(apiv0.PermissionDenied, huma.Error403Forbidden(buildPermissionErrorMessage(input.Body.Name, claims.Permissions)))
+			return nil, err
 		}
 
 		// Validate server JSON structure and schema (returns 422 on validation failure)
-		opts := validators.ValidationSchemaVersionAndSemantic.WithConfig(cfg)
+		opts := validators.ValidationAll.WithConfig(cfg)
+		// The service applies submission limits with the existing HTTP 400 contract.
+		opts.ValidateSubmissionLimits = false
 		validationResult := validators.ValidateSubmission(&input.Body, opts)
 		if !validationResult.Valid {
 			problem := publishProblem(apiv0.InvalidSchema, huma.Error422UnprocessableEntity("Failed to publish server, invalid schema: call /validate for details"))
@@ -68,14 +56,50 @@ func RegisterPublishEndpoint(api huma.API, pathPrefix string, registry service.R
 		// Publish the server with extensions
 		publishedServer, err := registry.CreateServer(ctx, &input.Body)
 		if err != nil {
-			return nil, publishServiceProblem(err)
+			problem := publishServiceProblem(err)
+			if publishedServer != nil && publishedServer.Validation != nil {
+				problem.Issues = publishedServer.Validation.Issues
+			}
+			return nil, problem
 		}
 
+		if len(validationResult.Issues) > 0 {
+			if publishedServer.Validation != nil {
+				validationResult.Merge(publishedServer.Validation)
+			}
+			publishedServer.Validation = validationResult
+		}
 		// Return the published server response with metadata
-		return &Response[apiv0.ServerResponse]{
+		return &Response[service.PublicationResult]{
 			Body: *publishedServer,
 		}, nil
 	})
+}
+
+func authorizePublisher(ctx context.Context, registry service.RegistryService, jwtManager *auth.JWTManager, authHeader, name string) (context.Context, error) {
+	// Extract bearer token
+	const bearerPrefix = "Bearer "
+	if len(authHeader) < len(bearerPrefix) || !strings.EqualFold(authHeader[:len(bearerPrefix)], bearerPrefix) {
+		return nil, publishProblem(apiv0.TokenInvalid, huma.Error401Unauthorized("Invalid Authorization header format. Expected 'Bearer <token>'"))
+	}
+	token := authHeader[len(bearerPrefix):]
+
+	// Validate Registry JWT token
+	claims, err := jwtManager.ValidateToken(ctx, token)
+	if err != nil {
+		return nil, publishTokenProblem(err)
+	}
+
+	// Verify that the token has permission to publish the server
+	ctx, allowed, err := publisherContext(ctx, registry, jwtManager, claims, name, false)
+	if err != nil {
+		return nil, publishTokenProblem(err)
+	}
+	if !allowed {
+		return nil, publishProblem(apiv0.PermissionDenied, huma.Error403Forbidden(buildPermissionErrorMessage(name, claims.Permissions)))
+	}
+
+	return ctx, nil
 }
 
 // orgNamespaceDocsURL documents which credentials can prove a GitHub organization role,

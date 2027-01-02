@@ -18,7 +18,7 @@ All commands support:
 - `--help`, `-h` - Show command help
 
 `--registry` is a flag on `login` only (default: `https://registry.modelcontextprotocol.io`). The
-other commands read the registry URL from the stored login token, so passing `--registry` to
+`publish` command reads the registry URL from the stored login token, so passing `--registry` to
 `publish` would be interpreted as the `server.json` path.
 
 ## Commands
@@ -54,6 +54,18 @@ mcp-publisher init
 }
 ```
 
+### `mcp-publisher wait-for-npm`
+
+After publishing to npm, run this optional check before `mcp-publisher login` so your Registry token stays fresh.
+
+```bash
+mcp-publisher wait-for-npm --timeout=10m server.json
+```
+
+The command checks each exact public npm version in the file without credentials.
+It skips other package types and waits up to ten minutes total by default.
+If you use a custom file, pass the same path to `wait-for-npm` and `publish`.
+
 ### `mcp-publisher login <method>`
 
 Authenticate with the registry.
@@ -69,6 +81,17 @@ mcp-publisher login github [--token=PAT] [--registry=URL]
 - `--token` supplies a GitHub Personal Access Token instead of the interactive flow, which is how
   [publishing from GitHub Actions](../../modelcontextprotocol-io/github-actions.mdx) authenticates
   without a browser. This flag is accepted by `login github` only.
+
+Both `--token` and `MCP_GITHUB_TOKEN` send a reusable credential to the selected
+registry. Use only a trusted registry and its final HTTPS URL. The CLI warns for
+custom destinations and refuses redirects during the token exchange.
+For GitHub Actions, prefer `login github-oidc` with a registry-specific audience.
+
+Operators can set `MCP_REGISTRY_DISABLE_GITHUB_PAT=true` to reject personal access
+tokens. First verify GitHub OAuth and migrate affected workflows, including
+organization publishers. This setting changes login policy only. The server
+still receives any token a client submits. Existing Registry sessions keep
+their normal lifetime.
 
 Interactive login handles retryable OAuth errors in both HTTP 200 and HTTP 400 responses.
 Access denial, expired codes, and unrecognized OAuth errors still stop polling; an
@@ -90,6 +113,17 @@ publishers running an older `mcp-publisher` will fail with `invalid audience`
 and need to upgrade.
 
 Also see [the guide to publishing from GitHub Actions](../../modelcontextprotocol-io/github-actions.mdx).
+
+#### Print a DNS or HTTP proof record
+
+```bash
+mcp-publisher login dns --print-record --private-key-file key.hex
+mcp-publisher login http --print-record --algorithm ecdsap384 --private-key-file p384.hex
+```
+
+`--print-record` prints one public `v=MCPv1` line and exits. It accepts the usual key options and needs no `--domain`. It skips signing, Registry requests and token storage. Google KMS and Azure Key Vault still require access to read the public key.
+
+Publish the complete line, including any trailing `=`, as a TXT value at the exact login domain or in the HTTPS verification file. Verify it is publicly visible, then log in with the same key and `--domain`, omitting `--print-record`.
 
 #### DNS Verification
 ```bash
@@ -159,13 +193,13 @@ gcloud kms keys create mykey --default-algorithm=ec-sign-ed25519 --purpose=asymm
 # Enable Application Default Credentials (ADC) so the publisher tool can sign
 gcloud auth application-default login
 
-# Attempt login to show the public key
-mcp-publisher login dns google-kms --domain=example.com --resource=projects/myproject/locations/global/keyRings/mykeyring/cryptoKeys/mykey/cryptoKeyVersions/1
+# Print the public record
+mcp-publisher login dns google-kms --print-record --resource=projects/myproject/locations/global/keyRings/mykeyring/cryptoKeys/mykey/cryptoKeyVersions/1
 
-# Copy the "Expected proof record" and add the TXT record
+# Add the printed line as the TXT value
 # example.com. IN TXT "v=MCPv1; k=ed25519; p=PUBLIC_KEY"
 
-# Re-run the login command
+# Log in once the record is visible
 mcp-publisher login dns google-kms --domain=example.com --resource=projects/myproject/locations/global/keyRings/mykeyring/cryptoKeys/mykey/cryptoKeyVersions/1
 ```
 
@@ -187,13 +221,13 @@ az keyvault create --name MyKeyVault --location westus --resource-group MyResour
 # Create an ECDSA P-384 signing key
 az keyvault key create --name MyKey --vault-name MyKeyVault --curve P-384
 
-# Attempt login to show the public key
-mcp-publisher login dns azure-key-vault --domain=example.com --vault MyKeyVault --key MyKey
+# Print the public record
+mcp-publisher login dns azure-key-vault --print-record --vault MyKeyVault --key MyKey
 
-# Copy the "Expected proof record" and add the TXT record
+# Add the printed line as the TXT value
 # example.com. IN TXT "v=MCPv1; k=ecdsap384; p=PUBLIC_KEY"
 
-# Re-run the login command
+# Log in once the record is visible
 mcp-publisher login dns azure-key-vault --domain=example.com --vault MyKeyVault --key MyKey
 ```
 
@@ -252,20 +286,37 @@ Validate a `server.json` file without publishing.
 
 **Usage:**
 ```bash
-mcp-publisher validate [file]
+mcp-publisher validate [file] [--online | --offline]
 ```
 
 **Arguments:**
 - `file` - Path to server.json file (default: `./server.json`)
 
+By default, the CLI sends the file to the configured registry for schema and semantic checks. This request is anonymous and does not contact upstream providers.
+
+- Use `--offline` to run the CLI's copy of the schema and semantic checks without sending the file anywhere. Registry-specific limits and policy can differ.
+- Use `--online` after logging in with publish permission for the namespace. The registry checks the submission without creating a version. This can contact external services and probe public URLs in the file.
+
+```bash
+mcp-publisher validate server.json --offline
+mcp-publisher validate server.json --online
+mcp-publisher publish server.json
+```
+
+Online validation checks package releases and ownership, including image labels, and compares MCPB checksums for complete downloads up to 16 MiB. It also checks configured malware policy, public GitHub repository metadata, website setup instructions and anonymous MCP discovery. The command exits unsuccessfully for errors and incomplete mandatory checks such as a rate-limited ownership lookup. Warnings and inconclusive optional checks let you continue. Review the field paths and guidance before publishing.
+
+When you use `--online`, the registry can also show up to five sweep warnings about active versions of the same server. These can flag broken package references, repository moves or a possible replacement listing. Verify the affected version and the publisher's intent before changing an existing listing. These warnings do not block publication.
+
+`publish` runs the registry checks again and displays diagnostics even on success. A preflight does not reserve a version. Providers, listings and advisories can change later, so scheduled sweeps still check published entries.
+
 **Behavior:**
-- Performs exhaustive validation, reporting all issues at once (not just the first error)
+- Reports local schema and semantic issues together
 - Validates JSON syntax and schema compliance
 - Runs semantic validation (business logic checks)
 - Checks for deprecated schema versions and provides migration guidance
 - Includes detailed error locations with JSON paths (e.g., `packages[0].transport.url`)
-- Shows validation issue type (json, schema, semantic, linter)
-- Displays severity level (error, warning, info)
+- Shows validation issue type (json, schema, semantic, linter, online)
+- Displays severity level (error, warning, info, inconclusive)
 - Provides schema references showing which validation rule triggered each error
 
 **Example output:**
@@ -327,7 +378,7 @@ mcp-publisher status --status <active|deprecated|deleted> [flags] <server-name> 
 **Flags:**
 - `--status` (required) - New status: `active`, `deprecated`, or `deleted`
 - `--message` - Optional message explaining the status change (not allowed when status is `active`)
-- `--all-versions` - Apply status change to all versions of the server
+- `--all-versions` - Apply the status change to every version. Upgrade the publisher before using this flag with a paginated registry. The official registry rejects incomplete previews from older clients when the history exceeds 100 versions.
 - `--yes`, `-y` - Skip confirmation prompt (only applies when using `--all-versions`)
 
 **Arguments:**

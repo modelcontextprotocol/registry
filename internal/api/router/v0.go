@@ -24,6 +24,7 @@ func registerVersionedRoutes(
 	v0.RegisterSweepPreview(api, pathPrefix, manager, blocks, registry, cfg)
 	v0.RegisterPackageRemoval(api, pathPrefix, manager, registry, cfg)
 	v0.RegisterNamespaceBlockEndpoints(api, pathPrefix, manager, blocks)
+	v0.RegisterEndpointPreview(api, pathPrefix, manager, blocks)
 	v0.RegisterHealthEndpoint(api, pathPrefix, cfg, metrics)
 	v0.RegisterPingEndpoint(api, pathPrefix)
 	v0.RegisterVersionEndpoint(api, pathPrefix, versionInfo)
@@ -31,9 +32,9 @@ func registerVersionedRoutes(
 	v0.RegisterEditEndpoints(api, pathPrefix, registry, cfg, manager)
 	v0.RegisterStatusEndpoints(api, pathPrefix, registry, manager)
 	v0.RegisterAllVersionsStatusEndpoints(api, pathPrefix, registry, manager)
-	v0auth.RegisterAuthEndpoints(api, pathPrefix, cfg, manager)
+	v0auth.RegisterAuthEndpoints(api, pathPrefix, cfg, manager, metrics)
 	v0.RegisterPublishEndpoint(api, pathPrefix, registry, cfg, manager)
-	v0.RegisterValidateEndpoint(api, pathPrefix, cfg)
+	v0.RegisterPublisherValidationEndpoint(api, pathPrefix, cfg, registry, manager)
 }
 
 // RegisterRoutes registers all endpoints across every supported API version prefix.

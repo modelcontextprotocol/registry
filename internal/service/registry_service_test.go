@@ -282,7 +282,7 @@ func TestCreateServerConcurrentVersionsNoRace(t *testing.T) {
 
 	const concurrency = 100
 	serverName := "com.example/test-concurrent"
-	results := make([]*apiv0.ServerResponse, concurrency)
+	results := make([]*PublicationResult, concurrency)
 	errors := make([]error, concurrency)
 
 	var wg sync.WaitGroup

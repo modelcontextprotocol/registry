@@ -62,10 +62,19 @@ func productionImage(conf *config.Config, repository string) (string, error) {
 	return ref + "@" + digest, nil
 }
 
-// DeployMCPRegistry deploys the MCP Registry to the Kubernetes cluster
-func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, environment string, ingressNginx *helm.Chart, pgCluster *apiextensions.CustomResource) (*corev1.Service, error) {
+type RegistryResources struct {
+	Service    *corev1.Service
+	Deployment *v1.Deployment
+}
+
+// DeployMCPRegistry deploys the MCP Registry to the Kubernetes cluster.
+func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, environment string, ingressNginx *helm.Chart, pgCluster *apiextensions.CustomResource) (*RegistryResources, error) {
 	conf := config.New(ctx, "mcp-registry")
 	githubClientId := conf.Require("githubClientId")
+	publicURL := "https://" + environment + ".registry.modelcontextprotocol.io"
+	if environment == "prod" {
+		publicURL = "https://registry.modelcontextprotocol.io"
+	}
 
 	const registryRepository = "ghcr.io/modelcontextprotocol/registry"
 	image := registryRepository + ":main"
@@ -150,12 +159,6 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 		}
 		deploymentOptions = append(deploymentOptions, pulumi.DependsOn([]pulumi.Resource{signingSecret}))
 		adminEnv = append(adminEnv, sweepSigningEnv())
-		if endpoints := conf.Get("sweepHandshakeURLs"); endpoints != "" {
-			adminEnv = append(adminEnv, &corev1.EnvVarArgs{Name: pulumi.String("MCP_REGISTRY_SWEEP_HANDSHAKE_URLS"), Value: pulumi.String(endpoints)})
-		}
-		if hosts := conf.Get("sweepTrustedHosts"); hosts != "" {
-			adminEnv = append(adminEnv, &corev1.EnvVarArgs{Name: pulumi.String("MCP_REGISTRY_SWEEP_TRUSTED_HOSTS"), Value: pulumi.String(hosts)})
-		}
 	}
 	maxSurge, maxUnavailable := 1, 0
 	replicaCount, appAutoscaling := registryCapacitySettings(ctx)
@@ -206,6 +209,12 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 		// at most 120 across four legacy or six sync-profile apps. Terminating pods may overlap.
 		deploymentOptions = append(deploymentOptions, pulumi.IgnoreChanges([]string{"spec.replicas"}))
 		maxSurge, maxUnavailable = 0, 1
+	}
+	if environment == coordinatedEnvironment && gatewaycanary.Compact(ctx) {
+		// Compact staging has one serving pod. Keep it until the replacement
+		// is ready and the Gateway has had time to pick up the new endpoint.
+		maxSurge, maxUnavailable = 1, 0
+		minReadySeconds = pulumi.IntPtr(10)
 	}
 	if appAutoscaling || conf.Get("productionAppScaling") == "prepare" {
 		poolMaximum := "30"
@@ -258,7 +267,7 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 	}
 
 	// Create Deployment
-	_, err = v1.NewDeployment(ctx, "mcp-registry", &v1.DeploymentArgs{
+	deployment, err := v1.NewDeployment(ctx, "mcp-registry", &v1.DeploymentArgs{
 		Metadata: &metav1.ObjectMetaArgs{
 			Name:      pulumi.String("mcp-registry"),
 			Namespace: pulumi.String("default"),
@@ -370,13 +379,16 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 									Value: pulumi.String("*"),
 								},
 								&corev1.EnvVarArgs{
-									Name: pulumi.String("MCP_REGISTRY_GITHUB_OIDC_AUDIENCE"),
-									Value: pulumi.String(func() string {
-										if environment == "prod" {
-											return "https://registry.modelcontextprotocol.io"
-										}
-										return "https://" + environment + ".registry.modelcontextprotocol.io"
-									}()),
+									Name:  pulumi.String("MCP_REGISTRY_GITHUB_OIDC_AUDIENCE"),
+									Value: pulumi.String(publicURL),
+								},
+								&corev1.EnvVarArgs{
+									Name:  pulumi.String("MCP_REGISTRY_DOMAIN_AUTH_URL"),
+									Value: pulumi.String(publicURL),
+								},
+								&corev1.EnvVarArgs{
+									Name:  pulumi.String("MCP_REGISTRY_REQUIRE_BOUND_DOMAIN_PROOFS"),
+									Value: pulumi.String(strconv.FormatBool(conf.GetBool("requireBoundDomainProofs"))),
 								},
 							}, append(adminEnv, poolEnv...)...),
 							// StartupProbe protects the DB-retry budget in cmd/registry/main.go:
@@ -504,7 +516,7 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 
 	if gatewaycanary.Standalone(ctx) {
 		ctx.Export("ingressHosts", pulumi.ToStringArray(gatewaycanary.RegistryHosts(ctx)))
-		return service, nil
+		return &RegistryResources{Service: service, Deployment: deployment}, nil
 	}
 	// Create Ingress
 	hosts := []string{
@@ -662,5 +674,5 @@ func DeployMCPRegistry(ctx *pulumi.Context, cluster *providers.ProviderInfo, env
 		return hosts
 	}))
 
-	return service, nil
+	return &RegistryResources{Service: service, Deployment: deployment}, nil
 }

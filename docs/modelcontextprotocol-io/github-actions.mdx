@@ -21,6 +21,15 @@ those fields to the releases you intend to publish. The server version and
 the npm package versions can differ. The ten-minute limit covers all packages.
 Login happens afterward so waiting does not consume the registry token's lifetime.
 
+The examples use a Node.js wait step because the pinned CLI (v1.8.28) predates
+`wait-for-npm`. If your pinned CLI includes the command (for example, v1.8.59),
+replace the entire wait step with this one before the login step.
+
+```yaml
+- name: Wait for the npm versions in server.json
+  run: ./mcp-publisher wait-for-npm --timeout=10m server.json
+```
+
 <CodeGroup>
 
 ```yaml OIDC authentication (recommended)
@@ -356,6 +365,10 @@ jobs:
 </CodeGroup>
 
 ## Step 2: Add Secrets
+
+Prefer `login github-oidc` when available. It requests a token for the selected
+registry. A personal access token is reusable by the receiving registry. Only
+send one to a trusted destination, and keep the registry URL under your control.
 
 You may need to add a secret depending on which authentication method you choose:
 

@@ -9,6 +9,7 @@ import (
 // ProviderInfo represents the information returned by a cluster provider
 type ProviderInfo struct {
 	CanaryAddress         pulumi.StringOutput
+	GrafanaAddress        pulumi.StringOutput
 	StagingIngressAddress pulumi.StringOutput
 	Name                  pulumi.StringOutput
 	Provider              *kubernetes.Provider

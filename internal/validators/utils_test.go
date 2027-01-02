@@ -291,6 +291,18 @@ func TestValidateServerJSON_TemplateVariableSubstitutions(t *testing.T) {
 		wantValid bool
 	}{
 		{
+			name: "combined host defaults are checked even when each first choice is safe",
+			transport: model.Transport{
+				Type: model.TransportTypeStreamableHTTP,
+				URL:  "https://{region}.{suffix}/mcp",
+				Variables: map[string]model.Input{
+					"region": {Choices: []string{"east", "home"}, Default: "home"},
+					"suffix": {Choices: []string{"example", "arpa"}, Default: "arpa"},
+				},
+			},
+			wantValid: false,
+		},
+		{
 			name: "fixed Value on {host} pointing to cloud metadata is rejected",
 			transport: model.Transport{
 				Type:      model.TransportTypeStreamableHTTP,
@@ -521,6 +533,19 @@ func TestValidatePublishAndUpdate_RemoteDNSResolution(t *testing.T) {
 			Variables: map[string]model.Input{"p": {IsRequired: true}},
 		})
 		require.ErrorIs(t, validators.ValidateWriteRequest(context.Background(), srvNoVal, enabledCfg, false), validators.ErrInvalidRemoteURL)
+	})
+
+	t.Run("checks combined choices in DNS preflight without multiplying path choices", func(t *testing.T) {
+		srv := makeServer(model.Transport{
+			Type: model.TransportTypeStreamableHTTP,
+			URL:  "https://{region}.{tenant}.example/{path}",
+			Variables: map[string]model.Input{
+				"region": {Choices: []string{"public", "private"}},
+				"tenant": {Choices: []string{"service", "attacker"}},
+				"path":   {Choices: []string{"api", "mcp"}},
+			},
+		})
+		require.ErrorIs(t, validators.ValidateWriteRequest(t.Context(), srv, enabledCfg, false), validators.ErrInvalidRemoteURL)
 	})
 
 	t.Run("rejects templated {host} when Value or Choices resolve to disallowed IP", func(t *testing.T) {

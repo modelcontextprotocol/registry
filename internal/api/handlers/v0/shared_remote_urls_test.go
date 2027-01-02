@@ -35,19 +35,19 @@ func TestPublishSharedRemoteURLPreservesValidation(t *testing.T) {
 			api := humago.New(mux, huma.DefaultConfig("Test API", "1.0.0"))
 			v0.RegisterPublishEndpoint(api, prefix, service.NewRegistryService(database.NewTestDB(t), cfg), cfg, auth.NewJWTManager(cfg))
 
-			publisherToken := func(namespace string) string {
+			publisherToken := func(namespace string, ownerID int64) string {
 				t.Helper()
 				token, err := generateTestJWTToken(cfg, auth.JWTClaims{
 					AuthMethod: auth.MethodGitHubAT,
 					Permissions: []auth.Permission{{
-						Action: auth.PermissionActionPublish, ResourcePattern: namespace + "/*",
+						Action: auth.PermissionActionPublish, ResourcePattern: namespace + "/*", GitHubOwnerID: ownerID,
 					}},
 				})
 				require.NoError(t, err)
 				return token
 			}
-			aToken := publisherToken("io.github.publisher-a")
-			bToken := publisherToken("io.github.publisher-b")
+			aToken := publisherToken("io.github.publisher-a", 101)
+			bToken := publisherToken("io.github.publisher-b", 102)
 			publish := func(server apiv0.ServerJSON, token string) *httptest.ResponseRecorder {
 				t.Helper()
 				body, err := json.Marshal(server)

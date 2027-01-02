@@ -42,6 +42,7 @@ type Config struct {
 	Version                string `env:"VERSION" envDefault:"dev"`
 	GithubClientID         string `env:"GITHUB_CLIENT_ID" envDefault:""`
 	GithubClientSecret     string `env:"GITHUB_CLIENT_SECRET" envDefault:""`
+	DisableGitHubPAT       bool   `env:"DISABLE_GITHUB_PAT" envDefault:"false"`
 	// GitHubAdminTeam is the GitHub team, as org/team, whose members can sign
 	// in as registry admins. Unset turns GitHub admin sign-in off.
 	// It needs a GitHub app of its own, not the one for publishing.
@@ -57,12 +58,11 @@ type Config struct {
 	// edit, and only where EnableRegistryValidation is on.
 	MalwareCheckMode        string   `env:"MALWARE_CHECK_MODE" envDefault:"report"`
 	OSVAPIURL               string   `env:"OSV_API_URL" envDefault:"https://api.osv.dev"`
-	SweepTrustedHosts       []string `env:"SWEEP_TRUSTED_HOSTS"`
-	SweepHandshakeURLs      []string `env:"SWEEP_HANDSHAKE_URLS"`
 	SweepManual             []string `env:"SWEEP_MANUAL"`
 	SweepPaused             bool     `env:"SWEEP_PAUSED"`
 	SweepMaxHolds           int      `env:"SWEEP_MAX_HOLDS" envDefault:"20"`
 	SweepMaxEdits           int      `env:"SWEEP_MAX_EDITS" envDefault:"100"`
+	SweepOAuthGrantsFile    string   `env:"SWEEP_OAUTH_GRANTS_FILE"`
 	SweepSigningKey         string   `env:"SWEEP_SIGNING_KEY"`
 	MalwareSweepRegistryURL string   `env:"MALWARE_SWEEP_REGISTRY_URL" envDefault:"https://registry.modelcontextprotocol.io"`
 	// MalwareSweepMissingPackages has the sweep also ask each package's own
@@ -73,6 +73,10 @@ type Config struct {
 	MalwareSweepCoveragePreview bool `env:"MALWARE_SWEEP_COVERAGE_PREVIEW" envDefault:"true"`
 
 	GitHubOIDCAudience string `env:"GITHUB_OIDC_AUDIENCE" envDefault:""`
+
+	// Domain authentication uses the external base URL, independent of OIDC.
+	DomainAuthURL            string `env:"DOMAIN_AUTH_URL"`
+	RequireBoundDomainProofs bool   `env:"REQUIRE_BOUND_DOMAIN_PROOFS" envDefault:"false"`
 
 	// OIDC Configuration
 	OIDCEnabled      bool   `env:"OIDC_ENABLED" envDefault:"false"`

@@ -17,6 +17,7 @@ from production_apply import Blocked, require, quiet, parse_preview_events, deco
 from staging_image import resolve, validate
 from usage_key_retirement import check_retirement, reviewed_production_plan
 from production_gateway import check as check_gateway, read_json as gateway_read_json
+from rollout_guard import apply_with_guard
 
 
 def commands(stack, plan):
@@ -79,9 +80,11 @@ def main(environment, mode):
     env.setdefault('PULUMI_CONFIG_PASSPHRASE_FILE', str(Path(f'passphrase.{environment}.txt').resolve()))
     if environment == 'staging':
         env['REGISTRY_STAGING_IMAGE'] = validate(env['REGISTRY_STAGING_IMAGE']) if env.get('REGISTRY_STAGING_IMAGE') else resolve()
+    if environment == 'prod' or mode == 'apply':
+        config = gateway_read_json(['pulumi', 'config', '--json', '--stack', stack], env=env)
     if environment == 'prod':
         # Direct script invocation gets the same read-only endpoint guard as make.
-        check_gateway(gateway_read_json(['pulumi', 'config', '--json', '--stack', stack], env=env))
+        check_gateway(config)
     with tempfile.TemporaryDirectory(prefix='registry-private-deployment-') as temp:
         directory = Path(temp)
         preview, apply = commands(stack, directory/'plan.json')
@@ -98,7 +101,8 @@ def main(environment, mode):
         if reviewed or mode == 'apply':
             check_retirement(changes['resources'], stack, environment, directory, env, reviewed)
         if mode == 'apply':
-            quiet(apply, directory, 'apply', env)
+            apply_with_guard(environment, config, directory, env,
+                             lambda apply_env: quiet(apply, directory, 'apply', apply_env))
             print('Deployment completed using the saved full-stack plan.', flush=True)
 
 

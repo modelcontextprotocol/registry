@@ -10,6 +10,7 @@ import (
 type ValidationIssueType string
 
 const (
+	ValidationIssueTypeOnline   ValidationIssueType = "online"
 	ValidationIssueTypeJSON     ValidationIssueType = "json"
 	ValidationIssueTypeSchema   ValidationIssueType = "schema"
 	ValidationIssueTypeSemantic ValidationIssueType = "semantic"
@@ -20,9 +21,10 @@ const (
 type ValidationIssueSeverity string
 
 const (
-	ValidationIssueSeverityError   ValidationIssueSeverity = "error"
-	ValidationIssueSeverityWarning ValidationIssueSeverity = "warning"
-	ValidationIssueSeverityInfo    ValidationIssueSeverity = "info"
+	ValidationIssueSeverityInconclusive ValidationIssueSeverity = "inconclusive"
+	ValidationIssueSeverityError        ValidationIssueSeverity = "error"
+	ValidationIssueSeverityWarning      ValidationIssueSeverity = "warning"
+	ValidationIssueSeverityInfo         ValidationIssueSeverity = "info"
 )
 
 // SchemaVersionPolicy determines how non-current schema versions are handled
@@ -100,12 +102,14 @@ type ValidationIssue struct {
 	Path      string                  `json:"path"`    // JSON path like "packages[0].transport.url"
 	Message   string                  `json:"message"` // Error description (extracted from error.Error())
 	Severity  ValidationIssueSeverity `json:"severity"`
-	Reference string                  `json:"reference"` // Reference to validation trigger (schema rule path, named rule, etc.)
+	Reference string                  `json:"reference"`          // Reference to validation trigger (schema rule path, named rule, etc.)
+	Required  bool                    `json:"required,omitempty"` // An inconclusive mandatory check prevents publication.
 	err       error
 }
 
 // ValidationResult contains the results of validation
 type ValidationResult struct {
+	Online bool              `json:"online,omitempty"`
 	Valid  bool              `json:"valid"`
 	Issues []ValidationIssue `json:"issues"`
 }
@@ -141,13 +145,14 @@ func NewValidationIssueFromError(issueType ValidationIssueType, path string, err
 // AddIssue adds a validation issue to the result
 func (vr *ValidationResult) AddIssue(issue ValidationIssue) {
 	vr.Issues = append(vr.Issues, issue)
-	if issue.Severity == ValidationIssueSeverityError {
+	if issue.Severity == ValidationIssueSeverityError || issue.Required {
 		vr.Valid = false
 	}
 }
 
 // Merge combines another validation result into this one
 func (vr *ValidationResult) Merge(other *ValidationResult) {
+	vr.Online = vr.Online || other.Online
 	vr.Issues = append(vr.Issues, other.Issues...)
 	if !other.Valid {
 		vr.Valid = false
@@ -161,7 +166,7 @@ func (vr *ValidationResult) FirstError() error {
 		return nil
 	}
 	for _, issue := range vr.Issues {
-		if issue.Severity == ValidationIssueSeverityError {
+		if issue.Severity == ValidationIssueSeverityError || issue.Required {
 			if issue.err != nil {
 				return issue.err
 			}

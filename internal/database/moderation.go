@@ -15,9 +15,13 @@ import (
 )
 
 type ModerationStore interface {
+	EndpointPreviewStore
 	AutomationStore
 	RecordSweep(context.Context, malware.Submission) error
+	SweepBudget(context.Context, malware.BudgetRequest) (*malware.BudgetGrant, error)
 	SweepCache(context.Context) (*malware.ArtifactCache, error)
+	CoverageUpdates(context.Context, *SweepPreview) ([]CoverageUpdate, error)
+	LatestOSVPreview(context.Context) (*SweepPreview, error)
 	LatestSweepPreview(context.Context) (*SweepPreview, error)
 	NamespaceBlockStore
 	ModerationHistory(ctx context.Context, before, findingID int64, limit int) ([]ModerationEntry, error)

@@ -89,13 +89,8 @@ func registerSweepEndpoints(api huma.API, prefix string, mgr *auth.JWTManager, s
 			return nil, huma.Error422UnprocessableEntity("Expected the sweep observation time")
 		}
 		for _, f := range in.Body.Findings {
-			if f.Server == "" || f.Version == "" || f.Package == "" || f.RegistryType == "" {
-				return nil, huma.Error422UnprocessableEntity("Finding must identify its listing and package")
-			}
-			switch f.Reason {
-			case malware.ReasonMalware, malware.ReasonNoFiles, malware.ReasonMissingPackage, malware.ReasonUnchecked:
-			default:
-				return nil, huma.Error422UnprocessableEntity("Unknown sweep finding reason")
+			if !f.ValidEvidence() {
+				return nil, huma.Error422UnprocessableEntity("Invalid sweep finding evidence")
 			}
 		}
 		if err := store.ObserveFindings(ctx, in.Body.ObservedAt, in.Body.Findings, in.Body.FinalBatch); err != nil {

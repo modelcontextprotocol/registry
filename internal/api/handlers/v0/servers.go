@@ -60,6 +60,10 @@ func applySearchFilter(filter *database.ServerFilter, search string) error {
 	if search == "" {
 		return nil
 	}
+	// PostgreSQL text requires valid UTF-8 and cannot contain a zero byte.
+	if !utf8.ValidString(search) || strings.IndexByte(search, 0) >= 0 {
+		return huma.Error400BadRequest("search must be valid UTF-8 without NUL bytes")
+	}
 	if utf8.RuneCountInString(strings.TrimSpace(search)) < 3 {
 		return huma.Error422UnprocessableEntity("search must contain at least 3 characters after trimming surrounding whitespace")
 	}
@@ -89,9 +93,11 @@ type ServerVersionDetailInput struct {
 	IncludeDeleted bool   `query:"include_deleted" doc:"Include deleted servers in results (default: false)" required:"false" default:"false"`
 }
 
-// ServerVersionsInput represents the input for listing all versions of a server
+// ServerVersionsInput represents the input for listing a page of versions of a server
 type ServerVersionsInput struct {
 	ServerName     string `path:"serverName" doc:"URL-encoded server name" example:"com.example%2Fmy-server"`
+	Cursor         string `query:"cursor" doc:"Pagination cursor from metadata.nextCursor" maxLength:"544"`
+	Limit          int    `query:"limit" doc:"Number of versions per page (default 100). Specify a limit when paging through deleted versions." minimum:"1" maximum:"100"`
 	IncludeDeleted bool   `query:"include_deleted" doc:"Include deleted servers in results (default: false)" required:"false" default:"false"`
 }
 
@@ -198,41 +204,43 @@ func RegisterServersEndpoints(api huma.API, pathPrefix string, registry service.
 		OperationID: "get-server-versions" + strings.ReplaceAll(pathPrefix, "/", "-"),
 		Method:      http.MethodGet,
 		Path:        pathPrefix + "/servers/{serverName}/versions",
-		Summary:     "Get all versions of an MCP server",
-		Description: "Get all available versions for a specific MCP server",
+		Summary:     "List versions of an MCP server",
+		Description: "List versions newest first. Follow metadata.nextCursor with the same include_deleted setting to retrieve additional pages.",
 		Tags:        []string{tagServers},
 	}, func(ctx context.Context, input *ServerVersionsInput) (*Response[apiv0.ServerListResponse], error) {
-		// URL-decode the server name
-		serverName, err := url.PathUnescape(input.ServerName)
-		if err != nil {
-			return nil, huma.Error400BadRequest("Invalid server name encoding", err)
-		}
-
-		// Get all versions for this server
-		servers, err := registry.GetAllVersionsByServerName(ctx, serverName, input.IncludeDeleted)
-		if err != nil {
-			if err.Error() == errRecordNotFound || errors.Is(err, database.ErrNotFound) {
-				return nil, huma.Error404NotFound("Server not found")
-			}
-			log.Printf("get server versions (%q) failed: %v", serverName, err)
-			return nil, huma.Error500InternalServerError("Failed to get server versions")
-		}
-
-		// Convert []*ServerResponse to []ServerResponse
-		serverValues := make([]apiv0.ServerResponse, len(servers))
-		for i, server := range servers {
-			serverValues[i] = *server
-		}
-
-		return &Response[apiv0.ServerListResponse]{
-			Body: apiv0.ServerListResponse{
-				Servers: serverValues,
-				Metadata: apiv0.Metadata{
-					Count: len(servers),
-				},
-			},
-		}, nil
+		return serverVersionsPage(ctx, registry, input)
 	})
+}
+
+func serverVersionsPage(ctx context.Context, registry service.RegistryService, input *ServerVersionsInput) (*Response[apiv0.ServerListResponse], error) {
+	// URL-decode the server name
+	serverName, err := url.PathUnescape(input.ServerName)
+	if err != nil {
+		return nil, huma.Error400BadRequest("Invalid server name encoding", err)
+	}
+
+	limit := input.Limit
+	if limit == 0 {
+		limit = 100
+	}
+	servers, next, err := registry.ListServerVersions(ctx, serverName, input.IncludeDeleted, input.Cursor, limit)
+	if errors.Is(err, database.ErrInvalidInput) {
+		return nil, huma.Error422UnprocessableEntity("Invalid version history cursor or limit")
+	}
+	if err != nil {
+		if err.Error() == errRecordNotFound || errors.Is(err, database.ErrNotFound) {
+			return nil, huma.Error404NotFound("Server not found")
+		}
+		log.Printf("get server versions (%q) failed: %v", serverName, err)
+		return nil, huma.Error500InternalServerError("Failed to get server versions")
+	}
+
+	// Older publishers fetch include_deleted=true without pagination to preview
+	// a bulk update. Never show a partial preview for an all-versions change.
+	if input.IncludeDeleted && input.Limit == 0 && input.Cursor == "" && next != "" {
+		return nil, huma.Error422UnprocessableEntity("Version history exceeds one page. Specify limit and follow nextCursor or upgrade mcp-publisher.")
+	}
+	return &Response[apiv0.ServerListResponse]{Body: serverListPage(servers, next)}, nil
 }
 
 // Encoded responses are enabled only by the production router, which disables
@@ -248,9 +256,13 @@ func listServersBody(ctx context.Context, registry service.RegistryService, filt
 	if err != nil {
 		return apiv0.ServerListResponse{}, err
 	}
+	return serverListPage(servers, next), nil
+}
+
+func serverListPage(servers []*apiv0.ServerResponse, next string) apiv0.ServerListResponse {
 	values := make([]apiv0.ServerResponse, len(servers))
 	for i, server := range servers {
 		values[i] = *server
 	}
-	return apiv0.ServerListResponse{Servers: values, Metadata: apiv0.Metadata{Count: len(values), NextCursor: next}}, nil
+	return apiv0.ServerListResponse{Servers: values, Metadata: apiv0.Metadata{Count: len(values), NextCursor: next}}
 }

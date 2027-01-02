@@ -3,6 +3,7 @@ package commands_test
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -100,6 +101,39 @@ func TestPublishMissingNPMHint(t *testing.T) {
 		err := commands.PublishCommand([]string{"--retry-timeout=0"})
 		require.ErrorContains(t, err, "after 1s")
 		require.ErrorContains(t, err, "missing release")
+		require.ErrorContains(t, err, "mcp-publisher wait-for-npm")
+		require.ErrorContains(t, err, "before logging in")
 		require.ErrorContains(t, err, "npm view --registry=https://registry.npmjs.org --prefer-online -- '@scope/tool@1.0.1' version")
 	})
+}
+
+func TestPublishNPMWaitHint(t *testing.T) {
+	for _, tc := range []struct {
+		name, registry, code, version string
+		wantHint                      bool
+	}{
+		{"missing package", "npm", "package_invalid", "1.0.0", true},
+		{"invalid version", "npm", "package_invalid", "latest", false},
+		{"ownership", "npm", "package_ownership_failed", "1.0.0", false},
+		{"other registry", "mcpb", "package_invalid", "1.0.0", false},
+		{"other version", "pypi", "package_version_not_found", "1.0.0", false},
+		{"legacy response", "", "", "1.0.0", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			SetupTestToken(t, commands.DefaultRegistryURL, "test")
+			CreateTestServerJSON(t, apiv0.ServerJSON{Packages: []model.Package{
+				{RegistryType: "npm", Identifier: "demo", Version: tc.version},
+			}})
+			calls := 0
+			mockPublishTransport(t, func(r *http.Request) (*http.Response, error) {
+				calls++
+				require.Equal(t, http.MethodPost, r.Method)
+				return reply(400, `{"code":"`+tc.code+`","registryType":"`+tc.registry+`","detail":"original error"}`), nil
+			})
+			err := commands.PublishCommand(nil)
+			require.ErrorContains(t, err, "original error")
+			require.Equal(t, 1, calls)
+			require.Equal(t, tc.wantHint, strings.Contains(err.Error(), "mcp-publisher wait-for-npm"))
+		})
+	}
 }

@@ -31,3 +31,25 @@ func TestTokenExchangeError_doesNotLeakDetail(t *testing.T) {
 	assert.NotContains(t, string(body), "status 500")
 	assert.Contains(t, string(body), "Token exchange failed")
 }
+
+func TestGitHubOwnerGrants(t *testing.T) {
+	h := &GitHubHandler{}
+	user := GitHubUserOrOrg{Login: "publisher", ID: 123}
+	grants := h.buildPermissions(user, []GitHubUserOrOrg{{Login: "example", ID: 456}, {Login: "missing"}})
+	if len(grants) != 2 || grants[0].GitHubOwnerID != 123 || grants[1].GitHubOwnerID != 456 {
+		t.Fatalf("wrong GitHub owners: %v", grants)
+	}
+	if len(h.buildPermissions(GitHubUserOrOrg{Login: "publisher"}, nil)) != 0 {
+		t.Fatal("granted a namespace without a user ID")
+	}
+	actions := &GitHubOIDCHandler{}
+	for _, id := range []string{"", "0", "-1", "unknown", "9223372036854775808"} {
+		if len(actions.buildPermissions(&GitHubOIDCClaims{RepositoryOwner: "example", RepositoryOwnerID: id})) != 0 {
+			t.Fatalf("granted a namespace for invalid ID %q", id)
+		}
+	}
+	org := actions.buildPermissions(&GitHubOIDCClaims{RepositoryOwner: "example", RepositoryOwnerID: "456"})
+	if len(org) != 1 || org[0] != grants[1] {
+		t.Fatal("organization grants must agree across both authentication methods")
+	}
+}

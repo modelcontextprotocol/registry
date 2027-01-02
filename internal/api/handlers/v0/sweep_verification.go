@@ -40,23 +40,33 @@ type sweepVerifier struct {
 		ExplicitVersions(context.Context, malware.Finding) map[string]bool
 		Missing(context.Context, malware.Finding) bool
 	}
-	dismiss  func(context.Context, int64, int64) (*database.DismissalPreview, error)
-	hosted   func(context.Context, string, string, []string, []string) validators.HostedResult
-	statuses map[[2]string]validators.HostedResult
+	dismiss func(context.Context, int64, int64) (*database.DismissalPreview, error)
+	hosted  malware.HostedEvidence
+}
+
+func newSweepVerifier(store database.ModerationStore, registry listingReader, cfg *config.Config, hosted malware.HostedEvidence) (sweepVerifier, *malware.Rechecker) {
+	check := malware.NewRechecker(cfg.OSVAPIURL)
+	v := sweepVerifier{listings: registry, cfg: cfg, check: check, hosted: hosted,
+		dismiss: func(ctx context.Context, id, rev int64) (*database.DismissalPreview, error) {
+			return store.SweepDismissal(ctx, id, rev, "", nil)
+		}}
+	return v, check
 }
 
 // Network checks run after the ingestion transaction releases its locks.
 // A duplicate delivery can finish an interrupted verification.
-func verifySweep(ctx context.Context, store database.ModerationStore, registry service.RegistryService, cfg *config.Config, at time.Time) error {
-	plan, err := store.LatestSweepPreview(ctx)
+func verifySweep(ctx context.Context, store database.ModerationStore, registry service.RegistryService, cfg *config.Config, s malware.Submission) error {
+	at := s.ObservedAt
+	load := store.LatestSweepPreview
+	if s.Event == malware.OSVReportMarker {
+		load = store.LatestOSVPreview
+	}
+	plan, err := load(ctx)
 	if err != nil || plan == nil || plan.Verification != nil || !plan.ObservedAt.Equal(at) {
 		return err
 	}
-	check := malware.NewRechecker(cfg.OSVAPIURL)
-	v := sweepVerifier{listings: registry, cfg: cfg, check: check, statuses: map[[2]string]validators.HostedResult{}, hosted: validators.ProbeHosted,
-		dismiss: func(ctx context.Context, id, rev int64) (*database.DismissalPreview, error) {
-			return store.SweepDismissal(ctx, id, rev, "", nil)
-		}}
+	v, check := newSweepVerifier(store, registry, cfg, plan.Hosted)
+	check.RespectSafety(plan.Safety)
 	// Leave time in the signed request for storing the result, even if a
 	// registry times out. Never treat an unanswered check as confirmation.
 	bounded, cancel := context.WithTimeout(ctx, 22*time.Second)
@@ -70,17 +80,25 @@ func verifySweep(ctx context.Context, store database.ModerationStore, registry s
 			return err
 		}
 		for _, row := range rows {
-			open[row.ID] = row
 			after = row.ID
+			// Only malware observations from this delivery (or newer) belong to
+			// this verification. PostgreSQL stores timestamps to microseconds.
+			if plan.OSVOnly && (row.Evidence.Reason != malware.ReasonMalware || row.LastSeen.Before(at.Truncate(time.Microsecond))) {
+				continue
+			}
+			open[row.ID] = row
 		}
 		if len(rows) < 500 {
 			break
 		}
 	}
 	result := summarizeSweep(plan, results, open, cfg)
+	result.OSVOnly = plan.OSVOnly
 	if plan.Coverage != nil {
 		result.CoverageChecks = v.checkCoverage(bounded, plan, check.ConfirmPreviewAdvisory)
 	}
+	result.Safety = check.MergeSafety(plan.Safety)
+	result.Cooldowns = check.Cooldowns()
 	if timedOut {
 		result.Paused = append(result.Paused, "verification timed out")
 		result.NeedsAttention = true
@@ -89,7 +107,7 @@ func verifySweep(ctx context.Context, store database.ModerationStore, registry s
 }
 
 // Keep result positions aligned with the signed decisions. Only hold checks
-// run concurrently. Hosted probes and advisory lookups use serial caches.
+// run concurrently. Hosted results come from the signed sweep.
 func (v *sweepVerifier) verifyAll(ctx context.Context, plan *database.SweepPreview, reviewPins func(context.Context, []malware.Finding) map[int]bool) ([]database.VerifiedDecision, bool) {
 	results := make([]database.VerifiedDecision, len(plan.Decisions))
 	var holds, manual []int
@@ -134,12 +152,15 @@ func (v *sweepVerifier) verifyAll(ctx context.Context, plan *database.SweepPrevi
 	return results, timedOut
 }
 
-func summarizeSweep(plan *database.SweepPreview, results []database.VerifiedDecision, open map[int64]database.SweepFinding, cfg *config.Config) *database.SweepVerification {
-	policy := database.SweepPolicy{
-		HandshakeURLs: slices.Clone(cfg.SweepHandshakeURLs),
-		MaxHolds:      min(cfg.SweepMaxHolds, 20), MaxEdits: min(cfg.SweepMaxEdits, 100),
-		Manual: append([]string{}, cfg.SweepManual...), TrustedHosts: append([]string{}, cfg.SweepTrustedHosts...),
+func sweepPolicy(cfg *config.Config) database.SweepPolicy {
+	return database.SweepPolicy{
+		MaxHolds: min(cfg.SweepMaxHolds, 20), MaxEdits: min(cfg.SweepMaxEdits, 100),
+		Manual: append([]string{}, cfg.SweepManual...),
 	}
+}
+
+func summarizeSweep(plan *database.SweepPreview, results []database.VerifiedDecision, open map[int64]database.SweepFinding, cfg *config.Config) *database.SweepVerification {
+	policy := sweepPolicy(cfg)
 	result := &database.SweepVerification{
 		PreviewOnly: true, ObservedAt: plan.ObservedAt, Paused: append([]string{}, plan.Paused...), Policy: policy,
 		Counts: map[string]int{}, Decisions: results, AdditionalAffectedVersions: [][2]string{},
@@ -278,6 +299,10 @@ func (v *sweepVerifier) broken(ctx context.Context, row database.SweepDecision, 
 	}
 	d.ListingUpdatedAt = &meta.UpdatedAt
 	if row.Recommendation == previewHold && len(entry.Server.Remotes) == 0 {
+		if entry.Server.WebsiteURL != "" {
+			d.Reason = malware.WebsiteUnchecked.ReviewReason()
+			return
+		}
 		d.Recommendation, d.Reason = previewHold, "Only installation option still missing"
 		return
 	}
@@ -285,10 +310,10 @@ func (v *sweepVerifier) broken(ctx context.Context, row database.SweepDecision, 
 		d.Reason = "Installation options changed"
 		return
 	}
-	v.removal(ctx, entry, d)
+	v.removal(entry, d)
 }
 
-func (v *sweepVerifier) removal(ctx context.Context, entry *apiv0.ServerResponse, d *database.VerifiedDecision) {
+func (v *sweepVerifier) removal(entry *apiv0.ServerResponse, d *database.VerifiedDecision) {
 	pkg := entry.Server.Packages[0]
 	plan, err := planRemoval(entry, packageReference{pkg.RegistryType, pkg.Identifier, pkg.Version, pkg.RegistryBaseURL})
 	if err != nil || len(plan.Remaining.Packages) != 0 || !reflect.DeepEqual(plan.Remaining.Remotes, entry.Server.Remotes) ||
@@ -297,33 +322,46 @@ func (v *sweepVerifier) removal(ctx context.Context, entry *apiv0.ServerResponse
 		return
 	}
 	d.RemovalRevision = plan.Revision
-	policy := database.SweepPolicy{TrustedHosts: v.cfg.SweepTrustedHosts, HandshakeURLs: v.cfg.SweepHandshakeURLs}
-	for i, remote := range entry.Server.Remotes {
-		key := [2]string{remote.Type, remote.URL}
-		status, ok := v.statuses[key]
-		if !ok {
-			status = v.hosted(ctx, remote.URL, remote.Type, policy.TrustedHosts, policy.HandshakeURLs)
-			v.statuses[key] = status
-		}
-		d.HostedStatus = append(d.HostedStatus, status.Status)
-		if status.Protocol != "" {
-			if d.HostedProtocols == nil {
-				d.HostedProtocols = make([]string, len(entry.Server.Remotes))
-			}
-			d.HostedProtocols[i] = status.Protocol
-		}
-	}
-	verified := d.VerifiedRemote(entry.Server.Remotes, policy)
+	d.HostedStatus, d.HostedProtocols = database.HostedResults(entry, v.hosted)
 	switch {
-	case verified == "mcp":
+	case len(d.HostedProtocols) > 0:
 		d.Recommendation, d.Reason = previewEdit, "Removal preserves hosted URLs and MCP initialization and tool discovery succeeded"
-	case verified == "head":
-		d.Recommendation, d.Reason = previewEdit, "Removal preserves hosted URLs and a trusted HTTPS endpoint responded"
 	case slices.Contains(d.HostedStatus, http.StatusUnauthorized):
 		d.Reason = "Hosted alternative requires authentication"
 	default:
 		d.Reason = "Hosted alternative unverified"
 	}
+}
+
+// Keep explicit security checks ahead of all supplemental availability
+// checks. The budget counts attempted listing reads, including stale rows.
+func coverageQueue(plan *database.SweepPreview) ([][]int, map[int]malware.Finding) {
+	advisory := map[[5]string]malware.Finding{}
+	for _, d := range plan.Decisions {
+		f := d.Evidence
+		if d.Observed && f.Reason == malware.ReasonMalware && (f.RegistryType == model.RegistryTypeNuGet || f.RegistryType == model.RegistryTypeCargo) {
+			advisory[[5]string{f.RegistryType, f.Package, f.PackageVersion, f.Server, f.Version}] = f
+		}
+	}
+	const budget = 100
+	matched := map[int]malware.Finding{}
+	var security, packages [][]int
+	for i, o := range plan.Coverage.Issues {
+		if o.RegistryType == model.RegistryTypeMCPB || o.RegistryType == model.RegistryTypeOCI {
+			continue
+		}
+		f, found := advisory[[5]string{o.RegistryType, o.Identifier, o.Pin, o.Server, o.Version}]
+		if found && o.Reason == malware.ReasonMalware {
+			matched[i] = f
+			security = append(security, []int{i})
+		} else if o.Recommendation == "review-alternatives" {
+			packages = append(packages, []int{i})
+		}
+	}
+	images := artifactGroups(plan.Coverage, model.RegistryTypeOCI)
+	bundles := artifactGroups(plan.Coverage, model.RegistryTypeMCPB)
+	security = security[:min(budget, len(security))]
+	return append(security, coverageWindow(plan.ObservedAt, budget-len(security), images, bundles, packages)...), matched
 }
 
 // Only use the remaining verification budget, after processing all existing
@@ -332,39 +370,32 @@ func (v *sweepVerifier) checkCoverage(ctx context.Context, plan *database.SweepP
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	var checks []database.CoverageCheck
-	advisory := map[[5]string]malware.Finding{}
-	for _, d := range plan.Decisions {
-		f := d.Evidence
-		if d.Observed && f.Reason == malware.ReasonMalware && (f.RegistryType == model.RegistryTypeNuGet || f.RegistryType == model.RegistryTypeCargo) {
-			advisory[[5]string{f.RegistryType, f.Package, f.PackageVersion, f.Server, f.Version}] = f
-		}
-	}
-	budget := 100
-	for i, o := range plan.Coverage.Issues {
-		if ctx.Err() != nil || budget <= 0 {
+	order, matched := coverageQueue(plan)
+	for _, ids := range order {
+		if ctx.Err() != nil {
 			break
 		}
-		f, found := advisory[[5]string{o.RegistryType, o.Identifier, o.Pin, o.Server, o.Version}]
-		security := found && o.Reason == malware.ReasonMalware
-		if !security && o.Recommendation != "review-alternatives" {
-			continue
-		}
-		budget--
+		i := ids[0]
+		o := plan.Coverage.Issues[i]
 		entry, err := v.listings.GetServerByNameAndVersion(ctx, o.Server, o.Version, false)
 		if err != nil || !matchesObservation(entry, o) {
 			continue
 		}
-		if security {
+		if f, security := matched[i]; security {
 			if confirm(ctx, f) {
 				checks = append(checks, database.CoverageCheck{Issue: i, Recommendation: previewHold, Reason: "Explicit malware advisory confirmed for this release"})
 			}
+			continue
+		}
+		if o.RegistryType == model.RegistryTypeMCPB || o.RegistryType == model.RegistryTypeOCI {
+			checks = append(checks, v.artifactPreview(entry, plan.Coverage, ids))
 			continue
 		}
 		if len(entry.Server.Packages) != 1 || len(entry.Server.Remotes) == 0 {
 			continue
 		}
 		d := database.VerifiedDecision{Recommendation: previewReview}
-		v.removal(ctx, entry, &d)
+		v.removal(entry, &d)
 		checks = append(checks, database.CoverageCheck{Issue: i, Recommendation: d.Recommendation, Reason: d.Reason, HostedProtocols: d.HostedProtocols})
 	}
 	return checks

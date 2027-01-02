@@ -2,10 +2,8 @@ package registries
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"time"
@@ -27,10 +25,6 @@ const cargoUserAgent = "MCP-Registry-Validator/1.0 (https://registry.modelcontex
 
 // cargoStaticHost is the CDN host crates.io serves rendered READMEs from.
 const cargoStaticHost = "static.crates.io"
-
-// maxCargoReadmeBytes caps how much of a rendered README we buffer, so a hostile
-// or oversized response cannot exhaust validator memory.
-const maxCargoReadmeBytes = 5 << 20 // 5 MiB
 
 // CargoReadmeMetaResponse is the structure returned by the crates.io readme metadata endpoint.
 //
@@ -184,6 +178,9 @@ func probeCargoVersion(ctx context.Context, client *http.Client, baseURL, identi
 		return cargoVersionTransient
 	}
 	defer resp.Body.Close()
+	if Throttled(resp) {
+		return cargoVersionTransient
+	}
 
 	switch {
 	case resp.StatusCode == http.StatusOK:
@@ -277,14 +274,17 @@ func validateCargoREADME(ctx context.Context, pkg model.Package, serverName stri
 		return failuref(model.RegistryTypeCargo, apiv0.PackageRegistryUnavailable, "failed to fetch package metadata from crates.io: %w", err)
 	}
 	defer metaResp.Body.Close()
+	if metaResp.StatusCode != http.StatusTooManyRequests && Throttled(metaResp) {
+		return failuref(model.RegistryTypeCargo, apiv0.PackageRegistryUnavailable, "request throttled by package registry, retry later")
+	}
 
 	if metaResp.StatusCode != http.StatusOK {
 		return cargoMetadataStatusError(pkg.Identifier, metaResp.StatusCode)
 	}
 
 	var meta CargoReadmeMetaResponse
-	if err := json.NewDecoder(metaResp.Body).Decode(&meta); err != nil {
-		return fmt.Errorf("failed to parse crates.io readme metadata: %w", err)
+	if err := decodePackageResponse(metaResp.Body, &meta); err != nil {
+		return failuref(model.RegistryTypeCargo, apiv0.PackageRegistryUnavailable, "failed to parse crates.io readme metadata: %w", err)
 	}
 	if meta.URL == "" {
 		return fmt.Errorf("cargo package '%s' metadata response missing 'url' field", pkg.Identifier)
@@ -311,17 +311,20 @@ func validateCargoREADME(ctx context.Context, pkg model.Package, serverName stri
 
 	readmeResp, err := client.Do(readmeReq)
 	if err != nil {
-		return fmt.Errorf("failed to fetch rendered README from crates.io: %w", err)
+		return failuref(model.RegistryTypeCargo, apiv0.PackageRegistryUnavailable, "failed to fetch rendered README from crates.io: %w", err)
 	}
 	defer readmeResp.Body.Close()
+	if readmeResp.StatusCode != http.StatusTooManyRequests && Throttled(readmeResp) {
+		return failuref(model.RegistryTypeCargo, apiv0.PackageRegistryUnavailable, "request throttled by package registry, retry later")
+	}
 
 	if readmeResp.StatusCode != http.StatusOK {
 		return cargoReadmeStatusError(ctx, client, pkg, serverName, readmeResp.StatusCode)
 	}
 
-	body, err := io.ReadAll(io.LimitReader(readmeResp.Body, maxCargoReadmeBytes))
+	body, err := readPackageResponse(readmeResp.Body)
 	if err != nil {
-		return fmt.Errorf("failed to read rendered README: %w", err)
+		return failuref(model.RegistryTypeCargo, apiv0.PackageRegistryUnavailable, "failed to read rendered README: %w", err)
 	}
 
 	// Search for the mcp-name: <server-name> ownership token. The token contains no

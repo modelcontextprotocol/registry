@@ -89,7 +89,7 @@ func ValidateMCPB(ctx context.Context, pkg model.Package, _ string) error {
 		// fine — first-hop allowlist + we don't actually need the body
 	default:
 		code := apiv0.PackageInvalid
-		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+		if Throttled(resp) || resp.StatusCode >= 500 {
 			code = apiv0.PackageRegistryUnavailable
 		}
 		return failuref(model.RegistryTypeMCPB, code, "MCPB package '%s' is not publicly accessible (status: %d)", pkg.Identifier, resp.StatusCode)

@@ -74,13 +74,19 @@ The `GET /v0.1/servers/{serverName}/versions/{version}` endpoint returns detaile
 
 ### Server Version History
 
-The `GET /v0.1/servers/{serverName}/versions` endpoint returns all versions of a server.
+`GET /v0.1/servers/{serverName}/versions` and its `/v0` equivalent return one page of versions, newest publication first. Versions with the same publication time sort by version string in descending order.
+
+Earlier releases returned the entire history in one response. Clients that need every version must follow `metadata.nextCursor` until it is absent. URL-encode the cursor and keep the same server name and `include_deleted` setting. `metadata.count` counts only the current page. The endpoint returns HTTP 404 when no versions match the initial request.
 
 **Path parameters:**
 - `serverName` - URL-encoded server name (e.g., `io.github.user%2Fmy-server`)
 
 **Query parameters:**
 - `include_deleted` - Include deleted servers in results (default: `false`)
+- `limit` - Number of versions per page, from 1 to 100. Defaults to 100.
+- `cursor` - Opaque continuation value from the previous page. Omit for the first page.
+
+For `include_deleted=true`, pass an explicit `limit` on the first request. If the history exceeds 100 versions and the client omits the limit, the registry returns HTTP 422. This prevents older publishers from showing a partial preview of an operation that changes every version.
 
 ### Additional endpoints
 
@@ -125,7 +131,33 @@ The `GET /v0.1/servers/{serverName}/versions` endpoint returns all versions of a
 **Authentication:** Requires `publish` or `edit` permission for the server namespace.
 
 #### Validation endpoint
-- POST `/v0.1/validate` - Validate a `server.json` without publishing it. Used by `mcp-publisher validate`.
+Send a `server.json` body to `POST /v0.1/validate` for anonymous local validation. Add `?online=true` and a registry bearer token with publish permission for the server to run preflight. Both modes also work under `/v0`. The registry checks the schema and local limits before contacting external providers. Online preflight creates no listing, reserves no version and records no moderation action. A registry with outbound validation disabled returns HTTP 503 for online requests.
+
+Read `valid` in the HTTP 200 response. `online: true` indicates the registry ran online validation. Local failures can stop validation before that point. Each issue includes a field path, severity, reference and message.
+
+```json
+{
+  "valid": true,
+  "online": true,
+  "issues": [
+    {
+      "type": "online",
+      "path": "remotes[0].url",
+      "reference": "remote-auth",
+      "severity": "inconclusive",
+      "message": "Anonymous MCP discovery was denied. Verify authentication instructions and test with credentials."
+    }
+  ]
+}
+```
+
+Errors block publication. An inconclusive issue with `required: true` also blocks publication until a mandatory check can complete. A rate limit or outage does not prove a release is missing. Other inconclusive results and warnings are advisory. A failed package check can stop subsequent package checks.
+
+Online checks use the registry's current publication policy. These include package and image ownership, PyPI file availability, MCPB SHA-256 comparison on bounded downloads, blocked endpoints and configured malware checks. Public GitHub repository metadata, website setup advisories and MCP discovery are advisory. The registry probes up to four distinct literal HTTPS streamable HTTP endpoints, without listing credentials or redirects. Authenticated endpoints can require manual verification.
+
+On publish, optional hosted, website and repository checks run in parallel with required checks and share a 300 ms budget. Unfinished checks return an inconclusive `probe-timeout` issue. Use `POST /v0.1/validate?online=true` for the full five-second advisory window. These budgets do not limit required checks or the duration of the entire request.
+
+`POST /v0.1/publish` runs the checks independently, including when a client skips preflight. Successful responses can include a `validation` object alongside `server` and `_meta`. Rejections retain their existing error codes and can include `issues`. Diagnostics are returned to the publisher and are excluded from stored server metadata. Transactional checks such as duplicate versions still run at publish time.
 
 #### Service endpoints
 - GET `/v0.1/ping` - Liveness check
@@ -159,8 +191,9 @@ role. For `invalid_schema`, correct the reported fields before retrying.
 
 ### Publisher CLI behavior
 
-The development CLI can check npm availability before login. This optional
-command requires a build that includes `wait-for-npm` (newer than v1.8.28).
+For a new npm release, run `wait-for-npm` before login so the Registry token
+stays fresh. Check `mcp-publisher --help` for this optional command if you use
+an older CLI.
 
 ```bash
 mcp-publisher wait-for-npm --timeout=10m server.json

@@ -33,7 +33,7 @@ func latestByVersionSince(t *testing.T, db database.Database, name string, since
 	cursor := ""
 	for {
 		page, next, err := db.ListServers(context.Background(), nil,
-			&database.ServerFilter{Name: &name, UpdatedSince: &since}, cursor, 100)
+			&database.ServerFilter{Name: &name, UpdatedSince: &since}, cursor, 1)
 		require.NoError(t, err)
 		for _, s := range page {
 			got[s.Server.Version] = s.Meta.Official.IsLatest
@@ -50,8 +50,7 @@ func TestUnmarkAsLatestIsSeenByUpdatedSince(t *testing.T) {
 	name := "com.example/unmark-latest-sync"
 	createVersion(t, db, name, "1.0.0", true, time.Now().Add(-time.Hour))
 
-	since := time.Now()
-	time.Sleep(10 * time.Millisecond)
+	since := time.Now().Add(-time.Minute)
 	require.NoError(t, db.UnmarkAsLatest(context.Background(), nil, name))
 
 	got := latestByVersionSince(t, db, name, since)
@@ -66,9 +65,9 @@ func TestSetLatestVersionIsSeenByUpdatedSince(t *testing.T) {
 	old := time.Now().Add(-time.Hour)
 	createVersion(t, db, name, "1.0.0", true, old)
 	createVersion(t, db, name, "2.0.0", false, old)
+	createVersion(t, db, name, "0.9.0", false, old)
 
-	since := time.Now()
-	time.Sleep(10 * time.Millisecond)
+	since := time.Now().Add(-time.Minute)
 	require.NoError(t, db.SetLatestVersion(context.Background(), nil, name, "2.0.0"))
 
 	got := latestByVersionSince(t, db, name, since)

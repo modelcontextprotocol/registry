@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/modelcontextprotocol/registry/internal/config"
 	"github.com/modelcontextprotocol/registry/internal/database"
+	"github.com/modelcontextprotocol/registry/internal/egress"
 	"github.com/modelcontextprotocol/registry/internal/validators"
 	apiv0 "github.com/modelcontextprotocol/registry/pkg/api/v0"
 	"github.com/modelcontextprotocol/registry/pkg/model"
@@ -122,8 +124,9 @@ func apiVersionFromContext(ctx context.Context) string {
 
 // registryServiceImpl implements the RegistryService interface using our Database
 type registryServiceImpl struct {
-	db  database.Database
-	cfg *config.Config
+	db          database.Database
+	cfg         *config.Config
+	bulkRestore sync.Mutex
 }
 
 // NewRegistryService creates a new registry service with the provided database
@@ -132,6 +135,10 @@ func NewRegistryService(db database.Database, cfg *config.Config) RegistryServic
 		db:  db,
 		cfg: cfg,
 	}
+}
+
+func (s *registryServiceImpl) GitHubServerOwnerID(ctx context.Context, serverName string) (int64, error) {
+	return s.db.GitHubServerOwnerID(ctx, serverName)
 }
 
 // ListServers returns registry entries with cursor-based pagination and optional filtering
@@ -192,6 +199,10 @@ func (s *registryServiceImpl) GetServerByNameAndVersion(ctx context.Context, ser
 	return serverRecord, nil
 }
 
+func (s *registryServiceImpl) ListServerVersions(ctx context.Context, serverName string, includeDeleted bool, cursor string, limit int) ([]*apiv0.ServerResponse, string, error) {
+	return s.db.ListServerVersions(ctx, nil, serverName, includeDeleted, cursor, limit)
+}
+
 // GetAllVersionsByServerName retrieves all versions of a server by server name
 func (s *registryServiceImpl) GetAllVersionsByServerName(ctx context.Context, serverName string, includeDeleted bool) ([]*apiv0.ServerResponse, error) {
 	serverRecords, err := s.db.GetAllVersionsByServerName(ctx, nil, serverName, includeDeleted)
@@ -202,8 +213,63 @@ func (s *registryServiceImpl) GetAllVersionsByServerName(ctx context.Context, se
 	return serverRecords, nil
 }
 
-// CreateServer creates a new server version
-func (s *registryServiceImpl) CreateServer(ctx context.Context, req *apiv0.ServerJSON) (resp *apiv0.ServerResponse, err error) {
+// PreviewPublication checks the same policy as CreateServer without writing a version.
+func (s *registryServiceImpl) PreviewPublication(ctx context.Context, req apiv0.ServerJSON) (*validators.ValidationResult, error) {
+	report, err := s.checkPublication(ctx, req, true)
+	if report != nil && (err == nil || !report.Valid) {
+		s.previewPublisherNotices(ctx, req.Name, report)
+	}
+	return report, err
+}
+
+// Online validation already authenticates the publisher for this exact server.
+// Optional notices must never affect real publication or admission decisions.
+func (s *registryServiceImpl) previewPublisherNotices(ctx context.Context, name string, report *validators.ValidationResult) {
+	store, ok := s.db.(interface {
+		PublisherNotices(context.Context, string) ([]database.PublisherNotice, error)
+	})
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	notices, err := store.PublisherNotices(ctx, name)
+	if err != nil {
+		return
+	}
+	for _, n := range notices {
+		if n.Server != name {
+			continue
+		}
+		report.AddIssue(validators.NewValidationIssue(validators.ValidationIssueTypeOnline, "name",
+			fmt.Sprintf("Sweep preview for version %q. %s", n.Version, n.Message),
+			validators.ValidationIssueSeverityWarning, "sweep-"+n.Reason))
+	}
+}
+
+func (s *registryServiceImpl) checkPublication(ctx context.Context, req apiv0.ServerJSON, preview bool) (*validators.ValidationResult, error) {
+	cfg, err := s.writeConfig(ctx, req, false)
+	if err != nil {
+		return nil, err
+	}
+	if controls, ok := s.db.(interface {
+		CheckPublicationEndpoints(context.Context, apiv0.ServerJSON) error
+	}); ok && cfg.EnableRegistryValidation && len(req.Remotes) > 0 {
+		if err := controls.CheckPublicationEndpoints(ctx, req); err != nil {
+			if !errors.Is(err, database.ErrEndpointBlocked) {
+				return nil, err
+			}
+			return &validators.ValidationResult{Online: true, Issues: []validators.ValidationIssue{
+				validators.NewValidationIssueFromError(validators.ValidationIssueTypeOnline, "remotes", err, "endpoint-blocked"),
+			}}, err
+		}
+	}
+	budget, _ := s.db.(egress.Budget)
+	return validators.ValidatePublication(ctx, req, cfg, preview, budget)
+}
+
+func (s *registryServiceImpl) CreateServer(ctx context.Context, req *apiv0.ServerJSON) (result *PublicationResult, err error) {
+	result = &PublicationResult{}
 	start := time.Now()
 	serverJSON := *req
 	timings := &publishTimings{}
@@ -222,9 +288,11 @@ func (s *registryServiceImpl) CreateServer(ctx context.Context, req *apiv0.Serve
 	// is released before contacting upstreams. The per-server advisory lock
 	// still follows validation.
 	if err = timings.run(phaseValidate, &timings.validateMs, func() error {
-		return s.validateWrite(ctx, serverJSON, false)
+		var checkErr error
+		result.Validation, checkErr = s.checkPublication(ctx, serverJSON, false)
+		return checkErr
 	}); err != nil {
-		return nil, err
+		return result, err
 	}
 
 	// Everything from here needs the database. InTransaction calls pool.Begin
@@ -233,7 +301,7 @@ func (s *registryServiceImpl) CreateServer(ctx context.Context, req *apiv0.Serve
 	// the BEGIN round-trip. See the note on publishTimings.
 	beforeBegin := time.Now()
 	gotConnection := false
-	resp, err = database.InTransactionT(ctx, s.db, func(ctx context.Context, tx pgx.Tx) (*apiv0.ServerResponse, error) {
+	resp, err := database.InTransactionT(ctx, s.db, func(ctx context.Context, tx pgx.Tx) (*apiv0.ServerResponse, error) {
 		gotConnection = true
 		timings.txBeginMs = time.Since(beforeBegin).Milliseconds()
 		return s.createServerInTransaction(ctx, tx, req, timings)
@@ -253,7 +321,16 @@ func (s *registryServiceImpl) CreateServer(ctx context.Context, req *apiv0.Serve
 		// phases. Without this the log would report a failure with no phase at all.
 		timings.failedPhase = phaseCommit
 	}
-	return resp, err
+	if err != nil {
+		return nil, err
+	}
+	if resp != nil {
+		result.ServerResponse = *resp
+	}
+	if !result.Validation.Online {
+		result.Validation = nil
+	}
+	return result, nil
 }
 
 // createServerInTransaction contains the actual CreateServer logic that needs the
@@ -386,16 +463,24 @@ func pickLatestVersion(versions []database.VersionMetadata, allowDeleted bool) s
 	return winner.Version
 }
 
-// Evaluate the current admin switch for each publish and edit. An explicit
+// Evaluate the current admin switch for each publish, edit and restore. An explicit
 // installation-wide off or enforce mode remains authoritative.
 func (s *registryServiceImpl) validateWrite(ctx context.Context, req apiv0.ServerJSON, skip bool) error {
+	cfg, err := s.writeConfig(ctx, req, skip)
+	if err != nil {
+		return err
+	}
+	return validators.ValidateWriteRequest(ctx, req, cfg, skip)
+}
+
+func (s *registryServiceImpl) writeConfig(ctx context.Context, req apiv0.ServerJSON, skip bool) (*config.Config, error) {
 	cfg := s.cfg
 	if controls, ok := s.db.(interface {
 		AutomationPolicy(context.Context) (database.AutomationPolicy, error)
 	}); ok && !skip && len(req.Packages) > 0 && cfg.EnableRegistryValidation && cfg.MalwareCheckMode == config.MalwareCheckReport {
 		policy, err := controls.AutomationPolicy(ctx)
 		if err != nil {
-			return fmt.Errorf("read publication policy: %w", err)
+			return nil, fmt.Errorf("read publication policy: %w", err)
 		}
 		if policy.Enabled(database.RulePublish) {
 			local := *cfg
@@ -403,14 +488,55 @@ func (s *registryServiceImpl) validateWrite(ctx context.Context, req apiv0.Serve
 			cfg = &local
 		}
 	}
-	return validators.ValidateWriteRequest(ctx, req, cfg, skip)
+	return cfg, nil
+}
+
+// Status-only restores have no submission handler. Always check displayed
+// links and keep the offline remote policy when outbound checks are off.
+func (s *registryServiceImpl) validateRestore(ctx context.Context, req apiv0.ServerJSON) error {
+	if err := validators.ValidateRestoreLinks(&req); err != nil {
+		return err
+	}
+	if err := s.validateWrite(ctx, req, false); err != nil {
+		return err
+	}
+	if !s.cfg.EnableRegistryValidation {
+		return validators.ValidateRemoteURLsOffline(req.Remotes, s.cfg.AllowPrivateRemoteURLs)
+	}
+	return nil
+}
+
+// Check the entire batch for holds before starting any external validation.
+// The database still enforces holds atomically at write time.
+func (s *registryServiceImpl) restoreCandidates(ctx context.Context, name string, version *string, moderator, withContent bool) ([]database.RestoreCandidate, error) {
+	rows, err := s.db.ListRestoreCandidates(ctx, nil, name, version, withContent)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		if row.Held && !moderator {
+			return nil, database.ErrModerationHold
+		}
+	}
+	return rows, nil
 }
 
 // UpdateServer validates against the version read by the caller before opening a transaction.
 func (s *registryServiceImpl) UpdateServer(ctx context.Context, previous *apiv0.ServerResponse, req *apiv0.ServerJSON, statusChange *StatusChangeRequest) (*apiv0.ServerResponse, error) {
-	meta := previous.Meta.Official
-	skipRegistryValidation := meta.Status == model.StatusDeleted || (statusChange != nil && statusChange.NewStatus == model.StatusDeleted)
-	if err := s.validateWrite(ctx, *req, skipRegistryValidation); err != nil {
+	// An edit may also restore a withdrawn version. Validate the new contents
+	// unless the version will remain hidden.
+	status := previous.Meta.Official.Status
+	if statusChange != nil {
+		status = statusChange.NewStatus
+	}
+	if previous.Meta.Official.Status == model.StatusDeleted && status != model.StatusDeleted {
+		if _, err := s.restoreCandidates(ctx, previous.Server.Name, &previous.Server.Version, statusChange.Moderator, false); err != nil {
+			return nil, err
+		}
+		if err := s.validateRestore(ctx, *req); err != nil {
+			return nil, err
+		}
+	} else if err := s.validateWrite(ctx, *req, status == model.StatusDeleted); err != nil {
 		return nil, err
 	}
 
@@ -455,54 +581,115 @@ func (s *registryServiceImpl) updateServerInTransaction(ctx context.Context, tx 
 	return updatedServerResponse, nil
 }
 
-// UpdateServerStatus updates only the status metadata of a server version
-func (s *registryServiceImpl) UpdateServerStatus(ctx context.Context, serverName, version string, statusChange *StatusChangeRequest) (*apiv0.ServerResponse, error) {
-	// Wrap the entire operation in a transaction
-	return database.InTransactionT(ctx, s.db, func(ctx context.Context, tx pgx.Tx) (*apiv0.ServerResponse, error) {
-		return s.updateServerStatusInTransaction(ctx, tx, serverName, version, statusChange)
-	})
+// UpdateServerStatus updates the status metadata of a single version.
+func (s *registryServiceImpl) UpdateServerStatus(ctx context.Context, serverName, version string, change *StatusChangeRequest) (*apiv0.ServerResponse, error) {
+	rows, err := s.changeStatus(ctx, serverName, &version, change)
+	if err != nil {
+		return nil, err
+	}
+	return rows[0], nil
 }
 
-// updateServerStatusInTransaction contains the actual UpdateServerStatus logic within a transaction
-func (s *registryServiceImpl) updateServerStatusInTransaction(ctx context.Context, tx pgx.Tx, serverName, version string, statusChange *StatusChangeRequest) (*apiv0.ServerResponse, error) {
-	// Acquire advisory lock to prevent concurrent edits of servers with same name
-	if err := s.db.AcquirePublishLock(ctx, tx, serverName); err != nil {
-		return nil, err
-	}
-
-	// Update only the status metadata
-	if _, err := s.db.SetServerStatus(ctx, tx, serverName, version, statusChange.NewStatus, statusChange.StatusMessage, statusChange.Moderator); err != nil {
-		return nil, err
-	}
-	if err := s.recalculateLatest(ctx, tx, serverName); err != nil {
-		return nil, err
-	}
-	// Re-read to pick up the possibly updated is_latest flag.
-	return s.db.GetServerByNameAndVersion(ctx, tx, serverName, version, true)
+// UpdateAllVersionsStatus changes all versions in one transaction.
+func (s *registryServiceImpl) UpdateAllVersionsStatus(ctx context.Context, serverName string, change *StatusChangeRequest) ([]*apiv0.ServerResponse, error) {
+	return s.changeStatus(ctx, serverName, nil, change)
 }
 
-// UpdateAllVersionsStatus updates the status metadata of all versions of a server in a single transaction
-func (s *registryServiceImpl) UpdateAllVersionsStatus(ctx context.Context, serverName string, statusChange *StatusChangeRequest) ([]*apiv0.ServerResponse, error) {
-	// Wrap the entire operation in a transaction
+func (s *registryServiceImpl) statusTargets(ctx context.Context, tx pgx.Tx, name string, version *string) ([]*apiv0.ServerResponse, error) {
+	if version == nil {
+		return s.db.GetAllVersionsByServerName(ctx, tx, name, true)
+	}
+	row, err := s.db.GetServerByNameAndVersion(ctx, tx, name, *version, true)
+	if err != nil {
+		return nil, err
+	}
+	return []*apiv0.ServerResponse{row}, nil
+}
+
+func (s *registryServiceImpl) checkRestores(ctx context.Context, rows []database.RestoreCandidate, checked map[string]time.Time) error {
+	bulk := len(rows) > 1 && s.cfg.EnableRegistryValidation
+	// Limit only the external validation phase. Do not hold a database lock
+	// or make a normal publish, withdrawal or single restore wait for a batch.
+	if bulk {
+		if !s.bulkRestore.TryLock() {
+			return ErrRestoreBusy
+		}
+		defer s.bulkRestore.Unlock()
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+	}
+	var budget validators.RestoreBudget
+	for _, row := range rows {
+		if row.Server == nil {
+			return fmt.Errorf("cannot restore version %s: missing server data", row.Version)
+		}
+		if bulk {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := budget.Add(row.Server, s.cfg); err != nil {
+				return fmt.Errorf("cannot restore version %s: %w", row.Version, err)
+			}
+		}
+	}
+	for _, row := range rows {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := s.validateRestore(ctx, *row.Server); err != nil {
+			return fmt.Errorf("cannot restore version %s: %w", row.Version, err)
+		}
+		checked[row.Version] = row.UpdatedAt
+	}
+	return ctx.Err()
+}
+
+// Run publication checks before taking the publish lock or holding a database
+// connection. Only versions becoming visible again need to be revalidated.
+func (s *registryServiceImpl) changeStatus(ctx context.Context, name string, version *string, change *StatusChangeRequest) ([]*apiv0.ServerResponse, error) {
+	checked := make(map[string]time.Time)
+	if change.NewStatus != model.StatusDeleted {
+		rows, err := s.restoreCandidates(ctx, name, version, change.Moderator, true)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.checkRestores(ctx, rows, checked); err != nil {
+			return nil, err
+		}
+	}
+
 	return database.InTransactionT(ctx, s.db, func(ctx context.Context, tx pgx.Tx) ([]*apiv0.ServerResponse, error) {
-		return s.updateAllVersionsStatusInTransaction(ctx, tx, serverName, statusChange)
+		if err := s.db.AcquirePublishLock(ctx, tx, name); err != nil {
+			return nil, err
+		}
+		// A concurrent edit or withdrawal may have changed what this operation
+		// would restore. Never make an unchecked version visible.
+		if change.NewStatus != model.StatusDeleted {
+			current, err := s.db.ListRestoreCandidates(ctx, tx, name, version, false)
+			if err != nil {
+				return nil, err
+			}
+			for _, row := range current {
+				at, ok := checked[row.Version]
+				if !ok || !at.Equal(row.UpdatedAt) {
+					return nil, ErrEditConflict
+				}
+			}
+		}
+
+		var err error
+		if version == nil {
+			_, err = s.db.SetAllVersionsStatus(ctx, tx, name, change.NewStatus, change.StatusMessage, change.Moderator)
+		} else {
+			_, err = s.db.SetServerStatus(ctx, tx, name, *version, change.NewStatus, change.StatusMessage, change.Moderator)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err := s.recalculateLatest(ctx, tx, name); err != nil {
+			return nil, err
+		}
+		return s.statusTargets(ctx, tx, name, version)
 	})
-}
-
-// updateAllVersionsStatusInTransaction contains the actual UpdateAllVersionsStatus logic within a transaction
-func (s *registryServiceImpl) updateAllVersionsStatusInTransaction(ctx context.Context, tx pgx.Tx, serverName string, statusChange *StatusChangeRequest) ([]*apiv0.ServerResponse, error) {
-	// Acquire advisory lock to prevent concurrent edits of servers with same name
-	if err := s.db.AcquirePublishLock(ctx, tx, serverName); err != nil {
-		return nil, err
-	}
-
-	// Update all versions' status in a single database call
-	if _, err := s.db.SetAllVersionsStatus(ctx, tx, serverName, statusChange.NewStatus, statusChange.StatusMessage, statusChange.Moderator); err != nil {
-		return nil, err
-	}
-	if err := s.recalculateLatest(ctx, tx, serverName); err != nil {
-		return nil, err
-	}
-	// Re-read to pick up the possibly updated is_latest flags.
-	return s.db.GetAllVersionsByServerName(ctx, tx, serverName, true)
 }

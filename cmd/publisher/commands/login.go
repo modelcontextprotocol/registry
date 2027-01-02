@@ -60,6 +60,7 @@ type CryptoAlgorithm auth.CryptoAlgorithm
 type SignerType string
 
 type LoginFlags struct {
+	PrintRecord     bool
 	Domain          string
 	PrivateKey      string
 	PrivateKeyFile  string
@@ -110,6 +111,7 @@ func parseLoginFlags(method string, args []string) (LoginFlags, error) {
 	}
 
 	if method == "dns" || method == "http" {
+		loginFlags.BoolVar(&flags.PrintRecord, "print-record", false, "Print only the public proof record without signing or logging in")
 		loginFlags.StringVar(&flags.Domain, "domain", "", "Domain name")
 		if len(args) > 1 {
 			switch args[1] {
@@ -133,6 +135,14 @@ func parseLoginFlags(method string, args []string) (LoginFlags, error) {
 	}
 	err := loginFlags.Parse(args[flags.ArgOffset:])
 	if err == nil {
+		// flag stops at the first positional argument. A misplaced provider or
+		// print flag must never select an ambient key or start a real login.
+		for _, arg := range loginFlags.Args() {
+			name, _, _ := strings.Cut(arg, "=")
+			if flags.PrintRecord || name == "--print-record" || name == "-print-record" {
+				return flags, errors.New("use login <dns|http> [signing provider] --print-record [key options]")
+			}
+		}
 		if err := validatePrivateKeyFlags(loginFlags, flags); err != nil {
 			return flags, err
 		}
@@ -258,6 +268,10 @@ overrides MCP_PRIVATE_KEY. For out-of-process
 signing, use one of the supported signing providers. Signing is needed for an
 authentication challenge with the registry.
 
+Use --print-record with dns or http to print the public proof record without
+signing, contacting the registry or saving a token. The domain is optional
+when printing a record.
+
 The github and github-oidc methods do not support signing providers and
 authenticate using the GitHub as an identity provider.
 
@@ -301,11 +315,26 @@ Examples:
 		}
 	}
 
+	ctx := context.Background()
+	if flags.PrintRecord {
+		provider, ok := signer.(interface {
+			ProofRecord(context.Context) (string, error)
+		})
+		if !ok {
+			return errors.New("signer cannot provide a public proof record")
+		}
+		record, err := provider.ProofRecord(ctx)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(os.Stdout, record)
+		return err
+	}
+
 	authProvider, err := createAuthProvider(method, flags.RegistryURL, flags.Domain, flags.Token, signer)
 	if err != nil {
 		return err
 	}
-	ctx := context.Background()
 	_, _ = fmt.Fprintf(os.Stdout, "Logging in with %s...\n", method)
 
 	if err := authProvider.Login(ctx); err != nil {

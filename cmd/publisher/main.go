@@ -116,7 +116,7 @@ func printCommandHelp(command string) bool {
 		_, _ = fmt.Fprintln(os.Stdout, "Authenticate with the registry")
 		_, _ = fmt.Fprintln(os.Stdout)
 		_, _ = fmt.Fprintln(os.Stdout, "Usage:")
-		_, _ = fmt.Fprintln(os.Stdout, "  mcp-publisher login <method> [options]")
+		_, _ = fmt.Fprintln(os.Stdout, "  mcp-publisher login <method> [signing provider] [options]")
 		_, _ = fmt.Fprintln(os.Stdout)
 		_, _ = fmt.Fprintln(os.Stdout, "Methods:")
 		_, _ = fmt.Fprintln(os.Stdout, "  github        Interactive GitHub authentication")
@@ -128,7 +128,9 @@ func printCommandHelp(command string) bool {
 		_, _ = fmt.Fprintln(os.Stdout, "Examples:")
 		_, _ = fmt.Fprintln(os.Stdout, "  mcp-publisher login github")
 		_, _ = fmt.Fprintln(os.Stdout, "  mcp-publisher login dns --domain example.com --private-key <key>")
+		_, _ = fmt.Fprintln(os.Stdout, "  mcp-publisher login dns --print-record --private-key-file key.hex")
 		_, _ = fmt.Fprintln(os.Stdout, "  mcp-publisher login dns --domain example.com --private-key-file key.hex")
+		_, _ = fmt.Fprintln(os.Stdout, "For dns and http, --print-record prints only the public record. It skips signing and login and needs no --domain.")
 		_, _ = fmt.Fprintln(os.Stdout)
 		_, _ = fmt.Fprintln(os.Stdout, "For dns and http, the key can also come from the MCP_PRIVATE_KEY env var.")
 		_, _ = fmt.Fprintln(os.Stdout, "--private-key and --private-key-file are mutually exclusive; either one overrides MCP_PRIVATE_KEY.")
@@ -155,7 +157,8 @@ func printCommandHelp(command string) bool {
 		_, _ = fmt.Fprintln(os.Stdout, "  --retry-timeout   Package availability retry window (default 4m, 0 disables)")
 		_, _ = fmt.Fprintln(os.Stdout, "  server.json   Path to the server.json file (default: ./server.json)")
 		_, _ = fmt.Fprintln(os.Stdout)
-		_, _ = fmt.Fprintln(os.Stdout, "You must be logged in before publishing. Run 'mcp-publisher login' first.")
+		_, _ = fmt.Fprintln(os.Stdout, "For new npm releases, run 'mcp-publisher wait-for-npm' before login.")
+		_, _ = fmt.Fprintln(os.Stdout, "Run 'mcp-publisher login' immediately before publishing.")
 
 	case "status":
 		_, _ = fmt.Fprintln(os.Stdout, "Update the status of a server version")

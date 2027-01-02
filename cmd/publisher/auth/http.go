@@ -1,5 +1,7 @@
 package auth
 
+const httpAuthMethod = "http"
+
 type HTTPProvider struct {
 	*CryptoProvider
 }
@@ -11,12 +13,12 @@ func NewHTTPProvider(registryURL, domain string, signer *Signer) Provider {
 			registryURL: registryURL,
 			domain:      domain,
 			signer:      *signer,
-			authMethod:  "http",
+			authMethod:  httpAuthMethod,
 		},
 	}
 }
 
 // Name returns the name of this auth provider
 func (h *HTTPProvider) Name() string {
-	return "http"
+	return httpAuthMethod
 }

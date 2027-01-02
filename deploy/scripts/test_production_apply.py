@@ -183,6 +183,7 @@ class PrivateProductionPreview(unittest.TestCase):
         self.assertEqual(apply_error_messages(json.dumps(events[0]), ""), "")
 
     def test_apply_failure_categories_never_echo_details(self):
+        self.assertEqual(apply_failure_category("application rollout guard failed before gateway update"), "application-rollout")
         self.assertEqual(apply_failure_category("private resource violates plan: secret-value"), "plan-constraint")
         self.assertEqual(apply_failure_category("unknown private diagnostic secret-value"), "unclassified")
         self.assertEqual(apply_failure_category("field manager conflict with secret-value"), "field-ownership")

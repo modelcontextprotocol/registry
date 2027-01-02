@@ -154,3 +154,37 @@ func TestSignedCoverageStaysPrivateAndReadOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestSignedBudgetOnlyAuthorizesOneJob(t *testing.T) {
+	key := strings.Repeat("x", 32)
+	mux, _ := parityWithSigningKey(t, false, key, "")
+	post := func(b malware.BudgetRequest, secret string, want int) {
+		t.Helper()
+		data, err := json.Marshal(b)
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, "/v0.1/admin/sweep-budget", strings.NewReader(string(data)))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(malware.SweepSignatureHeader, malware.BudgetSignature(secret, data, nil))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		require.Equal(t, want, rec.Code, rec.Body.String())
+		if want == 200 {
+			var grant malware.BudgetGrant
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &grant))
+			require.Equal(t, malware.BudgetSignature(key, data, &grant), rec.Header().Get(malware.SweepSignatureHeader))
+			require.Equal(t, "private, no-store", rec.Header().Get("Cache-Control"))
+		}
+	}
+	b := malware.BudgetRequest{ID: strings.Repeat("a", 64), At: time.Now().UTC().Add(-time.Hour)}
+	post(b, key, 422)
+	b.At = time.Now().UTC()
+	post(b, "other", 401)
+	post(b, key, 200)
+	post(b, key, 409)
+	b.Finish = true
+	b.Cooldowns = map[string]int64{"unrecognized": time.Now().Unix()}
+	post(b, key, 422)
+	b.Cooldowns = map[string]int64{"pypi": time.Now().Add(time.Hour).Unix()}
+	post(b, key, 200)
+	post(b, key, 409)
+}

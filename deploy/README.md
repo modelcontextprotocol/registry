@@ -76,6 +76,28 @@ The one-off capacity adoption, resize, compression and security-upgrade wrappers
 have been retired. Use the normal full-stack commands below for future changes.
 `securityPatch202611: true` still selects the patched component versions; keep it enabled.
 
+### Rollout order
+
+For standalone staging and production, `make staging-up` and `make prod-up`
+use Python 3, `gcloud`, the GKE auth plugin and `kubectl` to check the target
+cluster. Each workflow keeps its environment lock through the final check.
+
+1. Wait for the previous gateway controller and proxy rollouts to finish.
+   Remove any temporary Grafana test gateway before deploying a shared stack.
+2. Within the saved plan, roll the catalog publisher and registry first.
+   Pulumi waits for ready replicas and for old pods to finish draining before
+   updating Gateway Fabric or its proxies.
+3. Wait for Gateway Fabric to reconcile the generated Deployments and for old
+   proxy pods to exit before reporting success.
+
+Each check requires 15 seconds of stable observations and times out after
+10 minutes. A failed check stops the deployment without undoing completed
+changes. Inspect Deployments and pods in `default`, `registry-gateway-canary`
+and `ingress-nginx` before retrying. Coordinate manual changes separately.
+Autoscaling and preemption can still occur during a release.
+
+### Application images
+
 `REGISTRY_STAGING_IMAGE` supplies the current build digest to staging without
 editing committed stack configuration. An optional `stagingImage` configuration
 value overrides it for an intentional diagnostic freeze and must be digest-pinned.
@@ -506,6 +528,7 @@ Configuration keys are namespaced. Set them with `pulumi config set <key> [--sec
 | `mcp-registry:usageIdentityPhase` | Stages [the migration to keyless usage jobs](#migrating-the-usage-jobs-to-workload-identity) in one hosted stack | No |
 | `mcp-registry:usageCollectorOrganizationAliases` | Names for organizations' own networks in the usage dashboards | No (secret) |
 | `mcp-registry:malwareSweep` | `"true"` creates the [malware sweep](#malware-sweep), scheduled in production and on demand in staging | No |
+| `mcp-registry:osvSweep` | Adds a signed OSV-only CronJob every 30 minutes. Requires `malwareSweep` and `moderationPreview`. | No |
 | `mcp-registry:malwareSweepIntervalHours` | Full scans every `8` or `24` hours. Hosted production selects `8`. | No (default `24`) |
 | `mcp-registry:moderationPreview` | Enable [signed sweep delivery](#automatic-moderation-preview) using a dedicated signing key per stack | No (default off) |
 | `mcp-registry:malwareCheckMode` | What a publish does with a package OSV lists as malware: `report`, `enforce` or `off`; see [The publish-time check](#the-publish-time-check) | No (default: report) |
@@ -569,6 +592,7 @@ repository and provisioned by Pulumi:
 | What | File |
 |------|------|
 | Rule group `application_alerts` in the folder "application alerts" | `pkg/k8s/alerting/rules.yaml` |
+| Rule group `gateway_alerts` in the folder "application alerts" | `pkg/k8s/alerting/gateway.yaml` |
 | Contact point "Registry Dev" (Discord) | `pkg/k8s/alerting/contact-points.yaml` |
 
 They are provisioned only in an environment where
@@ -581,6 +605,32 @@ their contact point directly and do not use the policy tree.
 rule or contact point, it can only be changed through this repository: the UI
 and the API refuse to edit or delete it. Removing the files, or the webhook,
 does not unlock it or delete it. See [Removing rules](#removing-rules).
+
+### Latency warnings
+
+The existing ten-second publish alert covers severe delays. Two additional rules
+use the application histograms and evaluate every five minutes.
+
+| Signal | Trigger | Investigation |
+|---|---|---|
+| Successful publishes | Over 10% exceed one second in a rolling 30-minute window with at least 30 HTTP 200 publishes, sustained for ten minutes | Compare `validate_ms` in `publish complete` logs with transaction and lock times. Check `publication probe` logs by probe, elapsed time and completion. |
+| Database pool | Over 1% of connection acquisitions exceed 10 ms over ten minutes with at least 1,000 attempts, sustained for five minutes | Check pending acquisitions, database CPU and gateway cache misses. Acquisition time includes opening connections and failed attempts. |
+
+The probe logs contain the check category, preview flag, duration and completion
+flag. A completed probe can still report an inconclusive result, for example
+when a rate limit prevents an upstream check.
+
+### Gateway stalls
+
+Every minute the gateway rule checks the last five minutes of completed requests.
+It fires if one proxy recorded at least ten requests taking over ten seconds and
+at least one request over 1,000,000 bytes, or at least fifty slow requests
+regardless of size. The two signals can come from different requests on that
+pod. The query combines Grafana and registry traffic and reports a single
+fleet result. An idle gateway returns zero. Check metric ingestion separately.
+
+See [worker diagnostics and Grafana isolation](gateway-canary/resilience.md)
+for investigation, rollout and rollback instructions.
 
 ### Setting the webhook
 
@@ -618,8 +668,8 @@ missing there may send "DatasourceNoData" notifications.
 Grafana refuses to save a provisioned rule or contact point from the UI, so a
 change goes through a pull request:
 
-1. For a threshold, a duration or a query, edit `pkg/k8s/alerting/rules.yaml`
-   directly. For a larger change, open the rule in Grafana, choose
+1. For a threshold, a duration or a query, edit the corresponding rule file
+   listed above. For a larger change, open the rule in Grafana, choose
    **Export → With modifications**, edit it there and export it as YAML, then
    copy the rule into the file.
 2. Keep the `uid` of an existing rule. Give a new rule a `uid` of its own and a
@@ -662,7 +712,7 @@ that is still defined, because Grafana would delete and recreate that rule at
 every start. `deleteContactPoints` removes a contact point in the same way, but
 only once no rule notifies it; Grafana does not start otherwise.
 
-Production's four rules and its contact point were first built in the UI.
+Production's original four rules and its contact point were first built in the UI.
 Grafana adopts an existing rule or contact point whose `uid` matches a
 provisioned one. A rehearsal of that takeover on Grafana 12.4.14 kept the
 queries, thresholds, timings, routing and alert state, and neither lost nor
@@ -1147,17 +1197,31 @@ To disable discovery entirely set `enableAICatalog: "false"`.
 
 ## Malware sweep
 
-The malware sweep checks supported package references against
-the malware records that [OSV.dev](https://osv.dev) publishes, and asks each
-package's own registry whether the package is still there. It reports the
-server versions that point at malware or at a package that is gone. It reports
-only; a maintainer takes the entry down. What it checks, and how to respond to
-its report, is described in
-[Admin Operations](../docs/administration/admin-operations.md#malware-checks);
-this section covers how it is deployed.
+The comprehensive job checks every public listing against [OSV.dev](https://osv.dev)
+and checks installation options. Hosted production runs `registry-malware-sweep`
+at 03:40, 11:40 and 19:40 UTC. The separate `registry-osv-sweep` checks declared
+package versions at minutes 00 and 30 of every hour. Staging suspends both schedules
+and keeps their templates available for manual runs. The registry evaluates signed
+reports under the current [moderation policy](../docs/administration/admin-operations.md#runtime-moderation-controls).
 
-Both hosted stacks set `mcp-registry:malwareSweep` to `"true"`. Production runs every eight hours.
-Staging keeps the CronJob suspended so an operator can start a Job from its template. Removing the setting deletes the CronJob.
+### Half-hour OSV checks
+
+Enable `mcp-registry:osvSweep: "true"` alongside `malwareSweep` and `moderationPreview`
+when promoting an image supporting `-osv-sweep` and migration 034. Older images
+reject the flag. The job uses the same service, signing secret, traffic limits,
+exclusive budget reservation and provider cooldowns as the comprehensive job.
+It reads the registry inventory and contacts only OSV for upstream checks.
+A busy reservation fails the job before inventory access. The next scheduled
+job tries again. A seven-minute scan budget leaves time for signed delivery
+before the comprehensive job starts at minute 40.
+
+The OSV job signs a distinct `REGISTRY_OSV_SWEEP_REPORT`. Migration 034 keeps
+its latest plan in `sweep_preview.osv_plan`. Both jobs archive decisions in
+`moderation_runs` and share the same 24-hour action limits. Check an on-demand
+staging run with `kubectl create job --from=cronjob/registry-osv-sweep JOB_NAME`
+in the staging context, then verify the `osvOnly` record in `automation-runs`.
+The comprehensive `sweep-preview` should be unchanged. Disable only `osvSweep`
+before rolling back to an older binary.
 
 ### The publish-time check
 
@@ -1180,7 +1244,14 @@ in the stack file and deploy. Invalid modes fail the preview.
 
 ### What is created
 
-One CronJob, `registry-malware-sweep`, in `default`, and nothing else. It runs
+The comprehensive CronJob is `registry-malware-sweep` in `default`. The optional
+`registry-osv-sweep` shares its pod template settings. Both put
+`cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` on the pod so routine
+node consolidation waits for the bounded scan to finish. A node failure or
+operator drain can still interrupt a job. Check signed run history before
+retrying, since a partial report breaks consecutive observations.
+
+The comprehensive job runs
 the registry's own image with `-malware-sweep`, so it is always the same build
 as the registry beside it. By default it has no Secret, database role or service account.
 It reads the listing from the `mcp-registry` Service, which bypasses the public
@@ -1235,27 +1306,99 @@ across versions of each project. These checks cannot trigger automatic changes
 or pause unrelated actions. A repeat delivery may finish an incomplete
 verification but cannot overwrite an existing result or a newer snapshot.
 
-Hosted checks default to off. Both settings take comma-separated values.
+Publishing and authenticated online validation use a shared PostgreSQL
+budget for optional website and hosted MCP checks. Migration 036 adds the
+reservation table. Admission uses READ COMMITTED even when the database
+has a different default. Website GET and MCP POST reservations for the same
+URL are independent and count against the same quotas. See the
+[limits and cooldowns](../docs/administration/admin-operations.md#outbound-limits-for-hosted-endpoints-and-websites).
 
-- `mcp-registry:sweepTrustedHosts` permits HTTPS HEAD on the listed hostnames.
-- `mcp-registry:sweepHandshakeURLs` permits MCP discovery POSTs at exact
-  Streamable HTTP URLs. Use public endpoints without secrets. For example,
-  `https://api.gridlinegpu.com/mcp` grants no access to other paths on the host.
-  The registry reads this setting from `MCP_REGISTRY_SWEEP_HANDSHAKE_URLS`.
+The signed comprehensive sweep has a separate allowance. When the ecosystem
+preview finds a missing package or release on an active listing, the sweep
+considers the first four remotes and checks each eligible Streamable HTTP
+URL once per run. It starts up to two anonymous handshakes per second,
+serially, with up to 128 attempts overall. Each handshake can use three
+HTTP requests. Hosted discovery, setup websites and OAuth checks together
+allow up to 64 HTTP requests per hostname and 64 per pinned IP per run.
+A throttle or 5xx stops requests to both for the rest of the run.
+Probe order changes every eight hours. The job logs aggregate counts under
+`REGISTRY_SWEEP_HOSTED`. It allows up to two minutes for discovery and
+reserves the final 15 seconds of its deadline for reporting. Unvisited
+endpoints remain unverified.
 
-An exact handshake takes precedence over HEAD. It requires successful initialization,
-an accepted initialized notification and a nonempty tool list with object input
-schemas. The registry never calls a tool. It records the negotiated protocol on
-success. Unsupported versions, authentication challenges and inconclusive results
-require review unless another verified alternative remains.
+Discovery requires successful initialization, an accepted initialized notification
+and a nonempty tool list with object input schemas. The sweep never calls a tool.
+Each handshake has six seconds. Only HTTPS URLs with DNS names on port 443 are
+eligible. The sweep rejects mixed public and private DNS answers, pins one public
+IP for the handshake and verifies TLS for the original hostname. Ordinary
+discovery sends no credentials, cookies or listing headers. Redirects, query strings, percent escapes, fragments
+and URL templates are ineligible. JSON and SSE responses are limited to 1 MiB per RPC.
+Session IDs stay in memory for the handshake.
 
-Each probe has six seconds within the sweep budget. Requests use port 443, pin
-one public IP and send no credentials, cookies or listing headers. Redirects,
-query strings, fragments and URL templates are ineligible. JSON and SSE responses
-are limited to 1 MiB per RPC. Session IDs stay in memory for the handshake.
+The [OAuth preview](../docs/administration/admin-operations.md#preview-hosted-alternatives-that-require-oauth)
+can collect additional evidence after a 401. It is read-only and defaults to
+anonymous metadata discovery. No grant file is provisioned by this deployment.
+For authenticated discovery, mount a read-only secret and set
+`MCP_REGISTRY_SWEEP_OAUTH_GRANTS_FILE` only on the comprehensive worker.
+Keep the secret and its path out of the API and the shared environment used
+by the 30-minute malware job. Supply a fresh, resource-scoped token for each
+of two consecutive sweeps. The worker accepts at most one hour of remaining
+grant lifetime for a token and cannot refresh it between eight-hour runs.
+
+After hosted discovery, the signed sweep samples setup websites on active versions.
+It prioritizes sites associated with current malware hits. The next six slots
+favor repeated and new broken npm and PyPI findings. The sweep then rotates
+among all pools, including website-only versions and other missing references.
+The previous signed cache carries opaque scheduling hints only. It cannot
+confirm a missing release.
+For a GitHub repository root the probe reads the default branch’s `README.md`
+from `raw.githubusercontent.com`. It makes one anonymous GET using the public
+HTTPS and DNS safeguards, follows no redirects or links, runs no scripts, and
+reads up to 256 KiB of HTML, Markdown or plain text. The admin preview
+reads the recorded evidence without making additional website requests.
+
+The sweep allows 30 seconds in total, reserving six for OSV. It allows four
+seconds per page, one request per second, four per host and 16 per run. It stops
+checking a host on a connection failure, HTTP 429 or 5xx. Aggregate counts
+appear under `REGISTRY_SWEEP_WEBSITES`. A missing package with a website and
+no declared remote retains its `websiteCheck` classification.
+
+A separate 45-second preview checks tagged GitHub READMEs and release metadata
+for eligible single-package reviews. It reserves 15 seconds for delivery and
+uses the GitHub provider gate. Up to four of the existing 32 metadata requests
+are reserved when the previous cache contains pending setup checks. Each
+repository uses one page of up to 100 releases. A GitHub move to a numeric
+repository ID can consume one additional request. The only other requests
+are for tagged READMEs on `raw.githubusercontent.com` (up to 72, two per
+second, 256 KiB each). The sweep only constructs paths for the listing's
+GitHub publisher and a numeric three-part tag, optionally prefixed by `v`.
+Quota or transient errors stop the pass. Missing tags, partial results and
+absent READMEs supply no proof. See `REGISTRY_SWEEP_SETUP` for aggregate
+counts and [setup-preview](../docs/administration/admin-operations.md#preview-setup-alternatives)
+for grouped manual review. These hints never enter enforcement.
+
+For each page, the sweep extracts up to eight distinct literal package
+references from common Python, npm, Cargo and .NET commands or simple
+`uvx` and `npx` client configurations. It sends one deduplicated batch to
+OSV and verifies up to 16 distinct malware records using the existing OSV
+traffic limits. Only matching packages, optional pins, advisory IDs and a
+listing revision hash accompany the listing identity in the signed findings.
+No website text, commands or website URLs are recorded. The sweep emits up
+to 128 [manual review findings](../docs/administration/admin-operations.md#review-website-setup-options)
+per run. Check `REGISTRY_SWEEP_WEBSITE_ADVISORIES` for incomplete supplemental
+lookups. Sampling and unsupported setup formats mean that a missing alert
+cannot establish that a website is safe.
+
+The signed report carries at most 4,096 status and protocol results keyed by a
+hash of the listing name, version, update time, remote position, transport and URL.
+The registry matches the proof to the current listing during verification and
+again under the publication lock for any enabled reference removal. A missing
+proof, an old report without proofs, an authentication challenge or an incomplete
+handshake leaves the endpoint unverified. A successful HEAD alone cannot justify
+an edit. No hostname or URL configuration is required.
 
 Registry environment settings `MCP_REGISTRY_SWEEP_MANUAL` (comma-separated
-`malware`, `broken`, `remove`, `dismiss`), `MCP_REGISTRY_SWEEP_PAUSED`,
+`malware`, `broken`, `remove`, `dismiss`, `image-hold`, `image-remove`), `MCP_REGISTRY_SWEEP_PAUSED`,
 `MCP_REGISTRY_SWEEP_MAX_HOLDS` and `MCP_REGISTRY_SWEEP_MAX_EDITS` simulate
 manual routing, a pause and lower limits. The ceilings are 20 holds and
 100 edits. These settings can restrict the runtime rules and cannot enable them.
@@ -1270,7 +1413,7 @@ remains available to admins. The staging CronJob remains suspended until started
 
 ### Ecosystem coverage preview
 
-Signed full sweeps include a read-only coverage section by default. To stop the additional requests
+Signed full sweeps include ecosystem coverage by default. To stop the additional requests
 set `MCP_REGISTRY_MALWARE_SWEEP_COVERAGE_PREVIEW=false` on the sweep container. Unsigned and OSV-only
 jobs skip these checks. Migration 026 adds the rolling OCI digest baseline to the existing snapshot.
 Migration 027 adds a bounded cache for subsequent jobs. The hidden sweep-cache endpoint requires
@@ -1303,11 +1446,23 @@ the existing plan. Only the rolling snapshot stores the full image map.
   Authentication failures, unsupported redirects and ambiguous responses cannot establish absence.
 - Confirmed missing evidence requires a second matching, unchanged observation. Confirmation pauses for an ecosystem
   when over 10% of attempted checks in either sweep are inconclusive, or over 10% and at least 50 appear missing.
-  Supplemental hosted and advisory checks use up to six seconds of the existing verification budget after the
-  normal decisions. Only the first 100 eligible references receive those supplemental checks.
-  Coverage never enters the enforcement transaction as an action.
-- Per-run detail is capped at 1,500 issues or 1 MiB and 1,500 image changes. If an 8 MiB delivery would overflow,
-  omit the cache first, then the digest index and optional preview. Existing signed findings take priority.
+  Supplemental listing and advisory checks use up to six seconds of the existing verification budget after the
+  normal decisions. The registry checks up to 100 entries. Explicit malware advisory checks go first.
+  The remaining checks rotate across image groups, bundle groups and other packages. With all queues
+  full and no advisories, these receive 25, 25 and 50 attempts respectively. Each group covers one
+  server version and artifact kind. Unused slots go to other queues. Even failed listing reads count.
+  The registry can promote a [confirmed missing npm release](../docs/administration/admin-operations.md#confirm-missing-npm-releases)
+  to a normal finding under the existing `broken` rule. Deploying this code extends that rule
+  wherever it is enabled. To rehearse first, put `broken` in manual mode or disable it before deployment.
+  Other supplemental observations remain in preview.
+- Each sweep retains up to 4,096 issue details within 1 MiB before website and setup enrichment.
+  Security and integrity reviews come first, followed by missing npm pins. Other pending observations
+  take turns by ecosystem so a bundle backlog cannot crowd out images and PyPI releases.
+  Counts include omitted details. Any omissions still suppress setup enrichment, and missing npm
+  release holds require two complete npm inventories. Image changes, setup hints and artifact priority
+  hints each have a separate 1,500-entry limit. If the 8 MiB delivery limit is exceeded, repository,
+  endpoint and hosted evidence are dropped first, followed by the cache, digest index and optional
+  preview. Existing signed findings take priority.
 
 #### Sweep traffic controls
 
@@ -1318,7 +1473,38 @@ These are client settings. Actual provider limits may be lower. A throttle halve
 up to five times. Eight successful responses after a cooldown recover one step. Retries use exponential
 backoff with jitter and respect Retry-After seconds or dates. The package and OSV workers can wait until
 the sweep deadline. Shared artifact workers defer waits longer than five seconds to serve other providers.
-Each job starts with fresh limits. Docker manifest GETs have a separate budget of 40 attempts per run.
+Docker manifest GETs have a separate budget of 40 attempts per run.
+
+#### Shared sweep budget
+
+Migration 033 adds one budget reservation per registry and tracks recovery checks. Upgrade
+the registry replicas before the scheduled job. The signed job calls `POST /v0.1/admin/sweep-budget`
+before reading the inventory. It authenticates the grant with the sweep signing key. An
+overlapping job, invalid grant or unavailable coordinator stops the run before provider traffic.
+The registry serializes signed jobs across replicas, including manual copies of the CronJob.
+The existing worker rates and manifest budgets apply inside each job. Interactive publishing
+keeps its own timeout. Use `malware.ScheduledSweep` for additional signed job entry points.
+
+The 30-minute worker releases its reservation after delivery, including on scan errors.
+A crashed worker's reservation expires after 33 minutes. Cooldowns reported at release
+or during delivery-time verification survive into the next job. The registry keeps the later
+deadline per provider, capped at 24 hours. If a worker dies before reporting a throttle, the
+registry has only its last persisted state. Three throttles, five consecutive transport or
+server failures, exhausted quota or a failed control stop further checks for that provider.
+A single throttle already disqualifies negative evidence for the run. Fresh controls are
+required on subsequent jobs after the cooldown. The existing incomplete-report pause still applies.
+
+The sweep uses at most 18 seconds for public controls and recent recovery checks before
+the final tag check. It uses fixed releases of `is-number` (7.0.0), `six` (1.16.0),
+`docker.io/library/busybox:1.36.1` and `ghcr.io/modelcontextprotocol/registry:1.8.52`.
+A retired control requires independent verification and replacement before using that
+provider's evidence. Check `safety.blocked` and `safety.recovered` in the private run history.
+Recovery notices use the existing `REGISTRY_MODERATION_EXCEPTION` alert. No new schedule,
+moderation switch, secret or job database access is required.
+
+The sweep defers a 404 or 410 received on a retry. The sweep, live enforcement and admin approval
+also treat a 404 or 410 with `Retry-After` or zero remaining quota as inconclusive. The listing stays
+active until a later check independently confirms the missing package or release.
 
 Set the optional Pulumi string `mcp-registry:malwareSweepLimits` to a JSON object or pass it directly as
 `MCP_REGISTRY_MALWARE_SWEEP_LIMITS` to the sweep process. The following example changes only sweep traffic.
@@ -1331,6 +1517,52 @@ Rates are integers from 1 through 100 except for Cargo, which stays at 1. The ba
 per artifact type. Cache hours range from 0 to 168 and Docker manifest GETs from 0 to 80.
 Zero disables reuse or manifest GETs respectively. Invalid settings stop the job before network access.
 These settings leave the schedule and moderation controls unchanged.
+
+The [image preview](../docs/administration/admin-operations.md#preview-missing-container-tags)
+uses the same eight-hour batch. Up to 16 repeat candidates get the first checks from the
+recent share. Larger repeat groups rotate with overlap between slots, and overflow stays
+eligible for regular sampling. Listed siblings still receive priority. The cache can carry
+up to 64 hashed retry hints for skipped or inconclusive tags, including a deferred manifest
+GET after a scoped negative HEAD. Hints affect scheduling only. A gap breaks confirmation.
+
+Migration 032 records one reversible action per affected image group. Upgrade all readers
+before the job starts sending `imagesRechecked`. The separate `image-hold` and `image-remove`
+switches default to off. The final pre-signing check shares the sweep's provider gates
+and repository-scoped anonymous pull tokens. The job refreshes tokens on demand ten
+seconds before expiry, assuming a 60-second lifetime if the provider omits it.
+Concurrent requests for the same repository share one refresh. A failed refresh
+leaves that repository without a grant for the rest of the sweep. The final check
+allows eight seconds for at most 32 distinct tag HEAD checks, with no additional
+manifest GETs. The registry makes no container registry requests.
+
+Docker Hub availability checks run before Docker Hub ownership lookups. When the batch
+includes deep Docker Hub samples, the sweep reserves one fifth of the manifest GET budget
+(8 of 40 by default) for integrity. Ownership checks can use all remaining attempts.
+The provider gates, retry accounting and overall limit apply to both phases.
+
+To replay the six historical image cases locally with a disposable test PostgreSQL server,
+run `REGISTRY_SCALE_REPLAY=1 go test -count=1 -v ./internal/malware ./internal/api/handlers/v0 -run '^TestImage(ColdRotation|ProductionScaleReplay)$'`.
+The cold run uses virtual time and normal request limits. The signed replay streams synthetic
+pages for 407,521 versions with the six tags in the recent sample, reuses package fixtures
+and accelerates only simulated artifact requests. Both tests run without live registries.
+
+For Docker Hub and GHCR, when a live listed sibling is unavailable, the job can check one
+public page of up to 100 tags (64 KiB) per repository for up to eight repositories per run.
+It verifies one distinct version tag with an authenticated anonymous HEAD. These control
+HEADs share the existing 32 HEAD checks and 15-second deadline with final missing-tag
+rechecks. Larger groups rotate by four positions per slot to overlap consecutive checks.
+All lookups use the provider gates. A throttle or exhausted quota invalidates that provider’s
+image confirmations for the pass. The registry checks listing state without making image requests.
+Deploy the registry reader before the sweep image so it accepts the signed `imageControlDigest`.
+Old reports without a control tag cannot supply the first confirmation.
+
+MCPB rechecks share the forge rate limit. For GitHub, each sweep budgets at most
+32 anonymous metadata requests to `api.github.com`, subject to a 45-second deadline
+including control downloads. A rate limit, forbidden response or ten or fewer
+remaining requests stops further metadata calls. The sweep rotates lookups, groups
+tags by repository and gives sibling artifacts priority in the next batch.
+The listing preview shares the existing six-second, 100-check supplemental budget
+and uses the current signed handshake results. See [Preview MCPB cleanup](../docs/administration/admin-operations.md#preview-mcpb-cleanup).
 
 Grafana provisions **Registry Sweep Coverage** from `pkg/k8s/dashboards/registry-sweep-coverage.json`.
 VictoriaLogs receives one aggregate `REGISTRY_SWEEP_COVERAGE` event per ecosystem after the verified snapshot commits.
@@ -1407,21 +1639,27 @@ Cloud Monitoring and never to Discord. Provision/update the alerts with:
 
 ```bash
 python3 tools/admin/configure-malware-alerts.py \
-  --project mcp-registry-prod --cluster mcp-registry-prod --email YOUR_EMAIL --sweep-interval-hours 8 --dry-run
+  --project mcp-registry-prod --cluster mcp-registry-prod --email YOUR_EMAIL --sweep-interval-hours 8 --osv-sweep --dry-run
 # Review, then rerun without --dry-run.
 ```
+
+Keep `--osv-sweep` on stacks with the half-hour job and omit it elsewhere.
+The OSV job has its own critical malware alert, failure warning and 45-minute
+freshness window. The window allows for the job deadline and log ingestion
+while detecting one missed slot. The comprehensive freshness window is unchanged.
 
 The script reuses an email channel and updates only its labelled policies:
 
 | Policy | Fires when |
 |--------|------------|
 | Registry sweep found malware (critical) | A sweep's report holds an entry that points at known malware. |
-| Registry sweep found entries to review (warning) | A sweep's report holds entries, none of them malware: a package that is gone, or an entry that cannot be checked. Also when a package registry left more than a tenth of its packages unanswered, or reported so many missing that it is not believed (`existence_incomplete`), so that a registry that stops answering is not read as one that has lost nothing. |
+| Registry sweep found entries to review (warning) | A report contains findings to review and no malware. |
+| Registry comprehensive or OSV sweep failed or incomplete (warning) | The worker logs a failure, including a budget conflict or failed delivery, or the report has `complete=false` or `existence_incomplete=true`. Each job has a separate policy. A failed attempt can alert even if its retry succeeds. |
 | Registry publish named known malware (warning) | A publish or edit logged `REGISTRY_MALWARE_PUBLISH_MATCH`. |
 | Registry moderation needs attention (warning) | Verification reports an exception, a pause, or a commit failure. The log contains counts and a run ID when available. Run the alert provisioning script to install the policy. |
 | Registry malware sweep missing (warning) | No success in 10 hours on the eight-hour schedule, or 25 hours on the daily schedule. Also detects a missing metric. |
 
-Each report can match one of the first two alerts. An unresolved finding can
+A report can match one of the first two alerts and independently report incomplete coverage. An unresolved finding can
 therefore generate multiple emails per day. Publication and moderation exceptions
 have separate alerts. The log alerts close after half an hour. A successful
 manual job also counts toward freshness.

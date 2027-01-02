@@ -55,7 +55,7 @@ func newFakeGitHub(t *testing.T, cfg *config.Config, check http.HandlerFunc) *fa
 		case r.URL.Path == "/user":
 			_, _ = w.Write([]byte(`{"login":"testuser","id":1}`))
 		case r.URL.Path == "/user/memberships/orgs":
-			_, _ = w.Write([]byte(`[{"state":"active","role":"admin","organization":{"login":"test-org"}}]`))
+			_, _ = w.Write([]byte(`[{"state":"active","role":"admin","organization":{"login":"test-org","id":9}}]`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -117,8 +117,8 @@ func TestGitHubTokenCheck_Accepts(t *testing.T) {
 			claims, err := auth.NewJWTManager(cfg).ValidateToken(context.Background(), response.RegistryToken)
 			require.NoError(t, err)
 			assert.Equal(t, []auth.Permission{
-				{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*"},
-				{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.test-org/*"},
+				{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*", GitHubOwnerID: 1},
+				{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.test-org/*", GitHubOwnerID: 9},
 			}, claims.Permissions)
 		})
 	}
@@ -297,5 +297,38 @@ func TestGitHubTokenCheck_DoesNotLeak(t *testing.T) {
 			assert.NotContains(t, string(response), private)
 			assert.NotContains(t, logs.String(), private)
 		}
+	}
+}
+
+func TestGitHubTokenCheck_DisablePAT(t *testing.T) {
+	cfg := tokenCheckConfig()
+	cfg.DisableGitHubPAT = true
+	github := newFakeGitHub(t, cfg, fakeTokenCheck)
+	for _, token := range []string{"ghp_fixture", "  github_pat_fixture_1\n"} {
+		response, err := github.exchange(token)
+		require.ErrorIs(t, err, errPATDisabled)
+		require.Nil(t, response)
+	}
+	require.Zero(t, github.requests.Load())
+	response, err := github.exchange(loginToken)
+	require.NoError(t, err)
+	require.NotNil(t, response)
+	require.Equal(t, int32(1), github.checks.Load())
+}
+
+func TestPATPolicyOnBothAPIVersions(t *testing.T) {
+	cfg := tokenCheckConfig()
+	cfg.DisableGitHubPAT = true
+	mux := http.NewServeMux()
+	api := humago.New(mux, huma.DefaultConfig("Test API", "1.0.0"))
+	for _, prefix := range []string{"/v0", "/v0.1"} {
+		RegisterGitHubATEndpoint(api, prefix, cfg, auth.NewJWTManager(cfg))
+		req := httptest.NewRequest(http.MethodPost, prefix+"/auth/github-at", strings.NewReader(`{"github_token":"github_pat_fixture"}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusUnauthorized, rec.Code)
+		require.Contains(t, rec.Body.String(), "GitHub OAuth")
+		require.NotContains(t, rec.Body.String(), "github_pat_fixture")
 	}
 }

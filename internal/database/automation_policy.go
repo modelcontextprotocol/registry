@@ -10,12 +10,14 @@ import (
 )
 
 const (
-	RuleMalware = "malware"
-	RuleBroken  = "broken"
-	RuleRemove  = "remove"
-	RuleDismiss = "dismiss"
-	RulePublish = "publish"
-	RulePause   = "pause"
+	RuleMalware     = "malware"
+	RuleBroken      = "broken"
+	RuleRemove      = "remove"
+	RuleDismiss     = "dismiss"
+	RulePublish     = "publish"
+	RulePause       = "pause"
+	RuleImageHold   = "image-hold"
+	RuleImageRemove = "image-remove"
 )
 
 type AutomationPolicy struct {
@@ -36,6 +38,7 @@ type AutomationStore interface {
 	AutomationRuns(context.Context, int64, int) ([]SweepPreview, error)
 	UndoAutomation(context.Context, int64, string, string, LatestSelector) error
 	SaveSweepVerification(context.Context, *SweepVerification, LatestSelector) error
+	ReviewSweepActions(context.Context, *SweepApproval, ApprovalRequest, LatestSelector) error
 }
 
 func readPolicy(ctx context.Context, exec Executor, lock bool) (AutomationPolicy, error) {
@@ -46,7 +49,7 @@ func readPolicy(ctx context.Context, exec Executor, lock bool) (AutomationPolicy
 	}
 	err := exec.QueryRow(ctx, query).Scan(&p.Revision, &p.Rules, &p.ChangedAt)
 	if err == nil {
-		for _, rule := range []string{RuleMalware, RuleBroken, RuleRemove, RuleDismiss, RulePublish, RulePause} {
+		for _, rule := range []string{RuleMalware, RuleBroken, RuleRemove, RuleDismiss, RulePublish, RuleImageHold, RuleImageRemove, RulePause} {
 			if _, ok := p.Rules[rule]; !ok {
 				p.Rules[rule] = false
 			}
@@ -63,7 +66,7 @@ func (db *PostgreSQL) AutomationPolicy(ctx context.Context) (AutomationPolicy, e
 // another operator's pause or apply an old change to a later policy.
 func (db *PostgreSQL) SetAutomationRule(ctx context.Context, revision int64, rule string, enabled bool, actor, reason string) (AutomationPolicy, error) {
 	switch rule {
-	case RuleMalware, RuleBroken, RuleRemove, RuleDismiss, RulePublish, RulePause:
+	case RuleMalware, RuleBroken, RuleRemove, RuleDismiss, RulePublish, RuleImageHold, RuleImageRemove, RulePause:
 	default:
 		return AutomationPolicy{}, ErrInvalidInput
 	}
