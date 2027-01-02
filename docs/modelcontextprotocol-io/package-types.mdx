@@ -37,6 +37,29 @@ npm packages use `"registryType": "npm"` in `server.json`. For example:
 }
 ```
 
+### Runtime Invocation
+
+For the stdio npm package above, a client using `npx` can construct the following invocation from the package's `identifier` and `version`:
+
+```bash
+npx -y @username/email-integration-mcp@1.0.0
+```
+
+The client supplies the runner's normal launch syntax, including `-y` when using non-interactive `npx`. Publishers should not repeat `-y` or the package identifier and version in `runtimeArguments`. Use `runtimeArguments` for additional options consumed by the runner, and `packageArguments` for arguments consumed by the server itself.
+
+For example, if the server's CLI requires `server start`, add these positional arguments to its package entry:
+
+```json
+{
+  "packageArguments": [
+    { "type": "positional", "value": "server" },
+    { "type": "positional", "value": "start" }
+  ]
+}
+```
+
+A client using `npx` would then construct `npx -y @username/email-integration-mcp@1.0.0 server start`. This is an illustrative runtime invocation, not a standardized client configuration format; each client maps registry metadata into its own configuration.
+
 ### Ownership Verification
 
 The MCP Registry verifies ownership of npm packages by checking `mcpName` in `package.json`. The `mcpName` property **MUST** match the server name from `server.json`. For example:
