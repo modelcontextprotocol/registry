@@ -77,29 +77,34 @@ func RegisterPublishEndpoint(api huma.API, pathPrefix string, registry service.R
 }
 
 func authorizePublisher(ctx context.Context, registry service.RegistryService, jwtManager *auth.JWTManager, authHeader, name string) (context.Context, error) {
+	ctx, _, err := publisherClaims(ctx, registry, jwtManager, authHeader, name)
+	return ctx, err
+}
+
+func publisherClaims(ctx context.Context, registry service.RegistryService, jwtManager *auth.JWTManager, authHeader, name string) (context.Context, *auth.JWTClaims, error) {
 	// Extract bearer token
 	const bearerPrefix = "Bearer "
 	if len(authHeader) < len(bearerPrefix) || !strings.EqualFold(authHeader[:len(bearerPrefix)], bearerPrefix) {
-		return nil, publishProblem(apiv0.TokenInvalid, huma.Error401Unauthorized("Invalid Authorization header format. Expected 'Bearer <token>'"))
+		return nil, nil, publishProblem(apiv0.TokenInvalid, huma.Error401Unauthorized("Invalid Authorization header format. Expected 'Bearer <token>'"))
 	}
 	token := authHeader[len(bearerPrefix):]
 
 	// Validate Registry JWT token
 	claims, err := jwtManager.ValidateToken(ctx, token)
 	if err != nil {
-		return nil, publishTokenProblem(err)
+		return nil, nil, publishTokenProblem(err)
 	}
 
 	// Verify that the token has permission to publish the server
 	ctx, allowed, err := publisherContext(ctx, registry, jwtManager, claims, name, false)
 	if err != nil {
-		return nil, publishTokenProblem(err)
+		return nil, nil, publishTokenProblem(err)
 	}
 	if !allowed {
-		return nil, publishProblem(apiv0.PermissionDenied, huma.Error403Forbidden(buildPermissionErrorMessage(name, claims.Permissions)))
+		return nil, nil, publishProblem(apiv0.PermissionDenied, huma.Error403Forbidden(buildPermissionErrorMessage(name, claims.Permissions)))
 	}
 
-	return ctx, nil
+	return ctx, claims, nil
 }
 
 // orgNamespaceDocsURL documents which credentials can prove a GitHub organization role,

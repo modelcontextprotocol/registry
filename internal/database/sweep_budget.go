@@ -84,13 +84,18 @@ func (db *PostgreSQL) SweepBudget(ctx context.Context, b malware.BudgetRequest) 
 const recoverable = ` FROM moderation_actions a
  JOIN servers s ON s.server_name=a.previous_listing->'server'->>'name'
  AND s.version=a.previous_listing->'server'->>'version' AND s.updated_at=a.written_at
- WHERE a.acted_at>now()-interval '7 days' AND a.undone_at IS NULL AND a.recovery_alerted_at IS NULL
+ LEFT JOIN moderation_history request ON request.recheck_action_id=a.id
+ WHERE (a.acted_at>now()-interval '7 days' OR
+   (request.recorded_at>now()-interval '7 days' AND request.requested_revision=s.updated_at
+    AND s.moderation_hold AND a.rule IN ('broken','image-hold')
+    AND (a.recovery_checked_at IS NULL OR a.recovery_checked_at<request.recorded_at)))
+ AND a.undone_at IS NULL AND a.recovery_alerted_at IS NULL
  AND a.rule IN ('broken','remove','image-hold','image-remove','malware')`
 
 func recoveryTargets(ctx context.Context, tx Executor) ([]malware.RecoveryTarget, error) {
 	rows, err := tx.Query(ctx, `WITH candidates AS (
  SELECT a.id,a.rule,a.finding_id,a.revision,a.run_id,a.image_issue,a.recovery_checked_at `+recoverable+`
- ORDER BY a.recovery_checked_at NULLS FIRST,a.id LIMIT $1)
+ ORDER BY (a.acted_at>now()-interval '7 days') DESC, a.recovery_checked_at NULLS FIRST,a.id LIMIT $1)
  SELECT c.id, f.evidence, CASE WHEN c.image_issue IS NOT NULL THEN
   (SELECT jsonb_agg(o->>'identifier') FROM jsonb_array_elements(r.plan->'coverage'->'issues') o
     WHERE o->>'server'=r.plan->'coverage'->'issues'->c.image_issue->>'server'

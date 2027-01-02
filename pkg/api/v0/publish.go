@@ -14,6 +14,7 @@ const (
 	TokenInvalid               = "token_invalid"
 	PermissionDenied           = "permission_denied"
 	InvalidSchema              = "invalid_schema"
+	VersionHeld                = "version_held"
 	VersionAlreadyExists       = "version_already_exists"
 	PackageVersionNotFound     = "package_version_not_found"
 	PackageOwnershipFailed     = "package_ownership_failed"

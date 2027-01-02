@@ -19,10 +19,14 @@ func moderatorIdentity(c *auth.JWTClaims) string {
 }
 
 func moderationContext(ctx context.Context, c *auth.JWTClaims, action, reason string, detail json.RawMessage) context.Context {
+	return listingModerationContext(ctx, c, action, reason, detail, "")
+}
+
+func listingModerationContext(ctx context.Context, c *auth.JWTClaims, action, reason string, detail json.RawMessage, message string) context.Context {
 	if !hasModerationAuthority(c.Permissions) {
 		return ctx
 	}
-	return database.WithModeration(ctx, database.ModerationAction{Actor: moderatorIdentity(c), Action: action, Reason: reason, Detail: detail})
+	return database.WithModeration(ctx, database.ModerationAction{Actor: moderatorIdentity(c), Action: action, Reason: reason, Detail: detail, PublisherMessage: message})
 }
 
 func adminOperation(prefix, method, path, id, summary string) huma.Operation {

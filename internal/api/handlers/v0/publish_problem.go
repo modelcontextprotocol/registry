@@ -13,6 +13,7 @@ import (
 
 	"github.com/modelcontextprotocol/registry/internal/auth"
 	"github.com/modelcontextprotocol/registry/internal/database"
+	"github.com/modelcontextprotocol/registry/internal/service"
 	"github.com/modelcontextprotocol/registry/internal/telemetry"
 	"github.com/modelcontextprotocol/registry/internal/validators"
 	"github.com/modelcontextprotocol/registry/internal/validators/registries"
@@ -49,11 +50,16 @@ func publishTokenProblem(err error) error {
 func publishServiceProblem(err error) *publishError {
 	p := publishProblem("publish_failed", huma.Error400BadRequest("Failed to publish server", err))
 	var failure *registries.ValidationError
+	var hold *service.PublicationHoldError
 	switch {
 	case errors.Is(err, database.ErrEndpointBlocked):
 		return publishProblem(apiv0.PermissionDenied, huma.Error403Forbidden(database.ErrEndpointBlocked.Error()))
 	case errors.Is(err, database.ErrGitHubOwner):
 		return publishProblem(apiv0.PermissionDenied, huma.Error403Forbidden(database.ErrGitHubOwner.Error()))
+	case errors.As(err, &hold):
+		return heldProblem(&hold.Notice)
+	case errors.Is(err, database.ErrModerationHold):
+		return heldProblem(nil)
 	case errors.Is(err, database.ErrInvalidVersion):
 		p.Code = apiv0.VersionAlreadyExists
 	case errors.Is(err, database.ErrMaxServersReached):

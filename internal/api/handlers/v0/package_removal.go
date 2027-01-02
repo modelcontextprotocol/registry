@@ -57,8 +57,9 @@ func planRemoval(current *apiv0.ServerResponse, ref packageReference) (*removalP
 
 func RegisterPackageRemoval(api huma.API, prefix string, mgr *auth.JWTManager, registry service.RegistryService, cfg *config.Config) {
 	type removalInput struct {
-		Authorization string `header:"Authorization" required:"true"`
-		Body          struct {
+		PublisherMessage string `header:"X-Publisher-Message" maxLength:"500" doc:"Optional explanation visible to the publisher. Keep private audit evidence out of this field."`
+		Authorization    string `header:"Authorization" required:"true"`
+		Body             struct {
 			Server   string           `json:"server" minLength:"1"`
 			Version  string           `json:"version" minLength:"1"`
 			Package  packageReference `json:"package"`
@@ -98,7 +99,7 @@ func RegisterPackageRemoval(api huma.API, prefix string, mgr *auth.JWTManager, r
 		if err != nil {
 			return nil, huma.Error500InternalServerError("Could not record package reference")
 		}
-		ctx = moderationContext(ctx, claims, "remove-package", in.Body.Reason, detail)
+		ctx = listingModerationContext(ctx, claims, "remove-package", in.Body.Reason, detail, in.PublisherMessage)
 		if _, err := registry.UpdateServer(ctx, current, &plan.Remaining, nil); err != nil {
 			if errors.Is(err, service.ErrEditConflict) || errors.Is(err, database.ErrNotFound) {
 				return nil, huma.Error409Conflict("Listing changed during edit. Preview the removal again.")

@@ -157,6 +157,9 @@ func RegisterStatusEndpoints(api huma.API, pathPrefix string, registry service.R
 		if errors.Is(err, database.ErrGitHubOwner) {
 			return nil, huma.Error403Forbidden(database.ErrGitHubOwner.Error())
 		}
+		if errors.Is(err, database.ErrModerationHold) && currentServer.Meta.Official != nil {
+			return nil, heldProblem(currentServer.Meta.Official.StatusMessage)
+		}
 		if err != nil {
 			return nil, statusUpdateError(err)
 		}
@@ -165,6 +168,15 @@ func RegisterStatusEndpoints(api huma.API, pathPrefix string, registry service.R
 			Body: *updatedServer,
 		}, nil
 	})
+}
+
+func heldProblem(notice *string) *publishError {
+	detail := "Only a registry moderator can change a held version. Republishing cannot lift the hold."
+	if notice != nil && strings.TrimSpace(*notice) != "" {
+		detail += fmt.Sprintf(" Registry notice %q.", *notice)
+	}
+	detail += " Run mcp-publisher history <server> for details, then mcp-publisher revalidate <server> <version> after remediation."
+	return publishProblem(apiv0.VersionHeld, huma.Error403Forbidden(detail))
 }
 
 func statusUpdateError(err error) error {
@@ -178,7 +190,7 @@ func statusUpdateError(err error) error {
 	case errors.Is(err, database.ErrEndpointBlocked):
 		return huma.Error403Forbidden(database.ErrEndpointBlocked.Error())
 	case errors.Is(err, database.ErrModerationHold):
-		return huma.Error403Forbidden("Only a registry moderator can change a held version")
+		return heldProblem(nil)
 	default:
 		return huma.Error400BadRequest("Failed to update server status", err)
 	}
