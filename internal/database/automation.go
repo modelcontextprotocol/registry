@@ -297,10 +297,13 @@ func (db *PostgreSQL) writeDecision(ctx context.Context, tx pgx.Tx, batch action
 
 func setAudit(ctx context.Context, tx pgx.Tx, actor, rule, reason string) error {
 	action := "status"
+	if rule == "undo-reference" {
+		action = "edit"
+	}
 	if rule == RuleRemove || rule == RuleImageRemove {
 		action = "remove-package"
 	}
-	data, err := json.Marshal(ModerationAction{Actor: actor, Action: action, Reason: reason})
+	data, err := json.Marshal(ModerationAction{Actor: actor, Action: action, Reason: reason, Rule: rule})
 	if err != nil {
 		return err
 	}

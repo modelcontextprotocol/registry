@@ -218,7 +218,11 @@ func updateAllVersionsStatus(registryURL, serverName, status, statusMessage, tok
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("server returned status %d: %s", resp.StatusCode, body)
+		var problem publishError
+		if json.Unmarshal(body, &problem) == nil && problem.Detail != "" {
+			return errors.New(singleLine(problem.Detail))
+		}
+		return fmt.Errorf("server returned status %d: %s", resp.StatusCode, singleLine(string(body)))
 	}
 
 	// Parse response to get updated count
@@ -276,7 +280,11 @@ func updateServerStatus(registryURL, serverName, version, status, statusMessage,
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("server returned status %d: %s", resp.StatusCode, body)
+		var problem publishError
+		if json.Unmarshal(body, &problem) == nil && problem.Detail != "" {
+			return errors.New(singleLine(problem.Detail))
+		}
+		return fmt.Errorf("server returned status %d: %s", resp.StatusCode, singleLine(string(body)))
 	}
 
 	return nil

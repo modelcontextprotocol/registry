@@ -271,6 +271,10 @@ func describeRejection(ctx context.Context, registry string, data []byte, server
 	case http.StatusUnauthorized:
 		return fmt.Errorf("publish failed: registry rejected the token. Run 'mcp-publisher login' again immediately before publishing")
 	case http.StatusForbidden:
+		var rejection *publishError
+		if errors.As(err, &rejection) && rejection.Code == apiv0.VersionHeld {
+			return fmt.Errorf("publish failed: %w", err)
+		}
 		return fmt.Errorf("publish failed: check your publication permissions for %s. %w", singleLine(server.Name), err)
 	case http.StatusUnprocessableEntity:
 		var problem *publishError

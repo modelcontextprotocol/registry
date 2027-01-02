@@ -177,7 +177,7 @@ func (db *PostgreSQL) applyImageAction(ctx context.Context, tx pgx.Tx, p *SweepP
 	}
 	var allowed bool
 	err = tx.QueryRow(ctx, `SELECT
-   COALESCE((SELECT action FROM moderation_history WHERE target=$1 AND version=$2 ORDER BY id DESC LIMIT 1),'') NOT IN ('restore','automation-undo')
+   COALESCE((SELECT action FROM moderation_history WHERE requested_revision IS NULL AND target=$1 AND version=$2 ORDER BY id DESC LIMIT 1),'') NOT IN ('restore','automation-undo')
    AND ($3::boolean OR EXISTS(SELECT 1 FROM servers WHERE server_name=$1 AND version<>$2 AND is_latest AND status='active'))`,
 		o.Server, o.Version, check.Rule == RuleImageRemove).Scan(&allowed)
 	if err != nil {

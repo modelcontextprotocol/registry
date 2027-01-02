@@ -20,11 +20,12 @@ import (
 
 // EditServerInput represents the input for editing a server
 type EditServerInput struct {
-	Reason        string           `header:"X-Moderation-Reason" maxLength:"500"`
-	Authorization string           `header:"Authorization" doc:"Registry JWT token with edit permissions" required:"true"`
-	ServerName    string           `path:"serverName" doc:"URL-encoded server name" example:"com.example%2Fmy-server"`
-	Version       string           `path:"version" doc:"URL-encoded version to edit" example:"1.0.0"`
-	Body          apiv0.ServerJSON `body:""`
+	PublisherMessage string           `header:"X-Publisher-Message" maxLength:"500" doc:"Optional explanation visible to the publisher. Keep private audit evidence out of this field."`
+	Reason           string           `header:"X-Moderation-Reason" maxLength:"500"`
+	Authorization    string           `header:"Authorization" doc:"Registry JWT token with edit permissions" required:"true"`
+	ServerName       string           `path:"serverName" doc:"URL-encoded server name" example:"com.example%2Fmy-server"`
+	Version          string           `path:"version" doc:"URL-encoded version to edit" example:"1.0.0"`
+	Body             apiv0.ServerJSON `body:""`
 }
 
 // RegisterEditEndpoints registers the edit endpoint with a custom path prefix
@@ -100,7 +101,7 @@ func RegisterEditEndpoints(api huma.API, pathPrefix string, registry service.Reg
 			return nil, huma.Error422UnprocessableEntity("Failed to edit server, invalid schema: call /validate for details")
 		}
 
-		ctx = moderationContext(ctx, claims, "edit", input.Reason, nil)
+		ctx = listingModerationContext(ctx, claims, "edit", input.Reason, nil, input.PublisherMessage)
 		ctx = githubWriteContext(ctx, claims, serverName)
 		updatedServer, err := registry.UpdateServer(ctx, currentServer, &input.Body, nil)
 		if err != nil {

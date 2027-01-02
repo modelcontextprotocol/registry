@@ -50,6 +50,41 @@ When we remove a server, we set the server's `status` to `"deleted"`, but the se
 
 In extreme cases, we may overwrite or erase the server's metadata. For example, if the metadata itself is unlawful.
 
+## Review changes to your listings
+
+A held version returns the usual `404` on a public lookup. After signing in with
+publish access to the server, check its history to see which version changed,
+when, why, and what to do next.
+
+```bash
+mcp-publisher history io.github.example/demo
+mcp-publisher history --json io.github.example/demo
+```
+
+The registry lists the newest changes first. For another page, pass
+`--before` with the returned `nextBefore` value. Corrections can include both
+removed and added references. URL references show their position and host
+when available. Older events may lack a message or reference details.
+
+If publishing or changing status returns `version_held`, repeating the publish
+or using `--skip-existing` cannot lift the hold. After fixing the problem,
+request review of the exact version and check history for the outcome.
+
+```bash
+mcp-publisher revalidate io.github.example/demo 1.0.0
+mcp-publisher history io.github.example/demo
+```
+
+Each unchanged hold accepts one request. A repeat returns the current result.
+The next available comprehensive sweep can recheck eligible missing releases
+or images. Manual and security holds require moderator review. A
+`reinstatement_candidate` means the sweep saw a possible recovery. **Only a
+moderator can restore the version.** If the result is `unconfirmed`, check the
+exact release and use the appeal process below if needed.
+
+Updates are available through the CLI and authenticated API. The registry
+does not send email or webhook notifications for these requests.
+
 ## Appeals
 
 Think we made a mistake? Open an issue on our [GitHub repository](https://github.com/modelcontextprotocol/registry) with:

@@ -408,8 +408,15 @@ paths:
                     type: string
                     example: "Invalid or expired Registry JWT token"
         '403':
-          description: Forbidden - Insufficient permissions
+          description: Insufficient permissions or a moderator hold (version_held)
           content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  code: {type: string, example: version_held}
+                  detail: {type: string}
+                  retryable: {type: boolean, example: false}
             application/json:
               schema:
                 type: object
@@ -480,8 +487,15 @@ paths:
                     type: string
                     example: "Invalid or expired Registry JWT token"
         '403':
-          description: Forbidden - Insufficient permissions
+          description: Insufficient permissions or a moderator hold (version_held)
           content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  code: {type: string, example: version_held}
+                  detail: {type: string}
+                  retryable: {type: boolean, example: false}
             application/json:
               schema:
                 type: object
@@ -499,6 +513,67 @@ paths:
                   error:
                     type: string
                     example: "Server not found"
+  /v0.1/publisher/servers/{serverName}/moderation:
+    get:
+      tags: [publish]
+      summary: Read moderation history for a server you can publish
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: serverName
+          in: path
+          required: true
+          description: URL-encoded server name
+          schema: {type: string}
+        - name: before
+          in: query
+          schema: {type: integer, format: int64, minimum: 0}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 50, default: 20}
+      responses:
+        '200':
+          description: Most recent events first. Omitted nextBefore indicates the last page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [events]
+                properties:
+                  events:
+                    type: array
+                    items: {$ref: '#/components/schemas/PublisherEvent'}
+                  nextBefore: {type: integer, format: int64}
+        '401': {description: Authentication required}
+        '403': {description: Publish access or verified ownership required}
+        '503': {description: History temporarily unavailable}
+  /v0.1/publisher/servers/{serverName}/versions/{version}/revalidate:
+    post:
+      tags: [publish]
+      summary: Request review of a held version
+      description: Returns the same request for an unchanged hold. Never restores a listing.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: serverName
+          in: path
+          required: true
+          description: URL-encoded server name
+          schema: {type: string}
+        - name: version
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        '200':
+          description: The request and its current preview result
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PublisherEvent'}
+        '401': {description: Authentication required}
+        '403': {description: Publish access or verified ownership required}
+        '404': {description: No current moderation hold for this version}
+        '503': {description: History temporarily unavailable}
   /v0.1/publish:
     post:
       tags: [publish]
@@ -584,8 +659,15 @@ paths:
                     type: string
                     example: "Invalid or expired Registry JWT token"
         '403':
-          description: Forbidden - Insufficient permissions
+          description: Insufficient permissions or a moderator hold (version_held)
           content:
+            application/problem+json:
+              schema:
+                type: object
+                properties:
+                  code: {type: string, example: version_held}
+                  detail: {type: string}
+                  retryable: {type: boolean, example: false}
             application/json:
               schema:
                 type: object
@@ -624,6 +706,30 @@ components:
         
         Some registries may use JWT tokens, others may use API keys or OAuth. Consult your specific registry's authentication documentation.
   schemas:
+    PublisherEvent:
+      type: object
+      required: [at, version, action, code, reason, nextStep]
+      properties:
+        at: {type: string, format: date-time}
+        version: {type: string}
+        action: {type: string}
+        code: {type: string}
+        reason: {type: string}
+        nextStep: {type: string}
+        status: {type: string}
+        message: {type: string}
+        affected: {type: array, items: {type: string}}
+        removed: {type: array, items: {type: string}}
+        added: {type: array, items: {type: string}}
+        revalidation:
+          type: object
+          required: [preview, state]
+          properties:
+            preview: {type: boolean, enum: [true]}
+            state:
+              type: string
+              enum: [pending, moderator_review, unconfirmed, reinstatement_candidate, superseded]
+            checkedAt: {type: string, format: date-time}
     Repository:
       type: object
       description: "Repository metadata for the MCP server source code. Enables users and security experts to inspect the code, improving transparency."
