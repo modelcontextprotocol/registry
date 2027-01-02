@@ -97,6 +97,32 @@ Run `./tools/admin/moderation.py repository-preview` to see the latest exception
 
 The signed report is capped at 512 repository rows and 64 retry hints. Check `imageInconclusive` and `omitted` before interpreting the sample. Incomplete evidence interrupts confirmation. The eight-hour schedule is unchanged.
 
+### Publisher history and revalidation
+
+Use the public status message for a safe explanation of a hold or deprecation.
+For a listing edit or package removal, send an optional `X-Publisher-Message`
+header with a short explanation of the correction (up to 500 characters).
+Keep private context in `X-Moderation-Reason` or the package removal reason.
+The publisher view excludes actors, internal notes, finding reviews and
+before-images. It shows a standard explanation, any publisher message and
+changed coordinates recorded with the write. A takedown lists the references
+on the version. It does not imply that each reference was individually unsafe.
+
+A publisher's `revalidation-request` appears in the existing admin history.
+Check the current hold, publisher identity and independent evidence before
+restoring anything. The request has no authority to undo an action. Duplicate
+requests for the same listing revision return the same history entry.
+
+Only an unchanged hold written by `broken` or `image-hold` can participate in
+the reinstatement preview. The standard recovery rotation takes priority.
+Older requested actions can use remaining slots for one check within seven
+days, under the same 48-target limit and provider cooldowns. Requests cannot
+supply probe destinations. A fresh positive result raises the existing
+recovery alert and appears as a candidate for up to 36 hours. A missing or
+inconclusive result is never proof of recovery. Changed listings supersede
+the request. Manual holds (including MCPB), malware and blocked endpoints
+always require moderator review.
+
 ### Review repository moves and publisher notices
 
 Run `./tools/admin/moderation.py repository-preview` and inspect `followUp`. These previews have no action IDs. They cannot change a listing or block publication.

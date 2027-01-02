@@ -80,6 +80,9 @@ func (db *PostgreSQL) restoreListing(ctx context.Context, tx pgx.Tx, r recovery,
 		return ErrFindingChanged
 	}
 	if edit {
+		if err = setAudit(ctx, tx, actor, "undo-reference", reason); err != nil {
+			return err
+		}
 		_, err = db.UpdateServer(ctx, tx, name, version, &r.previous.Server)
 		return err
 	}

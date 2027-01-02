@@ -76,7 +76,7 @@ func (m *EndpointMatch) recommend(size int) {
 }
 
 const endpointFields = `s.server_name,s.version,s.updated_at,s.status,s.moderation_hold,
- COALESCE((SELECT action FROM moderation_history WHERE target=s.server_name AND version=s.version ORDER BY id DESC LIMIT 1),''),
+ COALESCE((SELECT action FROM moderation_history WHERE requested_revision IS NULL AND target=s.server_name AND version=s.version ORDER BY id DESC LIMIT 1),''),
  COALESCE(jsonb_array_length(s.value->'remotes'),0),COALESCE(jsonb_array_length(s.value->'packages'),0),
  COALESCE(s.value->>'websiteUrl','')<>''`
 

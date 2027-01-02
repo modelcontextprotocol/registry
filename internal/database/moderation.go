@@ -15,6 +15,7 @@ import (
 )
 
 type ModerationStore interface {
+	PublisherModerationStore
 	EndpointPreviewStore
 	AutomationStore
 	RecordSweep(context.Context, malware.Submission) error
@@ -34,10 +35,12 @@ type ModerationStore interface {
 }
 
 type ModerationAction struct {
-	Actor  string          `json:"actor"`
-	Action string          `json:"action"`
-	Reason string          `json:"reason"`
-	Detail json.RawMessage `json:"detail,omitempty"`
+	PublisherMessage string          `json:"publisherMessage,omitempty"`
+	Rule             string          `json:"rule,omitempty"`
+	Actor            string          `json:"actor"`
+	Action           string          `json:"action"`
+	Reason           string          `json:"reason"`
+	Detail           json.RawMessage `json:"detail,omitempty"`
 }
 
 type moderationKey struct{}

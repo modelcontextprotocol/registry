@@ -14,6 +14,7 @@ import (
 	"github.com/modelcontextprotocol/registry/internal/database"
 	"github.com/modelcontextprotocol/registry/internal/egress"
 	"github.com/modelcontextprotocol/registry/internal/validators"
+	"github.com/modelcontextprotocol/registry/internal/validators/registries"
 	apiv0 "github.com/modelcontextprotocol/registry/pkg/api/v0"
 	"github.com/modelcontextprotocol/registry/pkg/model"
 )
@@ -268,6 +269,37 @@ func (s *registryServiceImpl) checkPublication(ctx context.Context, req apiv0.Se
 	return validators.ValidatePublication(ctx, req, cfg, preview, budget)
 }
 
+// PublicationHoldError carries the public status message separately from private
+// audit reasons and from the error string used in operational logs.
+type PublicationHoldError struct{ Notice string }
+
+func (*PublicationHoldError) Error() string { return database.ErrModerationHold.Error() }
+func (*PublicationHoldError) Unwrap() error { return database.ErrModerationHold }
+
+// Resolve duplicate or unavailable releases after rejection, outside the
+// transaction. Preserve security blocks and skip lookups on successful writes.
+func (s *registryServiceImpl) publicationRejection(ctx context.Context, listing apiv0.ServerJSON, cause error) error {
+	var failure *registries.ValidationError
+	duplicate := errors.Is(cause, database.ErrInvalidVersion) || errors.Is(cause, database.ErrMaxServersReached)
+	if errors.Is(cause, validators.ErrKnownMalware) || errors.Is(cause, database.ErrEndpointBlocked) ||
+		(!duplicate && !errors.As(cause, &failure)) {
+		return cause
+	}
+	store, ok := s.db.(interface {
+		PublisherHoldNotice(context.Context, string, string) (string, error)
+	})
+	if !ok {
+		return cause
+	}
+	lookup, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	notice, err := store.PublisherHoldNotice(lookup, listing.Name, listing.Version)
+	if err != nil {
+		return cause
+	}
+	return &PublicationHoldError{Notice: notice}
+}
+
 func (s *registryServiceImpl) CreateServer(ctx context.Context, req *apiv0.ServerJSON) (result *PublicationResult, err error) {
 	result = &PublicationResult{}
 	start := time.Now()
@@ -292,7 +324,7 @@ func (s *registryServiceImpl) CreateServer(ctx context.Context, req *apiv0.Serve
 		result.Validation, checkErr = s.checkPublication(ctx, serverJSON, false)
 		return checkErr
 	}); err != nil {
-		return result, err
+		return result, s.publicationRejection(ctx, serverJSON, err)
 	}
 
 	// Everything from here needs the database. InTransaction calls pool.Begin
@@ -322,7 +354,7 @@ func (s *registryServiceImpl) CreateServer(ctx context.Context, req *apiv0.Serve
 		timings.failedPhase = phaseCommit
 	}
 	if err != nil {
-		return nil, err
+		return nil, s.publicationRejection(ctx, serverJSON, err)
 	}
 	if resp != nil {
 		result.ServerResponse = *resp

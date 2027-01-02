@@ -56,6 +56,8 @@ func main() {
 			err = commands.PublishCommandContext(ctx, os.Args[2:])
 		}
 		stop()
+	case "history", "revalidate":
+		err = commands.ModerationCommand(os.Args[1], os.Args[2:])
 	case "status":
 		err = commands.StatusCommand(os.Args[2:])
 	case "validate":
@@ -89,6 +91,8 @@ func printUsage() {
 	_, _ = fmt.Fprintln(os.Stdout, "  logout        Clear saved authentication")
 	_, _ = fmt.Fprintln(os.Stdout, "  wait-for-npm  Wait for public npm versions before login")
 	_, _ = fmt.Fprintln(os.Stdout, "  publish       Publish server.json to the registry")
+	_, _ = fmt.Fprintln(os.Stdout, "  history       View moderation events for your server")
+	_, _ = fmt.Fprintln(os.Stdout, "  revalidate    Request review of a held version (preview)")
 	_, _ = fmt.Fprintln(os.Stdout, "  status        Update the status of a server version")
 	_, _ = fmt.Fprintln(os.Stdout, "  validate      Validate server.json without publishing")
 	_, _ = fmt.Fprintln(os.Stdout)

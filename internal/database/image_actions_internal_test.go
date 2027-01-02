@@ -91,6 +91,9 @@ func TestImageHoldSafeguards(t *testing.T) {
 			require.NoError(t, db.SaveSweepVerification(ctx, v, newest))
 			if condition == "undo" {
 				require.Equal(t, 1, v.Applied)
+				request, e := db.RequestRevalidation(ctx, o.Server, o.Version, "publisher")
+				require.NoError(t, e)
+				require.Equal(t, "pending", request.Code)
 				tasks, e := recoveryTargets(ctx, db.pool)
 				require.NoError(t, e)
 				require.Equal(t, []malware.RecoveryTarget{{ActionID: v.CoverageChecks[0].ActionID, Kind: "oci", Images: []string{o.Identifier}}}, tasks)
