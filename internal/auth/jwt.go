@@ -23,6 +23,8 @@ const (
 )
 
 type Permission struct {
+	// GitHub grants carry the owner of this namespace, which can differ from the actor.
+	GitHubOwnerID   int64            `json:"github_owner_id,omitempty"`
 	Action          PermissionAction `json:"action"`   // The action type (publish or edit)
 	ResourcePattern string           `json:"resource"` // e.g., "io.github.username/*"
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"time"
 )
@@ -162,6 +163,14 @@ func (g *GitHubATProvider) GetToken(ctx context.Context) (string, error) {
 	}
 
 	return registryToken, nil
+}
+
+// Never print credentials, paths or query strings from a custom registry URL.
+func warnTokenDestination(w io.Writer, destination *url.URL) {
+	if destination.String() == "https://registry.modelcontextprotocol.io/v0/auth/github-at" {
+		return
+	}
+	fmt.Fprintf(w, "warning: sending a reusable GitHub token to %q. Only use a registry you trust. For GitHub Actions, prefer login github-oidc.\n", destination.Scheme+"://"+destination.Host)
 }
 
 // Login performs the GitHub device flow authentication
@@ -461,13 +470,20 @@ func (g *GitHubATProvider) exchangeTokenForRegistry(ctx context.Context, githubT
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 
-	client := &http.Client{}
+	if g.providedToken != "" {
+		warnTokenDestination(os.Stderr, req.URL)
+	}
+	// A redirect must never forward the GitHub credential to another destination.
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", 0, fmt.Errorf("failed to send request: %w", err)
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return "", 0, fmt.Errorf("registry redirected GitHub login, use the final registry URL directly")
+	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return "", 0, fmt.Errorf("failed to read response: %w", err)

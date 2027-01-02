@@ -74,7 +74,7 @@ func TestPublishIntegration(t *testing.T) {
 			AuthMethod:        auth.MethodGitHubAT,
 			AuthMethodSubject: "testuser",
 			Permissions: []auth.Permission{
-				{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*"},
+				{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*", GitHubOwnerID: 101},
 			},
 		}
 		token, err := generateIntegrationTestJWTToken(testConfig, claims)
@@ -275,4 +275,132 @@ func TestPublishIntegration(t *testing.T) {
 		assert.Len(t, response.Server.Packages, 1)
 		assert.Equal(t, model.RegistryTypeMCPB, response.Server.Packages[0].RegistryType)
 	})
+}
+
+func TestGitHubNamespaceWrites(t *testing.T) {
+	for _, prefix := range []string{"/v0", "/v0.1"} {
+		t.Run(prefix, func(t *testing.T) {
+			cfg := &config.Config{JWTPrivateKey: hex.EncodeToString(make([]byte, ed25519.SeedSize))}
+			db := database.NewTestDB(t).(*database.PostgreSQL)
+			svc := service.NewRegistryService(db, cfg)
+			mgr := auth.NewRegistryJWTManager(cfg, db)
+			mux := http.NewServeMux()
+			api := humago.New(mux, huma.DefaultConfig("Test API", "1.0.0"))
+			v0.RegisterPublishEndpoint(api, prefix, svc, cfg, mgr)
+			v0.RegisterStatusEndpoints(api, prefix, svc, mgr)
+			v0.RegisterAllVersionsStatusEndpoints(api, prefix, svc, mgr)
+			v0.RegisterEditEndpoints(api, prefix, svc, cfg, mgr)
+			token := func(method auth.Method, id int64) string {
+				t.Helper()
+				response, err := mgr.GenerateTokenResponse(t.Context(), auth.JWTClaims{AuthMethod: method, Permissions: []auth.Permission{
+					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.personal/*", GitHubOwnerID: 101},
+					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.example/*", GitHubOwnerID: id},
+					{Action: auth.PermissionActionEdit, ResourcePattern: "io.github.example/*", GitHubOwnerID: id},
+				}})
+				require.NoError(t, err)
+				return response.RegistryToken
+			}
+			send := func(method, path, credential string, payload any, want int) {
+				t.Helper()
+				body, err := json.Marshal(payload)
+				require.NoError(t, err)
+				req := httptest.NewRequest(method, prefix+path, bytes.NewReader(body))
+				req.Header.Set("Authorization", "Bearer "+credential)
+				req.Header.Set("Content-Type", "application/json")
+				w := httptest.NewRecorder()
+				mux.ServeHTTP(w, req)
+				require.Equal(t, want, w.Code, "%s %s %s", method, path, w.Body.String())
+			}
+			owner := token(auth.MethodGitHubAT, 202)
+			actions := token(auth.MethodGitHubOIDC, 202)
+			other := token(auth.MethodGitHubOIDC, 303)
+			listing := apiv0.ServerJSON{Name: "io.github.example/server", Schema: model.CurrentSchemaURL, Version: "1.0.0", Description: "Test server", WebsiteURL: "https://example.org/setup"}
+			send(http.MethodPost, "/publish", owner, listing, http.StatusOK)
+			const root = "/servers/io.github.example%2Fserver"
+			const one = root + "/versions/1.0.0"
+			hidden := map[string]string{"status": "deleted"}
+			send(http.MethodPut, one, other, listing, http.StatusForbidden)
+			send(http.MethodPatch, one+"/status", other, hidden, http.StatusForbidden)
+			send(http.MethodPatch, root+"/status", other, hidden, http.StatusForbidden)
+			send(http.MethodPatch, root+"/status", owner, hidden, http.StatusOK)
+			listing.Version = "2.0.0"
+			send(http.MethodPost, "/publish", other, listing, http.StatusForbidden)
+			send(http.MethodPost, "/publish", token(auth.MethodGitHubAT, 0), listing, http.StatusForbidden)
+			send(http.MethodPost, "/publish", actions, listing, http.StatusOK)
+
+			// The grant uses the current capitalization. Keep the stored key exact.
+			grant := func(method auth.Method, permissions ...auth.Permission) string {
+				t.Helper()
+				response, err := mgr.GenerateTokenResponse(t.Context(), auth.JWTClaims{AuthMethod: method, Permissions: permissions})
+				require.NoError(t, err)
+				return response.RegistryToken
+			}
+			current := auth.Permission{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.Example/*", GitHubOwnerID: 202}
+			cased := grant(auth.MethodGitHubAT, current)
+			listing.Version = "3.0.0"
+			send(http.MethodPost, "/publish", grant(auth.MethodNone, current), listing, http.StatusForbidden)
+			editOnly := current
+			editOnly.Action = auth.PermissionActionEdit
+			send(http.MethodPost, "/publish", grant(auth.MethodGitHubAT, editOnly), listing, http.StatusForbidden)
+			noID := current
+			noID.GitHubOwnerID = 0
+			send(http.MethodPost, "/publish", grant(auth.MethodGitHubAT, noID), listing, http.StatusForbidden)
+			for _, pattern := range []string{"io.github.Example/Server", "io.github.Example/ser*", "io.github.Example.sub/*", "com.example/*", "*/*"} {
+				unrelated := current
+				unrelated.ResourcePattern = pattern
+				send(http.MethodPost, "/publish", grant(auth.MethodGitHubAT, unrelated), listing, http.StatusForbidden)
+			}
+			send(http.MethodPost, "/publish", cased, listing, http.StatusOK)
+			send(http.MethodPut, root+"/versions/3.0.0", cased, listing, http.StatusForbidden)
+			send(http.MethodPatch, root+"/versions/3.0.0/status", cased, hidden, http.StatusOK)
+			send(http.MethodPatch, root+"/status", cased, map[string]string{"status": "active"}, http.StatusOK)
+
+			listing.Name = "io.github.example/new"
+			send(http.MethodPost, "/publish", cased, listing, http.StatusForbidden)
+			listing.Name = "io.github.example/Server"
+			send(http.MethodPost, "/publish", cased, listing, http.StatusForbidden)
+			listing.Name = "io.github.Example/new"
+			send(http.MethodPost, "/publish", cased, listing, http.StatusOK)
+
+			// The same account can keep maintaining its existing server after a rename.
+			current.ResourcePattern = "io.github.renamed/*"
+			renamed := grant(auth.MethodGitHubOIDC, current)
+			listing.Name, listing.Version = "io.github.example/server", "4.0.0"
+			wrong := current
+			wrong.GitHubOwnerID = 303
+			send(http.MethodPost, "/publish", grant(auth.MethodGitHubAT, wrong), listing, http.StatusForbidden)
+			// A conflicting direct grant cannot be bypassed via a second permission.
+			direct := wrong
+			direct.ResourcePattern = "io.github.example/*"
+			send(http.MethodPost, "/publish", grant(auth.MethodGitHubAT, current, direct), listing, http.StatusForbidden)
+			send(http.MethodPost, "/publish", renamed, listing, http.StatusOK)
+			send(http.MethodPut, root+"/versions/4.0.0", renamed, listing, http.StatusForbidden)
+			send(http.MethodPatch, root+"/versions/4.0.0/status", renamed, hidden, http.StatusOK)
+			send(http.MethodPatch, root+"/status", renamed, map[string]string{"status": "active"}, http.StatusOK)
+			listing.Name = "io.github.example/another"
+			send(http.MethodPost, "/publish", renamed, listing, http.StatusForbidden)
+			listing.Name = "io.github.renamed/another"
+			send(http.MethodPost, "/publish", renamed, listing, http.StatusOK)
+
+			// Neither fallback overrides moderation.
+			_, err := svc.UpdateServerStatus(t.Context(), "io.github.example/server", "3.0.0",
+				&service.StatusChangeRequest{NewStatus: model.StatusDeleted, Moderator: true})
+			require.NoError(t, err)
+			send(http.MethodPatch, root+"/versions/3.0.0/status", cased, map[string]string{"status": "active"}, http.StatusForbidden)
+
+			send(http.MethodPatch, root+"/versions/3.0.0/status", renamed, map[string]string{"status": "active"}, http.StatusForbidden)
+
+			// The old login can be blocked even when absent from the current token.
+			require.NoError(t, db.SetNamespaceBlocked(t.Context(), "io.github.example", true))
+			listing.Name, listing.Version = "io.github.example/server", "5.0.0"
+			send(http.MethodPost, "/publish", renamed, listing, http.StatusForbidden)
+			send(http.MethodPatch, root+"/status", renamed, hidden, http.StatusForbidden)
+			send(http.MethodPost, "/publish", cased, listing, http.StatusForbidden)
+			send(http.MethodPatch, root+"/status", cased, hidden, http.StatusForbidden)
+			listing.Name = "io.github.Example/new"
+			send(http.MethodPost, "/publish", cased, listing, http.StatusForbidden)
+			listing.Name = "io.github.renamed/another"
+			send(http.MethodPost, "/publish", renamed, listing, http.StatusOK)
+		})
+	}
 }

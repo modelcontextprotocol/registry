@@ -2,16 +2,15 @@ package registries
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
 	"time"
 
+	apiv0 "github.com/modelcontextprotocol/registry/pkg/api/v0"
 	"github.com/modelcontextprotocol/registry/pkg/model"
 )
 
@@ -81,7 +80,7 @@ func ValidateNuGet(ctx context.Context, pkg model.Package, serverName string) er
 	// Fetch the service serviceIndex
 	serviceIndex, err := fetchAndCacheServiceIndex(ctx, client, pkg.RegistryBaseURL)
 	if err != nil {
-		return err
+		return failuref(model.RegistryTypeNuGet, apiv0.PackageRegistryUnavailable, "%w", err)
 	}
 
 	lowerID := strings.ToLower(pkg.Identifier)
@@ -94,16 +93,16 @@ func ValidateNuGet(ctx context.Context, pkg model.Package, serverName string) er
 
 	status, err := validateReadme(ctx, serverName, lowerID, lowerVersion, client, serviceIndex)
 	if err != nil {
-		return err
+		return failuref(model.RegistryTypeNuGet, apiv0.PackageRegistryUnavailable, "%w", err)
 	}
 
 	switch status {
 	case ValidReadme:
 		return nil
 	case InvalidReadme:
-		return fmt.Errorf("NuGet package '%s' ownership validation for version %s failed. The server name '%s' must appear as 'mcp-name: %s' in the package README. Add it to your README and publish a new package version", pkg.Identifier, pkg.Version, serverName, serverName)
+		return failuref(model.RegistryTypeNuGet, apiv0.PackageOwnershipFailed, "NuGet package '%s' ownership validation for version %s failed. The server name '%s' must appear as 'mcp-name: %s' in the package README. Add it to your README and publish a new package version", pkg.Identifier, pkg.Version, serverName, serverName)
 	case GluedReadme:
-		return fmt.Errorf("NuGet package '%s' ownership validation for version %s failed: found 'mcp-name: %s' in the README, but it is immediately followed by another character rather than a boundary. The token must be followed by a space, newline, an HTML tag, or a comment close ('-->') — put it on its own line and publish a new package version", pkg.Identifier, pkg.Version, serverName)
+		return failuref(model.RegistryTypeNuGet, apiv0.PackageOwnershipFailed, "NuGet package '%s' ownership validation for version %s failed: found 'mcp-name: %s' in the README, but it is immediately followed by another character rather than a boundary. The token must be followed by a space, newline, an HTML tag, or a comment close ('-->') — put it on its own line and publish a new package version", pkg.Identifier, pkg.Version, serverName)
 	case NoReadme:
 		// Continue to check if package exists
 	default:
@@ -112,16 +111,16 @@ func ValidateNuGet(ctx context.Context, pkg model.Package, serverName string) er
 
 	existenceState, err := validatePackageExists(ctx, lowerID, lowerVersion, client, serviceIndex)
 	if err != nil {
-		return err
+		return failuref(model.RegistryTypeNuGet, apiv0.PackageRegistryUnavailable, "%w", err)
 	}
 
 	switch existenceState {
 	case PackageIDNotFound:
-		return fmt.Errorf("NuGet package '%s' does not exist in the registry. If you recently published the package for the first time, wait for validation to complete", pkg.Identifier)
+		return failuref(model.RegistryTypeNuGet, apiv0.PackageInvalid, "NuGet package '%s' does not exist in the registry. If you recently published the package for the first time, wait for validation to complete", pkg.Identifier)
 	case PackageExistsVersionMissing:
-		return fmt.Errorf("NuGet package '%s' exists but version %s does not exist in the registry. If you recently published the version, wait for validation to complete", pkg.Identifier, pkg.Version)
+		return failuref(model.RegistryTypeNuGet, apiv0.PackageVersionNotFound, "NuGet package '%s' exists but version %s does not exist in the registry. If you recently published the version, wait for validation to complete", pkg.Identifier, pkg.Version)
 	case PackageAndVersionExist:
-		return fmt.Errorf("NuGet package '%s' ownership validation for version %s failed because it does not have an embedded README. Add one to your package and publish a new version", pkg.Identifier, pkg.Version)
+		return failuref(model.RegistryTypeNuGet, apiv0.PackageOwnershipFailed, "NuGet package '%s' ownership validation for version %s failed because it does not have an embedded README. Add one to your package and publish a new version", pkg.Identifier, pkg.Version)
 	default:
 		return fmt.Errorf("unexpected package existence state: %d", existenceState)
 	}
@@ -187,7 +186,7 @@ func fetchAndCacheServiceIndex(ctx context.Context, client *http.Client, baseURL
 	}
 
 	var index serviceIndex
-	if err := json.NewDecoder(resp.Body).Decode(&index); err != nil {
+	if err := decodePackageResponse(resp.Body, &index); err != nil {
 		return nil, fmt.Errorf("failed to parse NuGet service index: %w", err)
 	}
 
@@ -235,9 +234,12 @@ func validateReadme(ctx context.Context, serverName, lowerID, lowerVersion strin
 	}
 	defer resp.Body.Close()
 
+	if Throttled(resp) {
+		return InvalidReadme, fmt.Errorf("NuGet README request throttled, retry later")
+	}
 	if resp.StatusCode == http.StatusOK {
 		// Check README content
-		readmeBytes, err := io.ReadAll(resp.Body)
+		readmeBytes, err := readPackageResponse(resp.Body)
 		if err != nil {
 			return NoReadme, fmt.Errorf("failed to read NuGet README content: %w", err)
 		}
@@ -298,7 +300,7 @@ func validatePackageExists(ctx context.Context, lowerID, lowerVersion string, cl
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode == http.StatusNotFound {
+	if resp.StatusCode == http.StatusNotFound && !Throttled(resp) {
 		return PackageIDNotFound, nil // Package ID does not exist
 	}
 
@@ -307,7 +309,7 @@ func validatePackageExists(ctx context.Context, lowerID, lowerVersion string, cl
 	}
 
 	var contentIndex packageContentIndex
-	if err := json.NewDecoder(resp.Body).Decode(&contentIndex); err != nil {
+	if err := decodePackageResponse(resp.Body, &contentIndex); err != nil {
 		return PackageIDNotFound, fmt.Errorf("failed to parse NuGet package index: %w", err)
 	}
 

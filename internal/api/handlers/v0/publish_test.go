@@ -71,7 +71,7 @@ func TestPublishEndpoint(t *testing.T) {
 				AuthMethod:        auth.MethodGitHubAT,
 				AuthMethodSubject: "example",
 				Permissions: []auth.Permission{
-					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.example/*"},
+					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.example/*", GitHubOwnerID: 101},
 				},
 			},
 			setupRegistryService: func(_ service.RegistryService) {
@@ -193,7 +193,7 @@ func TestPublishEndpoint(t *testing.T) {
 			tokenClaims: &auth.JWTClaims{
 				AuthMethod: auth.MethodGitHubAT,
 				Permissions: []auth.Permission{
-					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.example/*"},
+					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.example/*", GitHubOwnerID: 101},
 				},
 			},
 			setupRegistryService: func(_ service.RegistryService) {

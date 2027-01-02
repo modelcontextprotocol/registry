@@ -1,7 +1,6 @@
 package auth
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -14,92 +13,12 @@ const (
 	oidcPublishPropertyClaim     = "repo_property_mcp_registry_publish"
 	oidcEnvironmentPropertyClaim = "repo_property_mcp_registry_environment"
 	oidcPublishDenyValue         = "none"
-	oidcJSONNull                 = "null"
 )
 
 // oidcServerNamePartRegex matches the server name component after "/" in
 // "<namespace>/<name>", matching internal/validators' namePartPattern and
 // forbidding wildcards or path separators.
 var oidcServerNamePartRegex = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*[a-zA-Z0-9]$`)
-
-// OIDCStringListClaim represents a GitHub OIDC repository custom property claim
-// whose JSON value may be a string (a single entry or comma-separated list) or
-// an array of strings (from a GitHub multi_select custom property).
-//
-// Present distinguishes an omitted claim (organization has not opted into
-// custom-property scoping) from a claim that is present with a null, empty, or
-// explicit deny value, which must fail closed.
-type OIDCStringListClaim struct {
-	Present bool
-	Values  []string
-}
-
-// IsZero reports whether the claim was absent so encoding/json with omitzero
-// leaves it out when marshaling unscoped test tokens.
-func (c OIDCStringListClaim) IsZero() bool {
-	return !c.Present
-}
-
-// MarshalJSON encodes the claim as a single JSON string when one value is
-// present, or a JSON array otherwise.
-func (c OIDCStringListClaim) MarshalJSON() ([]byte, error) {
-	if !c.Present {
-		return []byte(oidcJSONNull), nil
-	}
-	if len(c.Values) == 1 {
-		return json.Marshal(c.Values[0])
-	}
-	return json.Marshal(c.Values)
-}
-
-// UnmarshalJSON decodes a string, comma-separated string, string array, or
-// null into OIDCStringListClaim while recording presence.
-func (c *OIDCStringListClaim) UnmarshalJSON(data []byte) error {
-	c.Present = true
-	c.Values = nil
-
-	trimmed := bytes.TrimSpace(data)
-	if bytes.Equal(trimmed, []byte(oidcJSONNull)) {
-		return nil
-	}
-
-	if len(trimmed) > 0 && trimmed[0] == '"' {
-		var raw string
-		if err := json.Unmarshal(trimmed, &raw); err != nil {
-			return fmt.Errorf("invalid %s claim: %w", oidcPublishPropertyClaim, err)
-		}
-		raw = strings.TrimSpace(raw)
-		if raw == "" {
-			return nil
-		}
-		parts := strings.Split(raw, ",")
-		values := make([]string, 0, len(parts))
-		for _, part := range parts {
-			values = append(values, strings.TrimSpace(part))
-		}
-		c.Values = values
-		return nil
-	}
-
-	if len(trimmed) > 0 && trimmed[0] == '[' {
-		var rawItems []json.RawMessage
-		if err := json.Unmarshal(trimmed, &rawItems); err != nil {
-			return fmt.Errorf("invalid %s claim: %w", oidcPublishPropertyClaim, err)
-		}
-		values := make([]string, 0, len(rawItems))
-		for _, rawItem := range rawItems {
-			var item string
-			if bytes.Equal(bytes.TrimSpace(rawItem), []byte(oidcJSONNull)) || json.Unmarshal(rawItem, &item) != nil {
-				return fmt.Errorf("%s array elements must be strings", oidcPublishPropertyClaim)
-			}
-			values = append(values, strings.TrimSpace(item))
-		}
-		c.Values = values
-		return nil
-	}
-
-	return fmt.Errorf("%s must be a string or array of strings", oidcPublishPropertyClaim)
-}
 
 func validateOIDCEnvironment(claims *GitHubOIDCClaims) error {
 	requiredEnv := claims.RepoPropertyMCPRegistryEnvironment
@@ -115,20 +34,21 @@ func validateOIDCEnvironment(claims *GitHubOIDCClaims) error {
 	return nil
 }
 
-func buildScopedOIDCPermissions(owner string, values []string) ([]auth.Permission, error) {
-	if !isValidGitHubName(owner) {
-		return nil, fmt.Errorf("invalid repository owner %q", owner)
+func buildScopedOIDCPermissions(owner string, ownerID int64, raw json.RawMessage) ([]auth.Permission, error) {
+	// GitHub serializes multi-select properties as comma-separated strings.
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return nil, fmt.Errorf("%s must be a string", oidcPublishPropertyClaim)
 	}
-	if len(values) == 0 {
-		return nil, fmt.Errorf("repository is not authorized to publish via OIDC: %s is empty", oidcPublishPropertyClaim)
-	}
-	if len(values) == 1 && strings.EqualFold(values[0], oidcPublishDenyValue) {
+	if strings.EqualFold(strings.TrimSpace(value), oidcPublishDenyValue) {
 		return nil, fmt.Errorf("repository is not authorized to publish via OIDC: %s is set to %q", oidcPublishPropertyClaim, oidcPublishDenyValue)
 	}
 
+	values := strings.Split(value, ",")
 	permissions := make([]auth.Permission, 0, len(values))
 	seen := make(map[string]struct{}, len(values))
-	for _, serverName := range values {
+	for _, name := range values {
+		serverName := strings.TrimSpace(name)
 		if err := validateScopedServerName(owner, serverName); err != nil {
 			return nil, err
 		}
@@ -139,6 +59,7 @@ func buildScopedOIDCPermissions(owner string, values []string) ([]auth.Permissio
 		permissions = append(permissions, auth.Permission{
 			Action:          auth.PermissionActionPublish,
 			ResourcePattern: serverName,
+			GitHubOwnerID:   ownerID,
 		})
 	}
 	return permissions, nil

@@ -31,6 +31,7 @@ var (
 	// Classic and fine-grained personal access tokens
 	githubPersonalAccessToken = regexp.MustCompile(`^(ghp|github_pat)_[a-zA-Z0-9_]+$`)
 
+	errPATDisabled      = errors.New("GitHub personal access tokens are disabled")
 	errTokenNotAccepted = errors.New("the GitHub token is not accepted")
 	errTokenCheckFailed = errors.New("failed to check the GitHub token")
 )
@@ -73,7 +74,7 @@ func (h *GitHubHandler) SetBaseURL(baseURL string) {
 func RegisterGitHubATEndpoint(api huma.API, pathPrefix string, cfg *config.Config, manager *auth.JWTManager) {
 	handler := NewGitHubHandler(cfg, manager)
 	if cfg.GithubClientID == "" || cfg.GithubClientSecret == "" {
-		log.Printf("github-at: no GitHub client ID or secret, so only personal access tokens are accepted")
+		log.Print("github-at: no GitHub client ID or secret, so GitHub OAuth sign-in is unavailable")
 	}
 
 	// GitHub token exchange endpoint
@@ -87,6 +88,14 @@ func RegisterGitHubATEndpoint(api huma.API, pathPrefix string, cfg *config.Confi
 	}, func(ctx context.Context, input *GitHubTokenExchangeInput) (*v0.Response[auth.TokenResponse], error) {
 		response, err := handler.ExchangeToken(ctx, input.Body.GitHubToken)
 		if err != nil {
+			if cfg.DisableGitHubPAT {
+				switch {
+				case errors.Is(err, errTokenCheckFailed):
+					return nil, huma.Error503ServiceUnavailable("GitHub OAuth verification is unavailable. Try again later.")
+				case errors.Is(err, errTokenNotAccepted), errors.Is(err, errPATDisabled):
+					return nil, huma.Error401Unauthorized("This registry requires GitHub OAuth for this login. Use mcp-publisher login github without --token or MCP_GITHUB_TOKEN.")
+				}
+			}
 			return nil, tokenExchangeError(err)
 		}
 
@@ -123,6 +132,11 @@ func (h *GitHubHandler) ExchangeToken(ctx context.Context, githubToken string) (
 		return nil, errTokenNotAccepted
 	}
 
+	// Enforce the operator policy before contacting GitHub.
+	if h.config.DisableGitHubPAT && githubPersonalAccessToken.MatchString(githubToken) {
+		return nil, errPATDisabled
+	}
+
 	// Get GitHub user information
 	user, err := h.getGitHubUser(ctx, githubToken)
 	if err != nil {
@@ -142,7 +156,7 @@ func (h *GitHubHandler) ExchangeToken(ctx context.Context, githubToken string) (
 	}
 
 	// Build permissions based on user and organizations
-	permissions := h.buildPermissions(user.Login, orgs)
+	permissions := h.buildPermissions(*user, orgs)
 
 	// Create JWT claims with GitHub user info
 	claims := auth.JWTClaims{
@@ -389,18 +403,19 @@ func (h *GitHubHandler) fetchOrgMembershipsPage(ctx context.Context, token strin
 }
 
 // buildPermissions builds permissions based on GitHub user and their organizations
-func (h *GitHubHandler) buildPermissions(username string, orgs []GitHubUserOrOrg) []auth.Permission {
+func (h *GitHubHandler) buildPermissions(user GitHubUserOrOrg, orgs []GitHubUserOrOrg) []auth.Permission {
 	// Assert the username matches the expected regex, to harden against people doing
 	// weird things in names. The username is the caller's own identity, so if it is
 	// invalid we grant nothing.
-	if !isValidGitHubName(username) {
+	if user.ID <= 0 || !isValidGitHubName(user.Login) {
 		return nil
 	}
 
 	// Add permission for user's own namespace
 	permissions := []auth.Permission{{
 		Action:          auth.PermissionActionPublish,
-		ResourcePattern: fmt.Sprintf("io.github.%s/*", username),
+		ResourcePattern: fmt.Sprintf("io.github.%s/*", user.Login),
+		GitHubOwnerID:   int64(user.ID),
 	}}
 
 	// Add permissions for each organization the user administers (Owner role). Skip
@@ -408,12 +423,13 @@ func (h *GitHubHandler) buildPermissions(username string, orgs []GitHubUserOrOrg
 	// unexpected org name can't strip the caller's personal namespace or their other
 	// (valid) org grants.
 	for _, org := range orgs {
-		if !isValidGitHubName(org.Login) {
+		if org.ID <= 0 || !isValidGitHubName(org.Login) {
 			continue
 		}
 		permissions = append(permissions, auth.Permission{
 			Action:          auth.PermissionActionPublish,
 			ResourcePattern: fmt.Sprintf("io.github.%s/*", org.Login),
+			GitHubOwnerID:   int64(org.ID),
 		})
 	}
 

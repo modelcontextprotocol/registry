@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"time"
 )
 
 // StatusUpdateRequest represents the request body for status update endpoints
@@ -49,7 +50,10 @@ type SingleServerResponse struct {
 
 // ServerListResponse represents the response from the versions list endpoint
 type ServerListResponse struct {
-	Servers []SingleServerResponse `json:"servers"`
+	Servers  []SingleServerResponse `json:"servers"`
+	Metadata struct {
+		NextCursor string `json:"nextCursor"`
+	} `json:"metadata"`
 }
 
 func StatusCommand(args []string) error {
@@ -327,47 +331,67 @@ func fetchAllVersionsStatus(registryURL, serverName, token string) ([]VersionInf
 		registryURL += "/"
 	}
 
-	encodedServerName := url.PathEscape(serverName)
-	fetchURL := registryURL + "v0/servers/" + encodedServerName + "/versions?include_deleted=true"
+	endpoint := registryURL + "v0/servers/" + url.PathEscape(serverName) + "/versions?include_deleted=true&limit=100"
+	client := &http.Client{Timeout: 30 * time.Second}
+	seenCursors := make(map[string]bool)
+	seenVersions := make(map[string]bool)
+	var versions []VersionInfo
+	cursor := ""
+	for {
+		pageURL := endpoint
+		if cursor != "" {
+			pageURL += "&cursor=" + url.QueryEscape(cursor)
+		}
+		page, err := fetchVersionStatusPage(client, pageURL, token)
+		if err != nil {
+			return nil, err
+		}
+		// During a rolling upgrade an older replica can ignore the cursor
+		// and return the entire history. Do not preview duplicate entries.
+		for _, s := range page.Servers {
+			if s.Server.Version == "" || seenVersions[s.Server.Version] {
+				return nil, errors.New("inconsistent version history from registry, retry the status change")
+			}
+			seenVersions[s.Server.Version] = true
+			status := "unknown"
+			if s.Meta.Official != nil {
+				status = s.Meta.Official.Status
+			}
+			versions = append(versions, VersionInfo{Version: s.Server.Version, Status: status})
+		}
+		cursor = page.Metadata.NextCursor
+		if cursor == "" {
+			return versions, nil
+		}
+		// Never confirm a bulk change against an incomplete version inventory.
+		if seenCursors[cursor] || len(page.Servers) == 0 || len(versions) >= 10000 {
+			return nil, errors.New("incomplete version history from registry")
+		}
+		seenCursors[cursor] = true
+	}
+}
 
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, fetchURL, nil)
+func fetchVersionStatusPage(client *http.Client, pageURL, token string) (*ServerListResponse, error) {
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, pageURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("error creating request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-
-	client := &http.Client{}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("error sending request: %w", err)
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("error reading response: %w", err)
-	}
-
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("server returned status %d: %s", resp.StatusCode, body)
+		return nil, fmt.Errorf("server returned status %d fetching versions", resp.StatusCode)
 	}
-
-	var response ServerListResponse
-	if err := json.Unmarshal(body, &response); err != nil {
+	var page ServerListResponse
+	if err := json.NewDecoder(resp.Body).Decode(&page); err != nil {
 		return nil, fmt.Errorf("error parsing response: %w", err)
 	}
-
-	var versions []VersionInfo
-	for _, s := range response.Servers {
-		status := "unknown"
-		if s.Meta.Official != nil {
-			status = s.Meta.Official.Status
-		}
-		versions = append(versions, VersionInfo{
-			Version: s.Server.Version,
-			Status:  status,
-		})
+	if page.Servers == nil {
+		return nil, errors.New("missing version history from registry")
 	}
-
-	return versions, nil
+	return &page, nil
 }

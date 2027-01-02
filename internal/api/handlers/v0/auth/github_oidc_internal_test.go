@@ -80,7 +80,8 @@ func (k testSigningKey) token(t *testing.T) string {
 			Audience:  jwt.ClaimStrings{testOIDCAudience},
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(10 * time.Minute)),
 		},
-		RepositoryOwner: "octo-org",
+		RepositoryOwnerID: "12345",
+		RepositoryOwner:   "octo-org",
 	}
 	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
 	tok.Header["kid"] = k.kid

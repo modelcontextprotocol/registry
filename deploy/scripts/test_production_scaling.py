@@ -39,6 +39,22 @@ class ProductionScalingTransitions(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_transition("enabled", deployment, pods, hpas)
 
+    def test_pinned_release_requires_the_registered_tag_and_digest(self):
+        ref = "ghcr.io/modelcontextprotocol/registry:1.8.25"
+        digest = "sha256:" + "a" * 64
+        deployment, pods, hpas = resources(bounded=True)
+        for spec in (deployment["spec"]["template"]["spec"], *(p["spec"] for p in pods)):
+            spec["containers"][0]["image"] = ref + "@" + digest
+        check_transition("enabled", deployment, pods, hpas, image_digests={ref: digest})
+        for pins in ({}, {ref: "sha256:" + "b" * 64}, {ref.replace("1.8.25", "1.8.26"): digest}):
+            with self.subTest(pins=pins), self.assertRaises(ValueError):
+                check_transition("enabled", deployment, pods, hpas, image_digests=pins)
+        for image_ref, image_digest in ((ref, "sha256:abc"), (ref.replace("1.8.25", "1.8.6"), digest),
+                                        (ref.replace("ghcr.io", "ghcrXio"), digest)):
+            pods[0]["spec"]["containers"][0]["image"] = image_ref + "@" + image_digest
+            with self.subTest(image_ref=image_ref, image_digest=image_digest), self.assertRaises(ValueError):
+                check_transition("enabled", deployment, pods, hpas, image_digests={ref: digest, image_ref: image_digest})
+
     def test_rollback_requires_two_settled_apps_and_no_hpa(self):
         check_transition("prepare", *resources(4, bounded=True, hpa=True))
         for count, hpa in ((4, True), (2, True), (4, False)):

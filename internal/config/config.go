@@ -36,10 +36,13 @@ type Config struct {
 	DatabaseMaxConnections int32  `env:"DATABASE_MAX_CONNECTIONS" envDefault:"60"`
 	DatabaseMinConnections int32  `env:"DATABASE_MIN_CONNECTIONS" envDefault:"10"`
 	PreparedListingJSON    bool   `env:"PREPARED_LISTING_JSON" envDefault:"false"`
+	EnableAICatalog        bool   `env:"ENABLE_AI_CATALOG" envDefault:"false"`
+	AICatalogBucket        string `env:"AI_CATALOG_BUCKET"`
 	SeedFrom               string `env:"SEED_FROM" envDefault:""`
 	Version                string `env:"VERSION" envDefault:"dev"`
 	GithubClientID         string `env:"GITHUB_CLIENT_ID" envDefault:""`
 	GithubClientSecret     string `env:"GITHUB_CLIENT_SECRET" envDefault:""`
+	DisableGitHubPAT       bool   `env:"DISABLE_GITHUB_PAT" envDefault:"false"`
 	// GitHubAdminTeam is the GitHub team, as org/team, whose members can sign
 	// in as registry admins. Unset turns GitHub admin sign-in off.
 	// It needs a GitHub app of its own, not the one for publishing.
@@ -53,14 +56,27 @@ type Config struct {
 
 	// Malware checks against OSV.dev. MalwareCheckMode applies on publish and
 	// edit, and only where EnableRegistryValidation is on.
-	MalwareCheckMode        string `env:"MALWARE_CHECK_MODE" envDefault:"report"`
-	OSVAPIURL               string `env:"OSV_API_URL" envDefault:"https://api.osv.dev"`
-	MalwareSweepRegistryURL string `env:"MALWARE_SWEEP_REGISTRY_URL" envDefault:"https://registry.modelcontextprotocol.io"`
+	MalwareCheckMode        string   `env:"MALWARE_CHECK_MODE" envDefault:"report"`
+	OSVAPIURL               string   `env:"OSV_API_URL" envDefault:"https://api.osv.dev"`
+	SweepManual             []string `env:"SWEEP_MANUAL"`
+	SweepPaused             bool     `env:"SWEEP_PAUSED"`
+	SweepMaxHolds           int      `env:"SWEEP_MAX_HOLDS" envDefault:"20"`
+	SweepMaxEdits           int      `env:"SWEEP_MAX_EDITS" envDefault:"100"`
+	SweepOAuthGrantsFile    string   `env:"SWEEP_OAUTH_GRANTS_FILE"`
+	SweepSigningKey         string   `env:"SWEEP_SIGNING_KEY"`
+	MalwareSweepRegistryURL string   `env:"MALWARE_SWEEP_REGISTRY_URL" envDefault:"https://registry.modelcontextprotocol.io"`
 	// MalwareSweepMissingPackages has the sweep also ask each package's own
 	// registry whether the package still exists.
-	MalwareSweepMissingPackages bool `env:"MALWARE_SWEEP_MISSING_PACKAGES" envDefault:"true"`
+	MalwareSweepMissingPackages bool   `env:"MALWARE_SWEEP_MISSING_PACKAGES" envDefault:"true"`
+	MalwareSweepLimits          string `env:"MALWARE_SWEEP_LIMITS"`
+	// Coverage requires a signed full sweep. It cannot change enforcement.
+	MalwareSweepCoveragePreview bool `env:"MALWARE_SWEEP_COVERAGE_PREVIEW" envDefault:"true"`
 
 	GitHubOIDCAudience string `env:"GITHUB_OIDC_AUDIENCE" envDefault:""`
+
+	// Domain authentication uses the external base URL, independent of OIDC.
+	DomainAuthURL            string `env:"DOMAIN_AUTH_URL"`
+	RequireBoundDomainProofs bool   `env:"REQUIRE_BOUND_DOMAIN_PROOFS" envDefault:"false"`
 
 	// OIDC Configuration
 	OIDCEnabled      bool   `env:"OIDC_ENABLED" envDefault:"false"`

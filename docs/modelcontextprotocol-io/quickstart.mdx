@@ -159,6 +159,7 @@ Commands:
   init          Create a server.json file template
   login         Authenticate with the registry
   logout        Clear saved authentication
+  wait-for-npm  Wait for public npm versions before login
   publish       Publish server.json to the registry
   status        Update the status of a server version
   validate      Validate server.json without publishing
@@ -255,9 +256,15 @@ The `name` property in `server.json` **must** match the `mcpName` property in `p
 
 ## Step 5: Authenticate with the MCP Registry
 
-For this tutorial, we will authenticate with the MCP Registry using GitHub-based authentication.
+If you just published to npm, wait for the exact versions in `server.json` to become public **before logging in**. This keeps your Registry token fresh for publishing. If your server has no npm packages, go straight to login.
 
-Run the `mcp-publisher login` command to initiate authentication:
+```bash
+mcp-publisher wait-for-npm server.json
+```
+
+The command waits up to ten minutes in total. If it times out, check the package names and versions in `server.json` and confirm the releases are public on npm.
+
+Now log in to the MCP Registry with GitHub.
 
 ```bash
 mcp-publisher login github

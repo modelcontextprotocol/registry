@@ -49,7 +49,8 @@ func TestGitHubOIDCHandler_ExchangeToken(t *testing.T) {
 							ExpiresAt: jwt.NewNumericDate(time.Now().Add(1 * time.Hour)),
 							Audience:  jwt.ClaimStrings{"mcp-registry"},
 						},
-						RepositoryOwner: "octo-org",
+						RepositoryOwnerID: "12345",
+						RepositoryOwner:   "octo-org",
 					}, nil
 				},
 			},
@@ -76,7 +77,8 @@ func TestGitHubOIDCHandler_ExchangeToken(t *testing.T) {
 							ExpiresAt: jwt.NewNumericDate(time.Now().Add(1 * time.Hour)),
 							Audience:  jwt.ClaimStrings{"mcp-registry"},
 						},
-						RepositoryOwner: "invalid@name", // invalid character
+						RepositoryOwnerID: "12345",
+						RepositoryOwner:   "invalid@name", // invalid character
 					}, nil
 				},
 			},
@@ -156,7 +158,8 @@ func TestGitHubOIDCHandler_AudienceBinding(t *testing.T) {
 						ExpiresAt: jwt.NewNumericDate(time.Now().Add(1 * time.Hour)),
 						Audience:  jwt.ClaimStrings{audience},
 					},
-					RepositoryOwner: "octo-org",
+					RepositoryOwnerID: "12345",
+					RepositoryOwner:   "octo-org",
 				}, nil
 			},
 		})
@@ -181,7 +184,8 @@ func TestGitHubOIDCHandler_AudienceBinding(t *testing.T) {
 				if expected != tokenAudience {
 					return nil, fmt.Errorf("invalid audience: expected %s, got [%s]", expected, tokenAudience)
 				}
-				return &auth.GitHubOIDCClaims{RepositoryOwner: "octo-org"}, nil
+				return &auth.GitHubOIDCClaims{RepositoryOwnerID: "12345",
+					RepositoryOwner: "octo-org"}, nil
 			},
 		})
 
@@ -211,10 +215,12 @@ func TestBuildPermissionsFromOIDC(t *testing.T) {
 					ExpiresAt: jwt.NewNumericDate(time.Now().Add(1 * time.Hour)),
 					Audience:  jwt.ClaimStrings{"mcp-registry"},
 				},
-				RepositoryOwner: "octo-org",
+				RepositoryOwnerID: "12345",
+				RepositoryOwner:   "octo-org",
 			},
 			expectedPerms: []internalauth.Permission{
 				{
+					GitHubOwnerID:   12345,
 					Action:          internalauth.PermissionActionPublish,
 					ResourcePattern: "io.github.octo-org/*",
 				},
@@ -228,7 +234,8 @@ func TestBuildPermissionsFromOIDC(t *testing.T) {
 					ExpiresAt: jwt.NewNumericDate(time.Now().Add(1 * time.Hour)),
 					Audience:  jwt.ClaimStrings{"mcp-registry"},
 				},
-				RepositoryOwner: "invalid@name", // contains invalid character
+				RepositoryOwnerID: "12345",
+				RepositoryOwner:   "invalid@name", // contains invalid character
 			},
 			expectedPerms: nil, // No permissions for invalid names
 		},
@@ -240,10 +247,12 @@ func TestBuildPermissionsFromOIDC(t *testing.T) {
 					ExpiresAt: jwt.NewNumericDate(time.Now().Add(1 * time.Hour)),
 					Audience:  jwt.ClaimStrings{"mcp-registry"},
 				},
-				RepositoryOwner: "username",
+				RepositoryOwnerID: "12345",
+				RepositoryOwner:   "username",
 			},
 			expectedPerms: []internalauth.Permission{
 				{
+					GitHubOwnerID:   12345,
 					Action:          internalauth.PermissionActionPublish,
 					ResourcePattern: "io.github.username/*",
 				},

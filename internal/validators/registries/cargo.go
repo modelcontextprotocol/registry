@@ -2,14 +2,13 @@ package registries
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"time"
 
+	apiv0 "github.com/modelcontextprotocol/registry/pkg/api/v0"
 	"github.com/modelcontextprotocol/registry/pkg/model"
 )
 
@@ -26,10 +25,6 @@ const cargoUserAgent = "MCP-Registry-Validator/1.0 (https://registry.modelcontex
 
 // cargoStaticHost is the CDN host crates.io serves rendered READMEs from.
 const cargoStaticHost = "static.crates.io"
-
-// maxCargoReadmeBytes caps how much of a rendered README we buffer, so a hostile
-// or oversized response cannot exhaust validator memory.
-const maxCargoReadmeBytes = 5 << 20 // 5 MiB
 
 // CargoReadmeMetaResponse is the structure returned by the crates.io readme metadata endpoint.
 //
@@ -183,6 +178,9 @@ func probeCargoVersion(ctx context.Context, client *http.Client, baseURL, identi
 		return cargoVersionTransient
 	}
 	defer resp.Body.Close()
+	if Throttled(resp) {
+		return cargoVersionTransient
+	}
 
 	switch {
 	case resp.StatusCode == http.StatusOK:
@@ -202,9 +200,9 @@ func probeCargoVersion(ctx context.Context, client *http.Client, baseURL, identi
 func cargoMetadataStatusError(identifier string, status int) error {
 	switch {
 	case status == http.StatusTooManyRequests:
-		return fmt.Errorf("crates.io rate-limited the metadata request for cargo package '%s' (status: 429) — likely transient, retry later", identifier)
+		return failuref(model.RegistryTypeCargo, apiv0.PackageRegistryUnavailable, "crates.io rate-limited the metadata request for cargo package '%s' (status: 429) — likely transient, retry later", identifier)
 	case status >= 500 && status < 600:
-		return fmt.Errorf("crates.io upstream error fetching metadata for cargo package '%s' (status: %d) — likely transient, retry later", identifier, status)
+		return failuref(model.RegistryTypeCargo, apiv0.PackageRegistryUnavailable, "crates.io upstream error fetching metadata for cargo package '%s' (status: %d) — likely transient, retry later", identifier, status)
 	default:
 		return fmt.Errorf("cargo package '%s' metadata fetch failed (status: %d)", identifier, status)
 	}
@@ -217,9 +215,9 @@ func cargoMetadataStatusError(identifier string, status int) error {
 func cargoReadmeStatusError(ctx context.Context, client *http.Client, pkg model.Package, serverName string, status int) error {
 	switch {
 	case status == http.StatusTooManyRequests:
-		return fmt.Errorf("crates.io rate-limited the README fetch for cargo package '%s' version '%s' (status: 429) — likely transient, retry later", pkg.Identifier, pkg.Version)
+		return failuref(model.RegistryTypeCargo, apiv0.PackageRegistryUnavailable, "crates.io rate-limited the README fetch for cargo package '%s' version '%s' (status: 429) — likely transient, retry later", pkg.Identifier, pkg.Version)
 	case status >= 500 && status < 600:
-		return fmt.Errorf("crates.io upstream error fetching README for cargo package '%s' version '%s' (status: %d) — likely transient, retry later", pkg.Identifier, pkg.Version, status)
+		return failuref(model.RegistryTypeCargo, apiv0.PackageRegistryUnavailable, "crates.io upstream error fetching README for cargo package '%s' version '%s' (status: %d) — likely transient, retry later", pkg.Identifier, pkg.Version, status)
 	case status == http.StatusForbidden, status == http.StatusNotFound:
 		return cargoReadmeUnavailableError(ctx, client, pkg, serverName, status)
 	default:
@@ -240,14 +238,14 @@ func cargoReadmeUnavailableError(ctx context.Context, client *http.Client, pkg m
 		// transient CDN/WAF block), so don't flatly assert "no README".
 		return fmt.Errorf("cargo package '%s' version '%s' exists on crates.io, but its rendered README could not be retrieved (status: %d). If it has no README, add one containing 'mcp-name: %s' and publish a new version", pkg.Identifier, pkg.Version, status, serverName)
 	case cargoVersionMissing:
-		return fmt.Errorf("cargo package '%s' version '%s' not found on crates.io", pkg.Identifier, pkg.Version)
+		return failuref(model.RegistryTypeCargo, apiv0.PackageInvalid, "cargo package '%s' version '%s' not found on crates.io", pkg.Identifier, pkg.Version)
 	case cargoVersionTransient:
-		return fmt.Errorf("crates.io could not confirm cargo package '%s' version '%s' (README status: %d, version check inconclusive) — likely transient, retry later", pkg.Identifier, pkg.Version, status)
+		return failuref(model.RegistryTypeCargo, apiv0.PackageRegistryUnavailable, "crates.io could not confirm cargo package '%s' version '%s' (README status: %d, version check inconclusive) — likely transient, retry later", pkg.Identifier, pkg.Version, status)
 	case cargoVersionUnknown:
 		// Probe returned an unclassifiable status — fall through to the
 		// best-effort message below.
 	}
-	return fmt.Errorf("cargo package '%s' version '%s' not found on crates.io (status: %d)", pkg.Identifier, pkg.Version, status)
+	return failuref(model.RegistryTypeCargo, apiv0.PackageInvalid, "cargo package '%s' version '%s' not found on crates.io (status: %d)", pkg.Identifier, pkg.Version, status)
 }
 
 // validateCargoREADME performs the two-call README fetch and the mcp-name token
@@ -273,17 +271,20 @@ func validateCargoREADME(ctx context.Context, pkg model.Package, serverName stri
 
 	metaResp, err := client.Do(metaReq)
 	if err != nil {
-		return fmt.Errorf("failed to fetch package metadata from crates.io: %w", err)
+		return failuref(model.RegistryTypeCargo, apiv0.PackageRegistryUnavailable, "failed to fetch package metadata from crates.io: %w", err)
 	}
 	defer metaResp.Body.Close()
+	if metaResp.StatusCode != http.StatusTooManyRequests && Throttled(metaResp) {
+		return failuref(model.RegistryTypeCargo, apiv0.PackageRegistryUnavailable, "request throttled by package registry, retry later")
+	}
 
 	if metaResp.StatusCode != http.StatusOK {
 		return cargoMetadataStatusError(pkg.Identifier, metaResp.StatusCode)
 	}
 
 	var meta CargoReadmeMetaResponse
-	if err := json.NewDecoder(metaResp.Body).Decode(&meta); err != nil {
-		return fmt.Errorf("failed to parse crates.io readme metadata: %w", err)
+	if err := decodePackageResponse(metaResp.Body, &meta); err != nil {
+		return failuref(model.RegistryTypeCargo, apiv0.PackageRegistryUnavailable, "failed to parse crates.io readme metadata: %w", err)
 	}
 	if meta.URL == "" {
 		return fmt.Errorf("cargo package '%s' metadata response missing 'url' field", pkg.Identifier)
@@ -310,17 +311,20 @@ func validateCargoREADME(ctx context.Context, pkg model.Package, serverName stri
 
 	readmeResp, err := client.Do(readmeReq)
 	if err != nil {
-		return fmt.Errorf("failed to fetch rendered README from crates.io: %w", err)
+		return failuref(model.RegistryTypeCargo, apiv0.PackageRegistryUnavailable, "failed to fetch rendered README from crates.io: %w", err)
 	}
 	defer readmeResp.Body.Close()
+	if readmeResp.StatusCode != http.StatusTooManyRequests && Throttled(readmeResp) {
+		return failuref(model.RegistryTypeCargo, apiv0.PackageRegistryUnavailable, "request throttled by package registry, retry later")
+	}
 
 	if readmeResp.StatusCode != http.StatusOK {
 		return cargoReadmeStatusError(ctx, client, pkg, serverName, readmeResp.StatusCode)
 	}
 
-	body, err := io.ReadAll(io.LimitReader(readmeResp.Body, maxCargoReadmeBytes))
+	body, err := readPackageResponse(readmeResp.Body)
 	if err != nil {
-		return fmt.Errorf("failed to read rendered README: %w", err)
+		return failuref(model.RegistryTypeCargo, apiv0.PackageRegistryUnavailable, "failed to read rendered README: %w", err)
 	}
 
 	// Search for the mcp-name: <server-name> ownership token. The token contains no
@@ -334,8 +338,8 @@ func validateCargoREADME(ctx context.Context, pkg model.Package, serverName stri
 	// If the token IS present but glued to a trailing character, explain that
 	// rather than telling the publisher to add a token they can already see.
 	if trailing, glued := mcpNameTokenGluedTrailing(string(body), serverName); glued {
-		return fmt.Errorf("cargo package '%s' ownership validation failed: found 'mcp-name: %s' in the README, but it is immediately followed by %q rather than a boundary. The token must be followed by a space, newline, or an HTML tag — put it on its own line and publish a new version", pkg.Identifier, serverName, trailing)
+		return failuref(model.RegistryTypeCargo, apiv0.PackageOwnershipFailed, "cargo package '%s' ownership validation failed: found 'mcp-name: %s' in the README, but it is immediately followed by %q rather than a boundary. The token must be followed by a space, newline, or an HTML tag — put it on its own line and publish a new version", pkg.Identifier, serverName, trailing)
 	}
 
-	return fmt.Errorf("cargo package '%s' ownership validation failed. The server name '%s' must appear as 'mcp-name: %s' in the package README", pkg.Identifier, serverName, serverName)
+	return failuref(model.RegistryTypeCargo, apiv0.PackageOwnershipFailed, "cargo package '%s' ownership validation failed. The server name '%s' must appear as 'mcp-name: %s' in the package README", pkg.Identifier, serverName, serverName)
 }

@@ -39,6 +39,14 @@ type VersionMetadata struct {
 	PublishedAt time.Time
 }
 
+// RestoreCandidate is a withdrawn version. Server is loaded only for validation.
+type RestoreCandidate struct {
+	Version   string
+	UpdatedAt time.Time
+	Held      bool
+	Server    *apiv0.ServerJSON
+}
+
 // Database defines the interface for database operations
 type Database interface {
 	// CreateServer inserts a new server version with official metadata
@@ -55,8 +63,11 @@ type Database interface {
 	GetServerByName(ctx context.Context, tx pgx.Tx, serverName string, includeDeleted bool) (*apiv0.ServerResponse, error)
 	// GetServerByNameAndVersion retrieve specific version of a server by server name and version
 	GetServerByNameAndVersion(ctx context.Context, tx pgx.Tx, serverName string, version string, includeDeleted bool) (*apiv0.ServerResponse, error)
+	// ListServerVersions returns one page of version history, newest first.
+	ListServerVersions(ctx context.Context, tx pgx.Tx, serverName string, includeDeleted bool, cursor string, limit int) ([]*apiv0.ServerResponse, string, error)
 	// GetAllVersionsByServerName retrieve all versions of a server by server name
 	GetAllVersionsByServerName(ctx context.Context, tx pgx.Tx, serverName string, includeDeleted bool) ([]*apiv0.ServerResponse, error)
+	ListRestoreCandidates(ctx context.Context, tx pgx.Tx, name string, version *string, withContent bool) ([]RestoreCandidate, error)
 	ListVersionMetadata(ctx context.Context, tx pgx.Tx, serverName string) ([]VersionMetadata, error)
 	// GetCurrentLatestVersion retrieve the current latest version of a server by server name
 	GetCurrentLatestVersion(ctx context.Context, tx pgx.Tx, serverName string) (*apiv0.ServerResponse, error)
@@ -70,6 +81,8 @@ type Database interface {
 	// versions of the same server. Passing an empty version clears is_latest for all rows.
 	// Callers must hold the per-server publish lock to avoid races.
 	SetLatestVersion(ctx context.Context, tx pgx.Tx, serverName, version string) error
+	// GitHubServerOwnerID returns the ID allowed to maintain an existing server, or zero.
+	GitHubServerOwnerID(ctx context.Context, serverName string) (int64, error)
 	// AcquirePublishLock acquires an exclusive advisory lock for publishing a server
 	// This prevents race conditions when multiple versions are published concurrently
 	AcquirePublishLock(ctx context.Context, tx pgx.Tx, serverName string) error

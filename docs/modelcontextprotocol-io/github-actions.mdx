@@ -16,6 +16,20 @@ bundle before extracting it. When upgrading, update `MCP_PUBLISHER_VERSION` to
 the intended release tag deliberately; do not switch back to the mutable
 `releases/latest` URL.
 
+The wait step checks each public npm name and version in `server.json`. Set
+those fields to the releases you intend to publish. The server version and
+the npm package versions can differ. The ten-minute limit covers all packages.
+Login happens afterward so waiting does not consume the registry token's lifetime.
+
+The examples use a Node.js wait step because the pinned CLI (v1.8.28) predates
+`wait-for-npm`. If your pinned CLI includes the command (for example, v1.8.59),
+replace the entire wait step with this one before the login step.
+
+```yaml
+- name: Wait for the npm versions in server.json
+  run: ./mcp-publisher wait-for-npm --timeout=10m server.json
+```
+
 <CodeGroup>
 
 ```yaml OIDC authentication (recommended)
@@ -32,7 +46,7 @@ jobs:
       id-token: write # Required for OIDC authentication
       contents: read
     env:
-      MCP_PUBLISHER_VERSION: v1.8.1
+      MCP_PUBLISHER_VERSION: v1.8.28
 
     steps:
       - name: Checkout code
@@ -82,14 +96,44 @@ jobs:
           tar xzf "$archive" mcp-publisher
           rm -f "$archive" "$archive.sigstore.json"
 
-      - name: Authenticate to MCP Registry
-        run: ./mcp-publisher login github-oidc
-
       # Optional:
       # - name: Set version in server.json
       #   run: |
       #     VERSION=${GITHUB_REF#refs/tags/v}
       #     jq --arg v "$VERSION" '.version = $v' server.json > server.tmp && mv server.tmp server.json
+
+      - name: Wait for the npm versions in server.json
+        timeout-minutes: 10
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs'
+          import { setTimeout as sleep } from 'node:timers/promises'
+
+          const { packages = [] } = JSON.parse(readFileSync('server.json', 'utf8'))
+          const npm = 'https://registry.npmjs.org'
+          for (const { registryType, identifier, version, registryBaseUrl } of packages) {
+            if (registryType !== 'npm') continue
+            if (registryBaseUrl && registryBaseUrl !== npm) throw Error('Expected public npm')
+            if (!identifier || !version) throw Error('Missing npm package name or version')
+            const url = npm + '/' + encodeURIComponent(identifier) + '/' + encodeURIComponent(version)
+            console.log('Checking', url)
+            while (true) {
+              const res = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(10000) })
+              if (res.status === 404) {
+                await res.body.cancel()
+                await sleep(15000)
+                continue
+              }
+              if (!res.ok) throw Error('npm returned HTTP ' + res.status)
+              const meta = await res.json()
+              if (meta.name !== identifier || meta.version !== version) throw Error('Expected an exact npm release')
+              break
+            }
+          }
+          JS
+
+      - name: Authenticate to MCP Registry
+        run: ./mcp-publisher login github-oidc
 
       - name: Publish server to MCP Registry
         run: ./mcp-publisher publish
@@ -112,7 +156,7 @@ jobs:
     permissions:
       contents: read
     env:
-      MCP_PUBLISHER_VERSION: v1.8.1
+      MCP_PUBLISHER_VERSION: v1.8.28
 
     steps:
       - name: Checkout code
@@ -162,14 +206,46 @@ jobs:
           tar xzf "$archive" mcp-publisher
           rm -f "$archive" "$archive.sigstore.json"
 
-      - name: Authenticate to MCP Registry
-        run: ./mcp-publisher login github --token ${{ secrets.MCP_GITHUB_TOKEN }}
-
       # Optional:
       # - name: Set version in server.json
       #   run: |
       #     VERSION=${GITHUB_REF#refs/tags/v}
       #     jq --arg v "$VERSION" '.version = $v' server.json > server.tmp && mv server.tmp server.json
+
+      - name: Wait for the npm versions in server.json
+        timeout-minutes: 10
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs'
+          import { setTimeout as sleep } from 'node:timers/promises'
+
+          const { packages = [] } = JSON.parse(readFileSync('server.json', 'utf8'))
+          const npm = 'https://registry.npmjs.org'
+          for (const { registryType, identifier, version, registryBaseUrl } of packages) {
+            if (registryType !== 'npm') continue
+            if (registryBaseUrl && registryBaseUrl !== npm) throw Error('Expected public npm')
+            if (!identifier || !version) throw Error('Missing npm package name or version')
+            const url = npm + '/' + encodeURIComponent(identifier) + '/' + encodeURIComponent(version)
+            console.log('Checking', url)
+            while (true) {
+              const res = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(10000) })
+              if (res.status === 404) {
+                await res.body.cancel()
+                await sleep(15000)
+                continue
+              }
+              if (!res.ok) throw Error('npm returned HTTP ' + res.status)
+              const meta = await res.json()
+              if (meta.name !== identifier || meta.version !== version) throw Error('Expected an exact npm release')
+              break
+            }
+          }
+          JS
+
+      - name: Authenticate to MCP Registry
+        env:
+          MCP_GITHUB_TOKEN: ${{ secrets.MCP_GITHUB_TOKEN }}
+        run: ./mcp-publisher login github --token "$MCP_GITHUB_TOKEN"
 
       - name: Publish server to MCP Registry
         run: ./mcp-publisher publish
@@ -188,7 +264,7 @@ jobs:
     permissions:
       contents: read
     env:
-      MCP_PUBLISHER_VERSION: v1.8.1
+      MCP_PUBLISHER_VERSION: v1.8.28
 
     steps:
       - name: Checkout code
@@ -241,16 +317,46 @@ jobs:
       # !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
       # TODO: Replace `example.com` with your domain name
       # !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-      - name: Authenticate to MCP Registry
-        env:
-          MCP_PRIVATE_KEY: ${{ secrets.MCP_PRIVATE_KEY }}
-        run: ./mcp-publisher login dns --domain example.com
-
       # Optional:
       # - name: Set version in server.json
       #   run: |
       #     VERSION=${GITHUB_REF#refs/tags/v}
       #     jq --arg v "$VERSION" '.version = $v' server.json > server.tmp && mv server.tmp server.json
+
+      - name: Wait for the npm versions in server.json
+        timeout-minutes: 10
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs'
+          import { setTimeout as sleep } from 'node:timers/promises'
+
+          const { packages = [] } = JSON.parse(readFileSync('server.json', 'utf8'))
+          const npm = 'https://registry.npmjs.org'
+          for (const { registryType, identifier, version, registryBaseUrl } of packages) {
+            if (registryType !== 'npm') continue
+            if (registryBaseUrl && registryBaseUrl !== npm) throw Error('Expected public npm')
+            if (!identifier || !version) throw Error('Missing npm package name or version')
+            const url = npm + '/' + encodeURIComponent(identifier) + '/' + encodeURIComponent(version)
+            console.log('Checking', url)
+            while (true) {
+              const res = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(10000) })
+              if (res.status === 404) {
+                await res.body.cancel()
+                await sleep(15000)
+                continue
+              }
+              if (!res.ok) throw Error('npm returned HTTP ' + res.status)
+              const meta = await res.json()
+              if (meta.name !== identifier || meta.version !== version) throw Error('Expected an exact npm release')
+              break
+            }
+          }
+          JS
+
+      - name: Authenticate to MCP Registry
+        env:
+          MCP_PRIVATE_KEY: ${{ secrets.MCP_PRIVATE_KEY }}
+        run: ./mcp-publisher login dns --domain example.com
 
       - name: Publish server to MCP Registry
         run: ./mcp-publisher publish
@@ -259,6 +365,10 @@ jobs:
 </CodeGroup>
 
 ## Step 2: Add Secrets
+
+Prefer `login github-oidc` when available. It requests a token for the selected
+registry. A personal access token is reusable by the receiving registry. Only
+send one to a trusted destination, and keep the registry URL under your control.
 
 You may need to add a secret depending on which authentication method you choose:
 
@@ -293,17 +403,14 @@ By default, pull requests **from forks** receive no secrets and cannot push bran
 
 ### Scoping GitHub OIDC for organizations
 
-By default, a GitHub Actions OIDC token grants publish permission for the entire `io.github.<org>/*` namespace from any repository and branch in the organization. Organization admins can restrict OIDC publishing to specific repositories, server names, and protected environments using [GitHub repository custom properties in OIDC claims](https://github.blog/changelog/2026-03-12-actions-oidc-tokens-now-support-repository-custom-properties/):
+The Registry uses the organization-wide `io.github.<org>/*` publish grant when the GitHub Actions OIDC token omits `repo_property_mcp_registry_publish`. To restrict publishing to specific servers, an organization administrator must configure both the repository properties and [their inclusion in OIDC tokens](https://docs.github.com/en/actions/reference/security/oidc).
 
-1. **Define organization custom properties** and leave **Allow repository actors to set this property** unchecked (so only organization admins or custom property managers can set values):
-   - `mcp_registry_publish` (string or multi-select): mark the property as **required** for all repositories with a default value of `none`. Making it required with default `none` ensures repositories without an explicit grant carry the claim and cannot fall back to the org-wide grant. Note that GitHub string custom properties are capped at 75 characters, so use a **multi-select** property if a repository needs to publish more than a couple of servers.
-   - `mcp_registry_environment` (optional string): the GitHub Environment name that the publishing job must run in (for example, `mcp-registry-publish`).
-2. **Include both properties in your organization's OIDC token claims** so GitHub emits `repo_property_mcp_registry_publish` and `repo_property_mcp_registry_environment`.
-3. **Configure each publishing repository**:
-   - Set `mcp_registry_publish` to the exact server name(s) the repository may publish (single name, comma-separated list, or multi-select values), using the exact casing of `io.github.<org>/`. Wildcards are rejected.
-   - Set `mcp_registry_environment` to a protected environment restricted to your default branch or release tags (and optionally requiring human reviewers), and declare `environment:` on the publish job.
+1. Create a required organization property named `mcp_registry_publish` with default value `none`. Leave **Allow repository actors to set this property** unchecked. Set a value for every repository, including those that must have no publishing access.
+2. For each publishing repository, set the exact server name, such as `io.github.Octo-Org/server-a`. Match the capitalization of the GitHub owner. For multiple servers, use a comma-separated string or a multi-select property. GitHub sends both as a single comma-separated string. A present but empty, invalid or `none` value denies publication. Wildcards are rejected.
+3. For production releases, also configure an administrator-managed `mcp_registry_environment` property. Set it to the name of a protected GitHub environment, restrict deployments to trusted branches or tags, and declare that environment in the publishing job. When configured, the job's environment must match exactly.
+4. In the organization's Actions OIDC settings, include the configured properties in tokens. Verify that a repository with the default value emits `repo_property_mcp_registry_publish` set to `none` and that the publishing repository emits the expected name and environment. Do not log tokens.
 
-When `repo_property_mcp_registry_publish` is present in an OIDC token, the registry fails closed on `none`, empty, or invalid entries and grants publish permission only for the listed server names. Strongly prefer binding `mcp_registry_environment` to a protected environment so unreviewed branches in the publishing repository cannot publish.
+Before relying on these restrictions, confirm that your Registry deployment supports them and that the property is present for every repository. An environment requirement alone still permits publishing throughout the namespace from a matching job.
 
 ## Step 3: Tag and Release
 
@@ -315,6 +422,27 @@ git push origin v1.0.0
 ```
 
 The workflow will run tests, build the package, publish the package to npm, and publish the server to the MCP Registry.
+
+## Rerun a registry publish
+
+By default, publishing an existing version fails. If a job lost its response
+after the registry accepted a write, rerun just the registry steps with the
+same `server.json`. Authenticate again immediately before publishing.
+
+```bash
+./mcp-publisher publish --skip-existing
+```
+
+This succeeds for a new version or an identical **active** version. A different
+payload, a deleted or deprecated version, or a failed lookup still fails. For
+changed content, publish a new version. The flag only applies to the MCP
+Registry step. It does not make `npm publish` safe to rerun.
+
+If the wait step times out, check each missing release with
+`npm view --registry=https://registry.npmjs.org --prefer-online -- 'package-name@1.2.3' version`.
+Once the exact version is public, rerun the registry steps. The pinned CLI
+also retries a missing version for up to four minutes after login.
+Authentication and ownership failures require a fix before retrying.
 
 ## Troubleshooting
 

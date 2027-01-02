@@ -2,13 +2,14 @@ package registries
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
+	apiv0 "github.com/modelcontextprotocol/registry/pkg/api/v0"
 	"github.com/modelcontextprotocol/registry/pkg/model"
 )
 
@@ -19,13 +20,25 @@ var (
 
 // PyPIPackageResponse represents the structure returned by the PyPI JSON API
 type PyPIPackageResponse struct {
+	URLs []struct{} `json:"urls"`
 	Info struct {
 		Description string `json:"description"`
+		Name        string `json:"name"`
+		Version     string `json:"version"`
 	} `json:"info"`
 }
 
 // ValidatePyPI validates that a PyPI package contains the correct MCP server name
 func ValidatePyPI(ctx context.Context, pkg model.Package, serverName string) error {
+	return validatePyPI(ctx, pkg, serverName, false)
+}
+
+// ValidatePyPIRelease also checks for installable files on new publications.
+func ValidatePyPIRelease(ctx context.Context, pkg model.Package, serverName string) error {
+	return validatePyPI(ctx, pkg, serverName, true)
+}
+
+func validatePyPI(ctx context.Context, pkg model.Package, serverName string, checkFiles bool) error {
 	// Set default registry base URL if empty
 	if pkg.RegistryBaseURL == "" {
 		pkg.RegistryBaseURL = model.RegistryURLPyPI
@@ -50,14 +63,14 @@ func ValidatePyPI(ctx context.Context, pkg model.Package, serverName string) err
 			pkg.RegistryBaseURL, model.RegistryTypePyPI, model.RegistryURLPyPI)
 	}
 
-	return validatePyPIPackage(ctx, pkg, serverName)
+	return validatePyPIPackage(ctx, pkg, serverName, checkFiles)
 }
 
 // validatePyPIPackage performs the version-metadata fetch and the mcp-name token
 // check. It is split out from ValidatePyPI so that httptest-based tests can drive
 // the HTTP pipeline against a mock server (exposed via export_test.go), bypassing
 // the exact-baseURL guard that ValidatePyPI enforces for callers.
-func validatePyPIPackage(ctx context.Context, pkg model.Package, serverName string) error {
+func validatePyPIPackage(ctx context.Context, pkg model.Package, serverName string, checkFiles bool) error {
 	client := &http.Client{Timeout: 10 * time.Second}
 
 	// PathEscape encodes "/" so the identifier or version cannot add path
@@ -77,17 +90,20 @@ func validatePyPIPackage(ctx context.Context, pkg model.Package, serverName stri
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("failed to fetch package metadata from PyPI: %w", err)
+		return failuref(model.RegistryTypePyPI, apiv0.PackageRegistryUnavailable, "failed to fetch package metadata from PyPI: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusTooManyRequests && Throttled(resp) {
+		return failuref(model.RegistryTypePyPI, apiv0.PackageRegistryUnavailable, "request throttled by package registry, retry later")
+	}
 
 	if resp.StatusCode != http.StatusOK {
 		return pypiFetchStatusError(ctx, client, pkg, resp.StatusCode)
 	}
 
 	var pypiResp PyPIPackageResponse
-	if err := json.NewDecoder(resp.Body).Decode(&pypiResp); err != nil {
-		return fmt.Errorf("failed to parse PyPI package metadata: %w", err)
+	if err := decodePackageResponse(resp.Body, &pypiResp); err != nil {
+		return failuref(model.RegistryTypePyPI, apiv0.PackageRegistryUnavailable, "failed to parse PyPI package metadata: %w", err)
 	}
 
 	// Check description (README) content
@@ -96,16 +112,23 @@ func validatePyPIPackage(ctx context.Context, pkg model.Package, serverName stri
 	// Check for the mcp-name: <server-name> ownership token (boundary-anchored to
 	// avoid prefix confusion — see containsMCPNameToken).
 	if containsMCPNameToken(description, serverName) {
+		// Only an explicit empty file list on the requested release is evidence.
+		if checkFiles && pypiResp.URLs != nil && len(pypiResp.URLs) == 0 {
+			if !strings.EqualFold(pypiResp.Info.Name, pkg.Identifier) || pypiResp.Info.Version != pkg.Version {
+				return failuref(model.RegistryTypePyPI, apiv0.PackageRegistryUnavailable, "could not confirm PyPI release identity, retry later")
+			}
+			return failuref(model.RegistryTypePyPI, apiv0.PackageVersionNotFound, "PyPI release %s %s has no downloadable files. Upload a distribution or select another version", pkg.Identifier, pkg.Version)
+		}
 		return nil
 	}
 
 	// If the token IS present but glued to a trailing character, say so — otherwise
 	// the publisher sees "must appear as mcp-name: X" while looking at exactly that.
 	if trailing, glued := mcpNameTokenGluedTrailing(description, serverName); glued {
-		return fmt.Errorf("PyPI package '%s' ownership validation failed: found 'mcp-name: %s' in the README, but it is immediately followed by %q rather than a boundary. The token must be followed by a space, newline, an HTML tag, or a comment close ('-->') — put it on its own line and republish", pkg.Identifier, serverName, trailing)
+		return failuref(model.RegistryTypePyPI, apiv0.PackageOwnershipFailed, "PyPI package '%s' ownership validation failed: found 'mcp-name: %s' in the README, but it is immediately followed by %q rather than a boundary. The token must be followed by a space, newline, an HTML tag, or a comment close ('-->') — put it on its own line and republish", pkg.Identifier, serverName, trailing)
 	}
 
-	return fmt.Errorf("PyPI package '%s' ownership validation failed. The server name '%s' must appear as 'mcp-name: %s' in the package README", pkg.Identifier, serverName, serverName)
+	return failuref(model.RegistryTypePyPI, apiv0.PackageOwnershipFailed, "PyPI package '%s' ownership validation failed. The server name '%s' must appear as 'mcp-name: %s' in the package README", pkg.Identifier, serverName, serverName)
 }
 
 // pypiPackageState is the outcome of probing the package-level PyPI metadata
@@ -133,9 +156,9 @@ func pypiFetchStatusError(ctx context.Context, client *http.Client, pkg model.Pa
 	case status == http.StatusNotFound:
 		return pypiVersion404Error(ctx, client, pkg)
 	case status == http.StatusTooManyRequests:
-		return fmt.Errorf("PyPI rate-limited the metadata request for package '%s' (status: 429). Likely transient, retry later", pkg.Identifier)
+		return failuref(model.RegistryTypePyPI, apiv0.PackageRegistryUnavailable, "PyPI rate-limited the metadata request for package '%s' (status: 429). Likely transient, retry later", pkg.Identifier)
 	case status >= 500 && status < 600:
-		return fmt.Errorf("PyPI upstream error fetching metadata for package '%s' (status: %d). Likely transient, retry later", pkg.Identifier, status)
+		return failuref(model.RegistryTypePyPI, apiv0.PackageRegistryUnavailable, "PyPI upstream error fetching metadata for package '%s' (status: %d). Likely transient, retry later", pkg.Identifier, status)
 	default:
 		return fmt.Errorf("PyPI package '%s' metadata fetch failed (status: %d)", pkg.Identifier, status)
 	}
@@ -149,16 +172,16 @@ func pypiFetchStatusError(ctx context.Context, client *http.Client, pkg model.Pa
 func pypiVersion404Error(ctx context.Context, client *http.Client, pkg model.Package) error {
 	switch probePyPIPackage(ctx, client, pkg.RegistryBaseURL, pkg.Identifier) {
 	case pypiPackageExists:
-		return fmt.Errorf("PyPI package '%s' exists, but version '%s' was not found (status: 404). A newly published release can take a moment to appear on PyPI. Wait and retry, or publish version '%s' before registering it", pkg.Identifier, pkg.Version, pkg.Version)
+		return failuref(model.RegistryTypePyPI, apiv0.PackageVersionNotFound, "PyPI package '%s' exists, but version '%s' was not found (status: 404). A newly published release can take a moment to appear on PyPI. Wait and retry, or publish version '%s' before registering it", pkg.Identifier, pkg.Version, pkg.Version)
 	case pypiPackageMissing:
-		return fmt.Errorf("PyPI package '%s' not found (status: 404)", pkg.Identifier)
+		return failuref(model.RegistryTypePyPI, apiv0.PackageInvalid, "PyPI package '%s' not found (status: 404)", pkg.Identifier)
 	case pypiPackageTransient:
-		return fmt.Errorf("PyPI could not confirm package '%s' version '%s' (version status: 404, package check inconclusive). Likely transient, retry later", pkg.Identifier, pkg.Version)
+		return failuref(model.RegistryTypePyPI, apiv0.PackageRegistryUnavailable, "PyPI could not confirm package '%s' version '%s' (version status: 404, package check inconclusive). Likely transient, retry later", pkg.Identifier, pkg.Version)
 	case pypiPackageUnknown:
 		// Probe returned an unclassifiable status, so fall through to the
 		// best-effort message below.
 	}
-	return fmt.Errorf("PyPI package '%s' version '%s' not found (status: 404)", pkg.Identifier, pkg.Version)
+	return failuref(model.RegistryTypePyPI, apiv0.PackageInvalid, "PyPI package '%s' version '%s' not found (status: 404)", pkg.Identifier, pkg.Version)
 }
 
 // probePyPIPackage checks whether a package exists on PyPI regardless of version,
@@ -182,6 +205,9 @@ func probePyPIPackage(ctx context.Context, client *http.Client, baseURL, identif
 		return pypiPackageTransient
 	}
 	defer resp.Body.Close()
+	if Throttled(resp) {
+		return pypiPackageTransient
+	}
 
 	switch {
 	case resp.StatusCode == http.StatusOK:

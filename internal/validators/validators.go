@@ -3,6 +3,7 @@ package validators
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -11,7 +12,9 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/registry/internal/config"
+	"github.com/modelcontextprotocol/registry/internal/egress"
 	"github.com/modelcontextprotocol/registry/internal/malware"
+	"github.com/modelcontextprotocol/registry/internal/validators/registries"
 	apiv0 "github.com/modelcontextprotocol/registry/pkg/api/v0"
 	"github.com/modelcontextprotocol/registry/pkg/model"
 )
@@ -131,8 +134,9 @@ func ValidateServerJSON(serverJSON *apiv0.ServerJSON, opts ValidationOptions) *V
 	}
 
 	// Validate all remotes
+	var budget templateBudget
 	for i, remote := range serverJSON.Remotes {
-		remoteResult := validateRemoteTransport(ctx.Field("remotes").Index(i), &remote, opts.AllowPrivateRemoteURLs)
+		remoteResult := validateRemoteTransport(ctx.Field("remotes").Index(i), &remote, opts.AllowPrivateRemoteURLs, &budget)
 		result.Merge(remoteResult)
 	}
 
@@ -368,6 +372,7 @@ func validatePackageField(ctx *ValidationContext, obj *model.Package) *Validatio
 		argResult := validateArgument(ctx.Field("runtimeArguments").Index(i), &arg)
 		result.Merge(argResult)
 	}
+	warnMisplacedRuntimeArgument(ctx, obj, result)
 
 	// Validate package arguments
 	for i, arg := range obj.PackageArguments {
@@ -650,7 +655,7 @@ func validatePackageTransport(ctx *ValidationContext, transport *model.Transport
 }
 
 // validateRemoteTransport validates a remote transport with optional templating
-func validateRemoteTransport(ctx *ValidationContext, obj *model.Transport, allowPrivate bool) *ValidationResult {
+func validateRemoteTransport(ctx *ValidationContext, obj *model.Transport, allowPrivate bool, budget *templateBudget) *ValidationResult {
 	result := &ValidationResult{Valid: true, Issues: []ValidationIssue{}}
 
 	// Validate transport type is supported - remotes only support streamable-http and sse
@@ -666,7 +671,7 @@ func validateRemoteTransport(ctx *ValidationContext, obj *model.Transport, allow
 				"remote-transport-url-required",
 			)
 			result.AddIssue(issue)
-		} else if !validateRemoteTransportURL(obj, allowPrivate) {
+		} else if _, ok := checkRemoteTransportURL(obj, allowPrivate, budget); !ok {
 			issue := NewValidationIssueFromError(
 				ValidationIssueTypeSemantic,
 				ctx.Field("url").String(),
@@ -776,12 +781,54 @@ func validateWritePreflight(req *apiv0.ServerJSON, opts ValidationOptions, mode 
 	return preflight, result
 }
 
+// ValidateRestoreLinks applies current link rules without requiring old
+// listings to adopt a newer schema or change unrelated metadata.
+func ValidateRestoreLinks(req *apiv0.ServerJSON) error {
+	ctx := &ValidationContext{}
+	if err := validateWebsiteURL(ctx.Field("websiteUrl"), req.WebsiteURL).FirstError(); err != nil {
+		return err
+	}
+	return validateIcons(ctx.Field("icons"), req.Icons).FirstError()
+}
+
+// RestoreBudget counts work across versions before starting external checks.
+// Allow four full submissions worth of package checks and DNS lookups.
+type RestoreBudget struct {
+	packages, hosts int
+}
+
+func (b *RestoreBudget) Add(req *apiv0.ServerJSON, cfg *config.Config) error {
+	plan, result := validateWritePreflight(req, ValidationOptions{}.WithConfig(cfg), stopAtFirstIssue)
+	if err := result.FirstError(); err != nil {
+		return err
+	}
+	b.packages += len(plan.ownershipIndices)
+	b.hosts += len(plan.remoteTargets)
+	if b.packages > 4*maxPackageOwnershipChecks || b.hosts > 4*maxRemoteHostLookupsPerRequest {
+		return errors.New("too many external checks for one restore; restore individual versions first")
+	}
+	return nil
+}
+
 // ValidateWriteRequest runs all write-time checks shared by publish, edit, and import.
 // Local submission checks always run; outbound registry, malware, and DNS checks
 // run when cfg.EnableRegistryValidation is true and skipRegistryValidation is false
 // (deleted versions skip outbound checks so takedowns and edits on withdrawn records succeed).
 // Note: ValidateServerJSON should be called separately before this function.
 func ValidateWriteRequest(ctx context.Context, req apiv0.ServerJSON, cfg *config.Config, skipRegistryValidation bool) error {
+	return validateWrite(ctx, req, cfg, skipRegistryValidation, nil, false, nil)
+}
+
+// ValidatePublication runs before the listing transaction. Only optional
+// destination reservations need short, separate transactions.
+// Preview uses the same policy but must not emit publication audit events.
+func ValidatePublication(ctx context.Context, req apiv0.ServerJSON, cfg *config.Config, preview bool, budget egress.Budget) (*ValidationResult, error) {
+	result := &ValidationResult{Valid: true, Issues: []ValidationIssue{}}
+	err := validateWrite(ctx, req, cfg, false, result, preview, budget)
+	return result, err
+}
+
+func validateWrite(ctx context.Context, req apiv0.ServerJSON, cfg *config.Config, skipRegistryValidation bool, report *ValidationResult, preview bool, budget egress.Budget) error {
 	opts := ValidationOptions{}.WithConfig(cfg)
 	if skipRegistryValidation {
 		opts.EnableRegistryValidation = false
@@ -789,48 +836,62 @@ func ValidateWriteRequest(ctx context.Context, req apiv0.ServerJSON, cfg *config
 
 	preflight, preflightResult := validateWritePreflight(&req, opts, stopAtFirstIssue)
 	if err := preflightResult.FirstError(); err != nil {
+		if report != nil {
+			report.Merge(preflightResult)
+		}
 		return err
 	}
 	if !opts.EnableRegistryValidation {
 		return nil
 	}
-	return validateRegistryRequest(ctx, req, cfg, preflight)
-}
-
-func validateRegistryRequest(ctx context.Context, req apiv0.ServerJSON, cfg *config.Config, preflight writePreflight) error {
-	remoteCtx, cancelRemote := context.WithCancel(ctx)
-	defer cancelRemote()
-
-	remoteResult := make(chan error, 1)
-	go func() {
-		remoteResult <- validateRemoteURLs(remoteCtx, req, cfg.AllowPrivateRemoteURLs, preflight.remoteTargets)
-	}()
-
-	pkgErr := validateRegistryPackages(ctx, req, cfg, preflight.ownershipIndices)
-	if pkgErr != nil {
-		cancelRemote()
-		<-remoteResult
-		return pkgErr
+	if report != nil {
+		report.Online = true
 	}
-	return <-remoteResult
+	return validateRegistryRequest(ctx, req, cfg, preflight, report, preview, budget)
 }
 
-// validateRegistryPackages checks the request's packages against OSV's malware
-// records and against their own registries for ownership. The two run side by
-// side, so a request waits for the slower of them and not for both. That is
-// usually OSV: measured in November 2026 it took about 0.3s to answer, against
-// some 15ms for an npm lookup. Malware is reported in preference to an
-// ownership failure, so that the reason given does not depend on timing.
-func validateRegistryPackages(ctx context.Context, req apiv0.ServerJSON, cfg *config.Config, ownershipIndices []int) error {
-	malwareResult := make(chan error, 1)
-	go func() {
-		malwareResult <- ValidateNoKnownMalware(ctx, req, cfg)
-	}()
-	ownershipErr := validateRegistryOwnership(ctx, req, ownershipIndices)
-	if err := <-malwareResult; err != nil {
+// Keep independent results until all checks finish. Malware takes precedence
+// over ownership failures, regardless of which provider responds first.
+func validateRegistryRequest(ctx context.Context, req apiv0.ServerJSON, cfg *config.Config, plan writePreflight, report *ValidationResult, preview bool, budget egress.Budget) error {
+	remoteCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	remote := make(chan error, 1)
+	go func() { remote <- validateRemoteURLs(remoteCtx, req, cfg.AllowPrivateRemoteURLs, plan.remoteTargets) }()
+	osv := make(chan error, 1)
+	go func() { osv <- checkKnownMalware(ctx, req, cfg, report, preview) }()
+
+	var extra <-chan *ValidationResult
+	var packages *ValidationResult
+	if report != nil {
+		extra = publicationProbes(remoteCtx, req, cfg, preview, budget)
+		packages = &ValidationResult{Valid: true}
+	}
+	pkgErr := validateRegistryOwnership(ctx, req, plan.ownershipIndices, packages)
+	err := <-osv
+	if err == nil {
+		err = pkgErr
+	}
+	if err != nil && !preview {
+		cancel()
+	}
+	remoteErr := <-remote
+	if remoteErr != nil && !preview {
+		cancel()
+	}
+	if report != nil {
+		report.Merge(packages)
+		if remoteErr != nil {
+			report.AddIssue(NewValidationIssueFromError(ValidationIssueTypeOnline, "remotes", remoteErr, "remote-address"))
+		}
+		probes := <-extra
+		if (err == nil && remoteErr == nil) || preview {
+			report.Merge(probes)
+		}
+	}
+	if err != nil {
 		return err
 	}
-	return ownershipErr
+	return remoteErr
 }
 
 // ValidateNoKnownMalware checks a server's packages for one that OSV.dev lists
@@ -840,8 +901,12 @@ func validateRegistryPackages(ctx context.Context, req apiv0.ServerJSON, cfg *co
 // goes through, so that the check can be watched before it is relied on.
 //
 // OSV being slow or unreachable never blocks a publish: the check is skipped
-// and logged, and the daily sweep (internal/malware) covers what it missed.
+// and logged, and the scheduled sweep (internal/malware) covers what it missed.
 func ValidateNoKnownMalware(ctx context.Context, req apiv0.ServerJSON, cfg *config.Config) error {
+	return checkKnownMalware(ctx, req, cfg, nil, false)
+}
+
+func checkKnownMalware(ctx context.Context, req apiv0.ServerJSON, cfg *config.Config, report *ValidationResult, preview bool) error {
 	enforce := cfg.MalwareCheckMode == config.MalwareCheckEnforce
 	if (!enforce && cfg.MalwareCheckMode != config.MalwareCheckReport) || len(req.Packages) == 0 {
 		return nil
@@ -866,8 +931,17 @@ func ValidateNoKnownMalware(ctx context.Context, req apiv0.ServerJSON, cfg *conf
 		if len(ids) == 0 {
 			continue
 		}
-		slog.WarnContext(ctx, malware.PublishMatchMarker, "action", action, "server", req.Name, "version", req.Version,
-			"registry_type", pkg.RegistryType, "package", pkg.Identifier, "package_version", pkg.Version, "osv", strings.Join(ids, ","))
+		if report != nil {
+			severity := ValidationIssueSeverityWarning
+			if enforce {
+				severity = ValidationIssueSeverityError
+			}
+			report.onlineIssue(fmt.Sprintf("packages[%d]", i), "known_malware", fmt.Sprintf("OSV lists this release as malware (%s). Remove it and review https://osv.dev/vulnerability/%s", strings.Join(ids, ", "), ids[0]), severity)
+		}
+		if !preview {
+			slog.WarnContext(ctx, malware.PublishMatchMarker, "action", action, "server", req.Name, "version", req.Version,
+				"registry_type", pkg.RegistryType, "package", pkg.Identifier, "package_version", pkg.Version, "osv", strings.Join(ids, ","))
+		}
 		if enforce && refusal == nil {
 			refusal = fmt.Errorf("%w: package %d (%s) version %s is listed by OSV as %s, see https://osv.dev/vulnerability/%s",
 				ErrKnownMalware, i, pkg.Identifier, pkg.Version, strings.Join(ids, ", "), ids[0])
@@ -877,16 +951,33 @@ func ValidateNoKnownMalware(ctx context.Context, req apiv0.ServerJSON, cfg *conf
 		return refusal
 	}
 	if err != nil {
-		slog.WarnContext(ctx, "malware check skipped", "server", req.Name, "version", req.Version, "error", err.Error())
+		if report != nil {
+			report.inconclusive("packages", "osv-unavailable", "OSV could not check every eligible release. Retry later.")
+		}
+		if !preview {
+			slog.WarnContext(ctx, "malware check skipped", "server", req.Name, "version", req.Version, "error", err.Error())
+		}
 	}
 	return nil
 }
 
-func validateRegistryOwnership(ctx context.Context, req apiv0.ServerJSON, ownershipIndices []int) error {
+func validateRegistryOwnership(ctx context.Context, req apiv0.ServerJSON, ownershipIndices []int, report *ValidationResult) error {
 	for _, i := range ownershipIndices {
 		pkg := req.Packages[i]
-		if err := ValidatePackage(ctx, pkg, req.Name); err != nil {
+		validate := ValidatePackage
+		if report != nil && pkg.RegistryType == model.RegistryTypePyPI {
+			validate = registries.ValidatePyPIRelease
+		}
+		if err := validate(ctx, pkg, req.Name); err != nil {
+			if report != nil {
+				report.packageFailure(i, err)
+			}
 			return fmt.Errorf("registry validation failed for package %d (%s): %w", i, pkg.Identifier, err)
+		}
+		if report != nil && pkg.RegistryType == model.RegistryTypeMCPB {
+			if err := report.verifyBundle(ctx, i, pkg, malware.BundleDigest); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/registry/cmd/publisher/commands"
@@ -456,4 +457,66 @@ func TestPublishCommand_DeprecatedSchema(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPublishCommandInlineErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		status     int
+		body, want string
+	}{
+		{"submission", 422, `{"detail":"invalid","issues":[{"path":"packages[0].version","message":"pin a version"}]}`, "packages[0].version: pin a version"},
+		{"framework", 422, `{"detail":"invalid","errors":[{"location":"body.name","message":"required","value":"private"}]}`, "body.name required"},
+		{"permissions", 403, `{"detail":"Check organization role\n\u001b[0m"}`, "Check organization role"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := SetupMockRegistryServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}, func(http.ResponseWriter, *http.Request) { t.Error("unexpected second validation request") })
+			SetupTestToken(t, server.URL, "test")
+			CreateTestServerJSON(t, apiv0.ServerJSON{Name: "com.example/test", Version: "1.0.0"})
+			err := commands.PublishCommand(nil)
+			require.ErrorContains(t, err, tc.want)
+			require.NotContains(t, err.Error(), "private")
+			require.NotContains(t, err.Error(), "\x1b")
+		})
+	}
+}
+
+func TestPublishCommand_LegacyTokenWarning(t *testing.T) {
+	server := SetupMockRegistryServer(t, nil, nil)
+	SetupTestToken(t, server.URL, "test-token")
+	dir, serverFile := CreateTestServerJSON(t, apiv0.ServerJSON{
+		Schema: model.CurrentSchemaURL, Name: "com.example/test-server",
+		Description: "A test server", Version: "1.0.0",
+	})
+	t.Chdir(t.TempDir())
+
+	output, err := os.CreateTemp(t.TempDir(), "stderr")
+	require.NoError(t, err)
+	previous := os.Stderr
+	os.Stderr = output
+	t.Cleanup(func() {
+		os.Stderr = previous
+		_ = output.Close()
+	})
+
+	require.NoError(t, commands.PublishCommand([]string{serverFile}))
+	info, err := output.Stat()
+	require.NoError(t, err)
+	require.Zero(t, info.Size())
+
+	for _, path := range []string{filepath.Join(dir, ".mcpregistry_registry_token"), ".mcpregistry_github_token"} {
+		require.NoError(t, os.WriteFile(path, []byte("private-fixture"), 0600))
+		require.NoError(t, commands.PublishCommand([]string{serverFile}))
+		assert.FileExists(t, path)
+		require.NoError(t, os.Remove(path))
+	}
+	_, err = output.Seek(0, io.SeekStart)
+	require.NoError(t, err)
+	data, err := io.ReadAll(output)
+	require.NoError(t, err)
+	assert.Equal(t, 2, strings.Count(string(data), "warning: legacy"))
+	assert.NotContains(t, string(data), "private-fixture")
 }

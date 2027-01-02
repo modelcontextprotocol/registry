@@ -37,6 +37,9 @@ func TestSearchMinimumBeforeService(t *testing.T) {
 			{"", http.StatusOK}, {"a", http.StatusUnprocessableEntity}, {"ai", http.StatusUnprocessableEntity},
 			{"  a  ", http.StatusUnprocessableEntity}, {" \t ", http.StatusUnprocessableEntity},
 			{"测试", http.StatusUnprocessableEntity}, {"测试名", http.StatusOK},
+			{"ab\xff", http.StatusBadRequest}, {"\xb1", http.StatusBadRequest},
+			{"mcp\xe2\x82", http.StatusBadRequest}, {"abc\x00def", http.StatusBadRequest},
+			{"ab\uFFFD", http.StatusOK},
 			{"mcp", http.StatusOK}, {" abc ", http.StatusOK}, {"a.b", http.StatusOK},
 		} {
 			t.Run(prefix+"/"+tc.search, func(t *testing.T) {
@@ -49,7 +52,11 @@ func TestSearchMinimumBeforeService(t *testing.T) {
 				require.Equal(t, tc.status, w.Code, w.Body.String())
 				if tc.status != http.StatusOK {
 					require.Zero(t, s.calls, "invalid search must not reach the service/database")
-					require.Contains(t, w.Body.String(), "at least 3 characters")
+					if tc.status == http.StatusBadRequest {
+						require.Contains(t, w.Body.String(), "UTF-8")
+					} else {
+						require.Contains(t, w.Body.String(), "at least 3 characters")
+					}
 				} else {
 					require.Equal(t, 1, s.calls)
 					if tc.search == "" {

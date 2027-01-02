@@ -77,6 +77,26 @@ docker run -p 8080:8080 ghcr.io/modelcontextprotocol/registry:main-20250906-abc1
 
 </details>
 
+#### Experimental AI Catalog
+
+To try remote server discovery locally, start the registry with a small remote seed and the catalog enabled.
+
+```bash
+MCP_REGISTRY_ENABLE_AI_CATALOG=true \
+MCP_REGISTRY_SEED_FROM='https://registry.modelcontextprotocol.io/v0/servers?version=latest&search=github/github-mcp-server' \
+make dev-compose
+```
+
+In another terminal, inspect the first inline card.
+
+```bash
+curl -fsS --compressed http://localhost:8080/.well-known/ai-catalog.json | jq '.entries[0]'
+```
+
+The endpoint is disabled by default. It projects [AI Catalog v0.9](https://github.com/Agent-Card/ai-catalog/blob/v0.9.0/specification/ai-catalog.md) with one inline [MCP Server Card](https://github.com/modelcontextprotocol/ext-server-card/blob/28db12c9b4a379489d46e49bf1bd4a991f05c9b7/schema.ts) per server whose latest version is active and has remotes. The identifier is the registry name. A card includes all remote transports and omits local packages and registry metadata. The registry does not contact the remote servers or verify ownership of their URLs.
+
+By default each process builds its own in-memory snapshot at startup and every 15 minutes. Hosted deployments can [share a snapshot through Cloud Storage](deploy/README.md#shared-ai-catalog). A failed refresh retries after one minute. If the uncompressed catalog exceeds 128 MiB, the refresh fails and preserves the previous snapshot. The endpoint returns HTTP 503 until the first successful build or if the last success is an hour old. Clients can cache responses for 60 seconds and revalidate with `If-None-Match` using the ETag for their chosen encoding.
+
 #### Publishing a server
 
 Publishing an MCP server does **not** happen through a pull request to this repository. Adding a `server.json`, a server directory, or an entry in `data/seed.json` will not publish or list your server, even if the PR is merged. Use the `mcp-publisher` CLI from your server's own project instead.
@@ -125,7 +145,7 @@ For Claude and other AI tools: Always prefer make targets over custom commands w
 │   ├── config/              # Configuration management
 │   ├── database/            # Data persistence (PostgreSQL)
 │   ├── importer/            # Seed data import
-│   ├── malware/             # OSV.dev malware checks (on publish and the daily sweep)
+│   ├── malware/             # OSV.dev malware checks (on publish and the scheduled sweep)
 │   ├── service/             # Business logic
 │   ├── telemetry/           # Metrics and monitoring
 │   ├── usage/               # Usage collection for the hosted instance
@@ -159,3 +179,10 @@ Check out [community projects](docs/community-projects.md) to explore notable re
 ## More documentation
 
 See the [documentation](./docs) for more details if your question has not been answered here!
+
+## Licensing
+
+New code and specification contributions use Apache-2.0. Earlier MIT contributions
+remain under MIT unless their authors have consented to relicensing under Apache-2.0.
+Documentation other than specifications uses CC BY 4.0. See [LICENSE](./LICENSE)
+for the transition details and license terms.

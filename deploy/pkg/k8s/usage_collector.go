@@ -40,15 +40,6 @@ const (
 	usageMetricsURL = "http://victoria-metrics-victoria-metrics-single-server:8428"
 )
 
-// usageCollectorImage follows the registry's own image: the main build in
-// staging, the configured release in production.
-func usageCollectorImage(conf *config.Config, environment string) string {
-	if environment == "prod" {
-		return usageImage + ":" + conf.Require("imageTag")
-	}
-	return usageImage + ":main"
-}
-
 // usageRole is a login role in a CNPG cluster, and the Secret with its password.
 type usageRole struct {
 	password pulumi.StringOutput
@@ -133,6 +124,13 @@ func deployUsageCollector(ctx *pulumi.Context, cluster *providers.ProviderInfo, 
 	}
 	if mode == usagecollector.Retired {
 		return retiredUsageGrafana(), nil
+	}
+	image := usageImage + ":main"
+	if environment == "prod" {
+		image, err = productionImage(config.New(ctx, "mcp-registry"), usageImage)
+		if err != nil {
+			return nil, err
+		}
 	}
 	phase := usagecollector.Identity(ctx)
 	if cluster.UsageAccess == nil || (phase != usagecollector.Keyless && cluster.UsageAccess.LegacyKey.OutputState == nil) {
@@ -320,7 +318,7 @@ func deployUsageCollector(ctx *pulumi.Context, cluster *providers.ProviderInfo, 
 							},
 							Containers: corev1.ContainerArray{&corev1.ContainerArgs{
 								Name:  pulumi.String("usage-collector"),
-								Image: pulumi.String(usageCollectorImage(config.New(ctx, "mcp-registry"), environment)),
+								Image: pulumi.String(image),
 								// The staging tag moves with every build.
 								ImagePullPolicy: pulumi.String("Always"),
 								Env:             env,

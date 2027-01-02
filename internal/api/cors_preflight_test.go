@@ -37,7 +37,7 @@ func TestCORSPreflightAllowedMethods(t *testing.T) {
 
 	// registryService is nil on purpose: a CORS preflight is answered by the
 	// middleware before any route handler runs, so business logic is never hit.
-	srv := api.NewServer(cfg, nil, metrics, &v0.VersionBody{Version: "test"}, unusedNamespaceBlockStore{})
+	srv := api.NewServer(cfg, nil, metrics, &v0.VersionBody{Version: "test"}, unusedNamespaceBlockStore{}, nil)
 
 	for _, method := range []string{
 		http.MethodGet,

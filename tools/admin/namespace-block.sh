@@ -27,6 +27,7 @@ esac
 
 : "${REGISTRY_TOKEN:?Sign in with tools/admin/auth.sh and export REGISTRY_TOKEN}"
 curl --silent --show-error --fail-with-body --request "$method" \
+    --header "X-Moderation-Reason: ${MODERATION_REASON:-}" \
     --header "Authorization: Bearer $REGISTRY_TOKEN" "$endpoint"
 case "$method" in
     PUT) echo "Blocked $2" ;;

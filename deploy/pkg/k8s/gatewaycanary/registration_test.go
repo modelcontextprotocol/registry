@@ -36,7 +36,7 @@ func TestDeployRegistersSharedUpstreamsOnceAcrossHandoffModes(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				return Deploy(ctx, provider, pulumi.String("35.222.36.75").ToStringOutput())
+				return Deploy(ctx, provider, DeploymentInputs{Canary: pulumi.String("35.222.36.75").ToStringOutput()})
 			}, pulumi.WithMocks("test", "staging", m), func(info *pulumi.RunInfo) {
 				info.Config = map[string]string{
 					"mcp-registry:gatewayCanary": "true", "mcp-registry:environment": "staging",

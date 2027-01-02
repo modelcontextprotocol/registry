@@ -363,6 +363,22 @@ func (p *Provider) CreateCluster(ctx *pulumi.Context, environment string) (*prov
 		}
 	}
 
+	grafanaAddress := pulumi.String("").ToStringOutput()
+	if config.New(ctx, "mcp-registry").Get("gatewayGrafanaPhase") != "" {
+		opts := []pulumi.ResourceOption{pulumi.Protect(true)}
+		if gcpProvider != nil {
+			opts = append(opts, pulumi.Provider(gcpProvider))
+		}
+		address, err := compute.NewAddress(ctx, "grafana-gateway-ip", &compute.AddressArgs{
+			Project: pulumi.String(projectID), Region: pulumi.String(region), AddressType: pulumi.String("EXTERNAL"),
+		}, opts...)
+		if err != nil {
+			return nil, err
+		}
+		grafanaAddress = address.Address
+		ctx.Export("grafanaGatewayIP", grafanaAddress)
+	}
+
 	stagingIngressAddress, err := reserveStagingIngressAddress(ctx, projectID, region, gcpProvider)
 	if err == nil && config.New(ctx, "mcp-registry").Get("gatewayProductionPhase") != "" {
 		stagingIngressAddress, err = reserveProductionIngressAddress(ctx, projectID, region, gcpProvider)
@@ -379,6 +395,11 @@ func (p *Provider) CreateCluster(ctx *pulumi.Context, environment string) (*prov
 	}
 
 	usageAccess, err := usageCollectorAccess(ctx, projectID, environment, gcpProvider, cluster)
+	if err != nil {
+		return nil, err
+	}
+
+	catalogAccess, err := catalogStorage(ctx, projectID, gcpProvider, cluster)
 	if err != nil {
 		return nil, err
 	}
@@ -437,10 +458,12 @@ users:
 
 	return &providers.ProviderInfo{
 		CanaryAddress:         canaryAddress,
+		GrafanaAddress:        grafanaAddress,
 		StagingIngressAddress: stagingIngressAddress,
 		Name:                  nodePool.Cluster,
 		Provider:              k8sProvider,
 		UsageAccess:           usageAccess,
+		CatalogAccess:         catalogAccess,
 	}, nil
 }
 

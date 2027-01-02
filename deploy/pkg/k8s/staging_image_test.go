@@ -31,3 +31,30 @@ func TestStagingBuildImage(t *testing.T) {
 		})
 	}
 }
+
+func TestProductionImagePinIsSpecificToRepositoryAndRelease(t *testing.T) {
+	const repo = "ghcr.io/modelcontextprotocol/registry"
+	digest := "sha256:" + strings.Repeat("a", 64)
+	pins := `{"` + repo + `:1.8.25":"` + digest + `","` + repo + `:9.1.0":"invalid"}`
+	for _, tc := range []struct{ repo, version, want string }{
+		{repo, "1.8.25", repo + ":1.8.25@" + digest},
+		{repo, "1.8.26", repo + ":1.8.26"},
+		{usageImage, "1.8.25", usageImage + ":1.8.25"},
+		{repo, "9.1.0", ""},
+	} {
+		t.Run(tc.repo+"-"+tc.version, func(t *testing.T) {
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				got, err := productionImage(config.New(ctx, "mcp-registry"), tc.repo)
+				if (err != nil) != (tc.want == "") || got != tc.want {
+					t.Errorf("productionImage() = %q, %v; want %q", got, err, tc.want)
+				}
+				return nil
+			}, pulumi.WithMocks("image-test", "prod", ownershipMonitor{t}), func(info *pulumi.RunInfo) {
+				info.Config = map[string]string{"mcp-registry:imageTag": tc.version, "mcp-registry:productionImageDigests": pins}
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

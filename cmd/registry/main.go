@@ -12,14 +12,17 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/modelcontextprotocol/registry/internal/aicatalog"
 	"github.com/modelcontextprotocol/registry/internal/api"
 	v0 "github.com/modelcontextprotocol/registry/internal/api/handlers/v0"
 	"github.com/modelcontextprotocol/registry/internal/config"
 	"github.com/modelcontextprotocol/registry/internal/database"
+	"github.com/modelcontextprotocol/registry/internal/domainproof"
 	"github.com/modelcontextprotocol/registry/internal/importer"
 	"github.com/modelcontextprotocol/registry/internal/malware"
 	"github.com/modelcontextprotocol/registry/internal/service"
 	"github.com/modelcontextprotocol/registry/internal/telemetry"
+	"github.com/modelcontextprotocol/registry/internal/validators"
 )
 
 // Version info for the MCP Registry application
@@ -38,11 +41,13 @@ var (
 func main() {
 	// Parse command line flags
 	showVersion := flag.Bool("version", false, "Display version information")
+	osvSweep := flag.Bool("osv-sweep", false, "Run the signed OSV-only package sweep and exit")
 	malwareSweep := flag.Bool("malware-sweep", false, "Check every listed package against OSV malware records, report the matches and exit")
+	catalogPublisher := flag.Bool("ai-catalog-publisher", false, "Periodically publish the AI Catalog to Cloud Storage")
 	flag.Parse()
 
-	if *malwareSweep {
-		os.Exit(runMalwareSweep())
+	if *malwareSweep || *osvSweep {
+		os.Exit(runMalwareSweep(*osvSweep))
 	}
 
 	// Show version information if requested
@@ -63,13 +68,8 @@ func main() {
 
 	// Initialize configuration
 	cfg := config.NewConfig()
-	if err := cfg.ValidateMalwareCheckMode(); err != nil {
-		log.Fatalf("Invalid malware check configuration: %v", err)
-	}
 	poolLimits := database.PoolLimits{MaxConns: cfg.DatabaseMaxConnections, MinConns: cfg.DatabaseMinConnections}
-	if err := poolLimits.Validate(); err != nil {
-		log.Fatalf("Invalid database pool configuration: %v", err)
-	}
+	validateStartupConfig(cfg, poolLimits)
 
 	stopProfiling, err := telemetry.StartProfiling(os.Getenv("MCP_REGISTRY_ENABLE_PPROF") == "true")
 	if err != nil {
@@ -90,6 +90,13 @@ func main() {
 			log.Printf("Failed to shutdown telemetry: %v", err)
 		}
 	}()
+
+	if *catalogPublisher {
+		if err := runCatalogPublisher(cfg, metrics); err != nil {
+			log.Printf("AI Catalog publisher failed: %v", err)
+		}
+		return
+	}
 
 	// Connect to PostgreSQL with bounded retry. The DB endpoint can flap briefly
 	// during voluntary disruptions (node drains, rollouts) and without retry the
@@ -148,8 +155,15 @@ func main() {
 		BuildTime: BuildTime,
 	}
 
+	var catalog *aicatalog.Catalog
+	if cfg.EnableAICatalog {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		catalog = serveCatalog(ctx, cfg, db)
+	}
+
 	// Initialize HTTP server
-	server := api.NewServer(cfg, registryService, metrics, versionInfo, db)
+	server := api.NewServer(cfg, registryService, metrics, versionInfo, db, catalog)
 
 	// Start server in a goroutine so it doesn't block signal handling
 	go func() {
@@ -178,6 +192,20 @@ func main() {
 	log.Println("Server exiting")
 }
 
+func validateStartupConfig(cfg *config.Config, poolLimits database.PoolLimits) {
+	if cfg.RequireBoundDomainProofs || cfg.DomainAuthURL != "" {
+		if _, err := domainproof.BaseURL(cfg.DomainAuthURL); err != nil {
+			log.Fatalf("Invalid MCP_REGISTRY_DOMAIN_AUTH_URL: %v", err)
+		}
+	}
+	if err := cfg.ValidateMalwareCheckMode(); err != nil {
+		log.Fatalf("Invalid malware check configuration: %v", err)
+	}
+	if err := poolLimits.Validate(); err != nil {
+		log.Fatalf("Invalid database pool configuration: %v", err)
+	}
+}
+
 const (
 	malwareSweepTimeout    = 30 * time.Minute
 	malwareSweepOSVTimeout = 60 * time.Second
@@ -192,21 +220,33 @@ const (
 
 // runMalwareSweep checks every package the registry lists against OSV's
 // malware records and returns the process's exit status. It needs no database
-// and no credentials: it reads the registry's public listing.
+// or admin credentials. Optional report delivery uses a dedicated signing key.
 //
 // What it prints is what the hosted instance alerts on; see "Malware Checks"
 // in docs/administration/admin-operations.md. Matches are a finding, not a
-// failure, so the status is non-zero only when the sweep could not finish. A
+// failure. Scan and delivery failures produce a non-zero status. A
 // sweep that could not finish has still printed the matches it had confirmed.
-func runMalwareSweep() int {
+func runMalwareSweep(osvOnly bool) int {
 	cfg := config.NewConfig()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, malwareSweepTimeout)
 	defer cancel()
 
-	result, err := malware.Sweep(ctx, malware.SweepConfig{
+	var probes validators.SweepProbes
+	var oauth malware.OAuthProbe
+	if !osvOnly && cfg.MalwareSweepCoveragePreview && cfg.SweepSigningKey != "" {
+		oauth = probes.NewOAuthPreview(cfg.SweepOAuthGrantsFile)
+	}
+	result, err := malware.ScheduledSweep(ctx, malware.SweepConfig{
+		ProbeOAuth:         oauth,
+		OSVOnly:            osvOnly,
 		RegistryURL:        cfg.MalwareSweepRegistryURL,
+		SigningKey:         cfg.SweepSigningKey,
+		CoveragePreview:    cfg.MalwareSweepCoveragePreview,
+		ProbeHosted:        probes.ProbeHosted,
+		ProbeWebsite:       probes.ProbeWebsite,
+		Limits:             cfg.MalwareSweepLimits,
 		OSV:                malware.NewClient(cfg.OSVAPIURL, malwareSweepOSVTimeout, malwareSweepOSVRetries),
 		CheckPackagesExist: cfg.MalwareSweepMissingPackages,
 		ExistenceTimeout:   malwareSweepExistenceTimeout,

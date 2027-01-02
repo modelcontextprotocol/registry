@@ -28,6 +28,7 @@ type UpdateServerStatusBody struct {
 
 // UpdateServerStatusInput represents the input for updating server status
 type UpdateServerStatusInput struct {
+	Reason        string                 `header:"X-Moderation-Reason" maxLength:"500"`
 	Authorization string                 `header:"Authorization" doc:"Registry JWT token with publish or edit permissions" required:"true"`
 	ServerName    string                 `path:"serverName" doc:"URL-encoded server name" example:"com.example%2Fmy-server"`
 	Version       string                 `path:"version" doc:"URL-encoded version to update" example:"1.0.0"`
@@ -132,9 +133,11 @@ func RegisterStatusEndpoints(api huma.API, pathPrefix string, registry service.R
 		}
 
 		// Verify publish or edit permissions for this server
-		hasPublish := jwtManager.HasPermission(currentServer.Server.Name, auth.PermissionActionPublish, claims.Permissions)
-		hasEdit := jwtManager.HasPermission(currentServer.Server.Name, auth.PermissionActionEdit, claims.Permissions)
-		if !hasPublish && !hasEdit {
+		ctx, allowed, err := publisherContext(ctx, registry, jwtManager, claims, currentServer.Server.Name, true)
+		if err != nil {
+			return nil, registryTokenError(err)
+		}
+		if !allowed {
 			return nil, huma.Error403Forbidden("You do not have publish or edit permissions for this server")
 		}
 
@@ -146,24 +149,46 @@ func RegisterStatusEndpoints(api huma.API, pathPrefix string, registry service.R
 		}
 
 		// Build status change request
+		ctx = statusModerationContext(ctx, claims, input.Reason, input.Body.StatusMessage)
 		statusChange := buildStatusChangeRequestFromBody(input.Body, moderator)
 
 		// Update the server status using the service
 		updatedServer, err := registry.UpdateServerStatus(ctx, serverName, version, statusChange)
+		if errors.Is(err, database.ErrGitHubOwner) {
+			return nil, huma.Error403Forbidden(database.ErrGitHubOwner.Error())
+		}
 		if err != nil {
-			if errors.Is(err, database.ErrNotFound) {
-				return nil, huma.Error404NotFound("Server not found")
-			}
-			if errors.Is(err, database.ErrModerationHold) {
-				return nil, huma.Error403Forbidden("Only a registry moderator can change a held version")
-			}
-			return nil, huma.Error400BadRequest("Failed to update server status", err)
+			return nil, statusUpdateError(err)
 		}
 
 		return &Response[apiv0.ServerResponse]{
 			Body: *updatedServer,
 		}, nil
 	})
+}
+
+func statusUpdateError(err error) error {
+	switch {
+	case errors.Is(err, database.ErrNotFound):
+		return huma.Error404NotFound("Server not found")
+	case errors.Is(err, service.ErrRestoreBusy):
+		return huma.Error503ServiceUnavailable(err.Error())
+	case errors.Is(err, service.ErrEditConflict):
+		return huma.Error409Conflict("Server changed during restore. Fetch it again before retrying.")
+	case errors.Is(err, database.ErrEndpointBlocked):
+		return huma.Error403Forbidden(database.ErrEndpointBlocked.Error())
+	case errors.Is(err, database.ErrModerationHold):
+		return huma.Error403Forbidden("Only a registry moderator can change a held version")
+	default:
+		return huma.Error400BadRequest("Failed to update server status", err)
+	}
+}
+
+func statusModerationContext(ctx context.Context, claims *auth.JWTClaims, reason string, message *string) context.Context {
+	if reason == "" && message != nil {
+		reason = *message
+	}
+	return moderationContext(ctx, claims, "status", reason, nil)
 }
 
 func hasModerationAuthority(permissions []auth.Permission) bool {
@@ -190,6 +215,7 @@ func buildStatusChangeRequestFromBody(body UpdateServerStatusBody, moderator boo
 
 // UpdateAllVersionsStatusInput represents the input for updating all versions' status
 type UpdateAllVersionsStatusInput struct {
+	Reason        string                 `header:"X-Moderation-Reason" maxLength:"500"`
 	Authorization string                 `header:"Authorization" doc:"Registry JWT token with publish or edit permissions" required:"true"`
 	ServerName    string                 `path:"serverName" doc:"URL-encoded server name" example:"com.example%2Fmy-server"`
 	Body          UpdateServerStatusBody `body:""`
@@ -247,9 +273,11 @@ func RegisterAllVersionsStatusEndpoints(api huma.API, pathPrefix string, registr
 		}
 
 		// Verify publish or edit permissions for this server
-		hasPublish := jwtManager.HasPermission(currentServer.Server.Name, auth.PermissionActionPublish, claims.Permissions)
-		hasEdit := jwtManager.HasPermission(currentServer.Server.Name, auth.PermissionActionEdit, claims.Permissions)
-		if !hasPublish && !hasEdit {
+		ctx, allowed, err := publisherContext(ctx, registry, jwtManager, claims, currentServer.Server.Name, true)
+		if err != nil {
+			return nil, registryTokenError(err)
+		}
+		if !allowed {
 			return nil, huma.Error403Forbidden("You do not have publish or edit permissions for this server")
 		}
 
@@ -270,18 +298,16 @@ func RegisterAllVersionsStatusEndpoints(api huma.API, pathPrefix string, registr
 		}
 
 		// Build status change request
+		ctx = statusModerationContext(ctx, claims, input.Reason, input.Body.StatusMessage)
 		statusChange := buildStatusChangeRequestFromBody(input.Body, moderator)
 
 		// Update all versions' status using the service
 		updatedServers, err := registry.UpdateAllVersionsStatus(ctx, serverName, statusChange)
+		if errors.Is(err, database.ErrGitHubOwner) {
+			return nil, huma.Error403Forbidden(database.ErrGitHubOwner.Error())
+		}
 		if err != nil {
-			if errors.Is(err, database.ErrNotFound) {
-				return nil, huma.Error404NotFound("Server not found")
-			}
-			if errors.Is(err, database.ErrModerationHold) {
-				return nil, huma.Error403Forbidden("Only a registry moderator can change a held version")
-			}
-			return nil, huma.Error400BadRequest("Failed to update server status", err)
+			return nil, statusUpdateError(err)
 		}
 
 		// Convert to response format

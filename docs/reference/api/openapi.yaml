@@ -83,9 +83,23 @@ paths:
   /v0.1/servers/{serverName}/versions:
     get:
       tags: [servers]
-      summary: List all versions of an MCP server
-      description: Returns all available versions for a specific MCP server, ordered by publication date (newest first)
+      summary: List versions of an MCP server
+      description: Returns one page of versions, newest publication first. Keep the same server name and include_deleted setting when following metadata.nextCursor.
       parameters:
+        - name: cursor
+          in: query
+          description: Opaque metadata.nextCursor value from the previous page
+          schema:
+            type: string
+            maxLength: 544
+        - name: limit
+          in: query
+          description: Maximum number of versions per page. Specify explicitly for histories over 100 versions when include_deleted is true.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 100
         - name: serverName
           in: path
           required: true
@@ -102,11 +116,13 @@ paths:
             default: false
       responses:
         '200':
-          description: A list of all versions for the server
+          description: A page of versions for the server
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ServerList'
+        '422':
+          description: Invalid cursor or limit, or a missing limit for a multi-page history with include_deleted enabled
         '404':
           description: Server not found
           content:

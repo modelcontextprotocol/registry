@@ -2,13 +2,13 @@ package registries
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"time"
 
+	apiv0 "github.com/modelcontextprotocol/registry/pkg/api/v0"
 	"github.com/modelcontextprotocol/registry/pkg/model"
 )
 
@@ -74,25 +74,28 @@ func validateNPMPackage(ctx context.Context, pkg model.Package, serverName strin
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("failed to fetch package metadata from NPM: %w", err)
+		return failuref(model.RegistryTypeNPM, apiv0.PackageRegistryUnavailable, "failed to fetch package metadata from NPM: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusTooManyRequests && Throttled(resp) {
+		return failuref(model.RegistryTypeNPM, apiv0.PackageRegistryUnavailable, "request throttled by package registry, retry later")
+	}
 
 	if resp.StatusCode != http.StatusOK {
 		return npmFetchStatusError(ctx, client, pkg, resp.StatusCode)
 	}
 
 	var npmResp NPMPackageResponse
-	if err := json.NewDecoder(resp.Body).Decode(&npmResp); err != nil {
-		return fmt.Errorf("failed to parse NPM package metadata: %w", err)
+	if err := decodePackageResponse(resp.Body, &npmResp); err != nil {
+		return failuref(model.RegistryTypeNPM, apiv0.PackageRegistryUnavailable, "failed to parse NPM package metadata: %w", err)
 	}
 
 	if npmResp.MCPName == "" {
-		return fmt.Errorf("NPM package '%s' is missing required 'mcpName' field. Add this to your package.json: \"mcpName\": \"%s\"", pkg.Identifier, serverName)
+		return failuref(model.RegistryTypeNPM, apiv0.PackageOwnershipFailed, "NPM package '%s' is missing required 'mcpName' field. Add this to your package.json: \"mcpName\": \"%s\"", pkg.Identifier, serverName)
 	}
 
 	if npmResp.MCPName != serverName {
-		return fmt.Errorf("NPM package ownership validation failed. Expected mcpName '%s', got '%s'", serverName, npmResp.MCPName)
+		return failuref(model.RegistryTypeNPM, apiv0.PackageOwnershipFailed, "NPM package ownership validation failed. Expected mcpName '%s', got '%s'", serverName, npmResp.MCPName)
 	}
 
 	// NPM answers a dist-tag such as "next" with whichever release the tag
@@ -131,9 +134,9 @@ func npmFetchStatusError(ctx context.Context, client *http.Client, pkg model.Pac
 	case status == http.StatusNotFound:
 		return npmVersion404Error(ctx, client, pkg)
 	case status == http.StatusTooManyRequests:
-		return fmt.Errorf("NPM rate-limited the metadata request for package '%s' (status: 429). Likely transient, retry later", pkg.Identifier)
+		return failuref(model.RegistryTypeNPM, apiv0.PackageRegistryUnavailable, "NPM rate-limited the metadata request for package '%s' (status: 429). Likely transient, retry later", pkg.Identifier)
 	case status >= 500 && status < 600:
-		return fmt.Errorf("NPM upstream error fetching metadata for package '%s' (status: %d). Likely transient, retry later", pkg.Identifier, status)
+		return failuref(model.RegistryTypeNPM, apiv0.PackageRegistryUnavailable, "NPM upstream error fetching metadata for package '%s' (status: %d). Likely transient, retry later", pkg.Identifier, status)
 	default:
 		return fmt.Errorf("NPM package '%s' metadata fetch failed (status: %d)", pkg.Identifier, status)
 	}
@@ -147,16 +150,16 @@ func npmFetchStatusError(ctx context.Context, client *http.Client, pkg model.Pac
 func npmVersion404Error(ctx context.Context, client *http.Client, pkg model.Package) error {
 	switch probeNPMPackage(ctx, client, pkg.RegistryBaseURL, pkg.Identifier) {
 	case npmPackageExists:
-		return fmt.Errorf("NPM package '%s' exists, but version '%s' was not found (status: 404). A newly published release can take a moment to appear on the registry. Wait and retry, or publish version '%s' before registering it", pkg.Identifier, pkg.Version, pkg.Version)
+		return failuref(model.RegistryTypeNPM, apiv0.PackageVersionNotFound, "NPM package '%s' exists, but version '%s' was not found (status: 404). A newly published release can take a moment to appear on the registry. Wait and retry, or publish version '%s' before registering it", pkg.Identifier, pkg.Version, pkg.Version)
 	case npmPackageMissing:
-		return fmt.Errorf("NPM package '%s' not found (status: 404)", pkg.Identifier)
+		return failuref(model.RegistryTypeNPM, apiv0.PackageInvalid, "NPM package '%s' not found (status: 404)", pkg.Identifier)
 	case npmPackageTransient:
-		return fmt.Errorf("NPM could not confirm package '%s' version '%s' (version status: 404, package check inconclusive). Likely transient, retry later", pkg.Identifier, pkg.Version)
+		return failuref(model.RegistryTypeNPM, apiv0.PackageRegistryUnavailable, "NPM could not confirm package '%s' version '%s' (version status: 404, package check inconclusive). Likely transient, retry later", pkg.Identifier, pkg.Version)
 	case npmPackageUnknown:
 		// Probe returned an unclassifiable status, so fall through to the
 		// best-effort message below.
 	}
-	return fmt.Errorf("NPM package '%s' version '%s' not found (status: 404)", pkg.Identifier, pkg.Version)
+	return failuref(model.RegistryTypeNPM, apiv0.PackageInvalid, "NPM package '%s' version '%s' not found (status: 404)", pkg.Identifier, pkg.Version)
 }
 
 // probeNPMPackage checks whether a package exists on the NPM registry regardless
@@ -180,6 +183,9 @@ func probeNPMPackage(ctx context.Context, client *http.Client, baseURL, identifi
 		return npmPackageTransient
 	}
 	defer resp.Body.Close()
+	if Throttled(resp) {
+		return npmPackageTransient
+	}
 
 	switch {
 	case resp.StatusCode == http.StatusOK:

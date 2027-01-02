@@ -1,6 +1,7 @@
 package auth_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -12,10 +13,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
 	"github.com/golang-jwt/jwt/v5"
+	v0 "github.com/modelcontextprotocol/registry/internal/api/handlers/v0"
 	"github.com/modelcontextprotocol/registry/internal/api/handlers/v0/auth"
 	internalauth "github.com/modelcontextprotocol/registry/internal/auth"
 	"github.com/modelcontextprotocol/registry/internal/config"
+	"github.com/modelcontextprotocol/registry/internal/database"
+	"github.com/modelcontextprotocol/registry/internal/service"
+	apiv0 "github.com/modelcontextprotocol/registry/pkg/api/v0"
+	"github.com/modelcontextprotocol/registry/pkg/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -26,7 +34,7 @@ const (
 	scopeTestKeyID    = "scope-test-key-1"
 )
 
-func newScopeTestEnv(t *testing.T) (*auth.GitHubOIDCHandler, *internalauth.JWTManager, func(jwt.MapClaims) string) {
+func newScopeTestEnv(t *testing.T, blocks internalauth.NamespaceBlockReader) (*auth.GitHubOIDCHandler, *internalauth.JWTManager, func(jwt.MapClaims) string) {
 	t.Helper()
 
 	privKey, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -55,17 +63,21 @@ func newScopeTestEnv(t *testing.T) (*auth.GitHubOIDCHandler, *internalauth.JWTMa
 		GitHubOIDCAudience: scopeTestAudience,
 	}
 	jwtManager := internalauth.NewJWTManager(cfg)
+	if blocks != nil {
+		jwtManager = internalauth.NewRegistryJWTManager(cfg, blocks)
+	}
 	handler := auth.NewGitHubOIDCHandler(cfg, jwtManager)
 	handler.SetValidator(auth.NewMockOIDCValidator(srv.URL, scopeTestIssuer))
 
 	sign := func(extra jwt.MapClaims) string {
 		t.Helper()
 		claims := jwt.MapClaims{
-			"iss":              scopeTestIssuer,
-			"sub":              "repo:octo-org/octo-repo:ref:refs/heads/main",
-			"aud":              scopeTestAudience,
-			"exp":              time.Now().Add(10 * time.Minute).Unix(),
-			"repository_owner": "octo-org",
+			"iss":                 scopeTestIssuer,
+			"sub":                 "repo:octo-org/octo-repo:ref:refs/heads/main",
+			"aud":                 scopeTestAudience,
+			"exp":                 time.Now().Add(10 * time.Minute).Unix(),
+			"repository_owner":    "octo-org",
+			"repository_owner_id": "12345",
 		}
 		for k, v := range extra {
 			claims[k] = v
@@ -83,7 +95,7 @@ func newScopeTestEnv(t *testing.T) (*auth.GitHubOIDCHandler, *internalauth.JWTMa
 func TestGitHubOIDCHandler_CustomPropertyScoping_Allow(t *testing.T) {
 	t.Parallel()
 
-	handler, jwtManager, sign := newScopeTestEnv(t)
+	handler, jwtManager, sign := newScopeTestEnv(t, nil)
 
 	tests := []struct {
 		name             string
@@ -118,9 +130,9 @@ func TestGitHubOIDCHandler_CustomPropertyScoping_Allow(t *testing.T) {
 			deniedResource:   "io.github.octo-org/server-c",
 		},
 		{
-			name: "multi_select JSON string array",
+			name: "multi-select claim as emitted by GitHub",
 			extraClaims: jwt.MapClaims{
-				"repo_property_mcp_registry_publish": []string{"io.github.octo-org/server-a", "io.github.octo-org/server-b"},
+				"repo_property_mcp_registry_publish": "io.github.octo-org/server-a,io.github.octo-org/server-b",
 			},
 			expectedPatterns: []string{"io.github.octo-org/server-a", "io.github.octo-org/server-b"},
 			allowedResource:  "io.github.octo-org/server-a",
@@ -185,6 +197,7 @@ func TestGitHubOIDCHandler_CustomPropertyScoping_Allow(t *testing.T) {
 				expectedPerms = append(expectedPerms, internalauth.Permission{
 					Action:          internalauth.PermissionActionPublish,
 					ResourcePattern: pattern,
+					GitHubOwnerID:   12345,
 				})
 			}
 			assert.Equal(t, expectedPerms, claims.Permissions)
@@ -197,7 +210,7 @@ func TestGitHubOIDCHandler_CustomPropertyScoping_Allow(t *testing.T) {
 func TestGitHubOIDCHandler_CustomPropertyScoping_Reject(t *testing.T) {
 	t.Parallel()
 
-	handler, _, sign := newScopeTestEnv(t)
+	handler, _, sign := newScopeTestEnv(t, nil)
 
 	tests := []struct {
 		name        string
@@ -219,13 +232,6 @@ func TestGitHubOIDCHandler_CustomPropertyScoping_Reject(t *testing.T) {
 			errContains: "none",
 		},
 		{
-			name: "explicit none in array denies publishing",
-			extraClaims: jwt.MapClaims{
-				"repo_property_mcp_registry_publish": []string{"none"},
-			},
-			errContains: "none",
-		},
-		{
 			name: "empty string fails closed",
 			extraClaims: jwt.MapClaims{
 				"repo_property_mcp_registry_publish": "",
@@ -243,13 +249,6 @@ func TestGitHubOIDCHandler_CustomPropertyScoping_Reject(t *testing.T) {
 			name: "null value fails closed instead of falling back to org wildcard",
 			extraClaims: jwt.MapClaims{
 				"repo_property_mcp_registry_publish": nil,
-			},
-			errContains: "empty",
-		},
-		{
-			name: "empty array fails closed",
-			extraClaims: jwt.MapClaims{
-				"repo_property_mcp_registry_publish": []string{},
 			},
 			errContains: "empty",
 		},
@@ -332,40 +331,34 @@ func TestGitHubOIDCHandler_CustomPropertyScoping_Reject(t *testing.T) {
 			errContains: "is invalid",
 		},
 		{
+			name: "array cannot grant permissions",
+			extraClaims: jwt.MapClaims{
+				"repo_property_mcp_registry_publish": []string{"io.github.octo-org/server-a"},
+			},
+			errContains: "must be a string",
+		},
+		{
 			name: "non-string numeric claim fails closed",
 			extraClaims: jwt.MapClaims{
 				"repo_property_mcp_registry_publish": 123,
 			},
-			errContains: "must be a string or array of strings",
+			errContains: "must be a string",
 		},
 		{
 			name: "boolean claim fails closed",
 			extraClaims: jwt.MapClaims{
 				"repo_property_mcp_registry_publish": true,
 			},
-			errContains: "must be a string or array of strings",
+			errContains: "must be a string",
 		},
 		{
 			name: "object claim fails closed",
 			extraClaims: jwt.MapClaims{
 				"repo_property_mcp_registry_publish": map[string]string{"server": "io.github.octo-org/server-a"},
 			},
-			errContains: "must be a string or array of strings",
+			errContains: "must be a string",
 		},
-		{
-			name: "array with non-string element fails closed",
-			extraClaims: jwt.MapClaims{
-				"repo_property_mcp_registry_publish": []any{"io.github.octo-org/server-a", 42},
-			},
-			errContains: "array elements must be strings",
-		},
-		{
-			name: "array with null element fails closed",
-			extraClaims: jwt.MapClaims{
-				"repo_property_mcp_registry_publish": []any{"io.github.octo-org/server-a", nil},
-			},
-			errContains: "array elements must be strings",
-		},
+
 		{
 			name: "environment property set but token has no environment claim",
 			extraClaims: jwt.MapClaims{
@@ -400,6 +393,14 @@ func TestGitHubOIDCHandler_CustomPropertyScoping_Reject(t *testing.T) {
 			errContains: "failed to parse token",
 		},
 		{
+			name: "exact grants require a numeric owner ID",
+			extraClaims: jwt.MapClaims{
+				"repository_owner_id":                "",
+				"repo_property_mcp_registry_publish": "io.github.octo-org/server-a",
+			},
+			errContains: "invalid repository owner",
+		},
+		{
 			name: "invalid repository owner fails closed when publish property is present",
 			extraClaims: jwt.MapClaims{
 				"repository_owner":                   "invalid@owner",
@@ -417,6 +418,56 @@ func TestGitHubOIDCHandler_CustomPropertyScoping_Reject(t *testing.T) {
 			require.Error(t, err)
 			assert.Nil(t, resp)
 			assert.Contains(t, err.Error(), tt.errContains)
+		})
+	}
+}
+
+// Exercise the database ownership check as well as the signed OIDC exchange.
+func TestScopedOIDCWrites(t *testing.T) {
+	for _, prefix := range []string{"/v0", "/v0.1"} {
+		t.Run(prefix, func(t *testing.T) {
+			db := database.NewTestDB(t).(*database.PostgreSQL)
+			handler, manager, sign := newScopeTestEnv(t, db)
+			cfg := &config.Config{}
+			svc := service.NewRegistryService(db, cfg)
+			mux := http.NewServeMux()
+			api := humago.New(mux, huma.DefaultConfig("Test", "1.0"))
+			v0.RegisterPublishEndpoint(api, prefix, svc, cfg, manager)
+			v0.RegisterStatusEndpoints(api, prefix, svc, manager)
+			const server = "io.github.octo-org/server-a"
+			exchange := func(ownerID string) string {
+				t.Helper()
+				response, err := handler.ExchangeToken(t.Context(), sign(jwt.MapClaims{
+					"repository_owner_id":                    ownerID,
+					"repo_property_mcp_registry_publish":     server,
+					"repo_property_mcp_registry_environment": "production",
+					"environment":                            "production",
+				}))
+				require.NoError(t, err)
+				return response.RegistryToken
+			}
+			send := func(token, method, path string, body any, want int) {
+				t.Helper()
+				data, err := json.Marshal(body)
+				require.NoError(t, err)
+				req := httptest.NewRequest(method, prefix+path, bytes.NewReader(data))
+				req.Header.Set("Authorization", "Bearer "+token)
+				req.Header.Set("Content-Type", "application/json")
+				w := httptest.NewRecorder()
+				mux.ServeHTTP(w, req)
+				require.Equal(t, want, w.Code, "%s %s", method, path)
+			}
+			token := exchange("12345")
+			listing := apiv0.ServerJSON{Name: server, Schema: model.CurrentSchemaURL, Version: "1.0.0", Description: "Test server", WebsiteURL: "https://example.org/setup"}
+			send(token, http.MethodPost, "/publish", listing, http.StatusOK)
+			const statusPath = "/servers/io.github.octo-org%2Fserver-a/versions/1.0.0/status"
+			status := map[string]string{"status": "deprecated"}
+			send(exchange("98765"), http.MethodPatch, statusPath, status, http.StatusForbidden)
+			send(token, http.MethodPatch, statusPath, status, http.StatusOK)
+			listing.Name = "io.github.octo-org/server-b"
+			send(token, http.MethodPost, "/publish", listing, http.StatusForbidden)
+			require.NoError(t, db.SetNamespaceBlocked(t.Context(), "io.github.octo-org", true))
+			send(token, http.MethodPatch, statusPath, status, http.StatusForbidden)
 		})
 	}
 }

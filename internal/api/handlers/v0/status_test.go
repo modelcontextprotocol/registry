@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -100,7 +101,12 @@ func TestUpdateServerStatusEndpoint(t *testing.T) {
 
 	// Create the test servers
 	for _, server := range testServers {
-		_, err := registryService.CreateServer(context.Background(), server)
+		namespace, _, _ := strings.Cut(server.Name, "/")
+		ownerID := int64(101)
+		if namespace == "io.github.otheruser" {
+			ownerID = 102
+		}
+		_, err := registryService.CreateServer(database.WithGitHubOwner(t.Context(), namespace, ownerID), server)
 		require.NoError(t, err)
 	}
 
@@ -150,7 +156,7 @@ func TestUpdateServerStatusEndpoint(t *testing.T) {
 				AuthMethod:        auth.MethodGitHubAT,
 				AuthMethodSubject: "testuser",
 				Permissions: []auth.Permission{
-					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*"},
+					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*", GitHubOwnerID: 101},
 				},
 			},
 			requestBody: v0.UpdateServerStatusBody{
@@ -170,7 +176,7 @@ func TestUpdateServerStatusEndpoint(t *testing.T) {
 				AuthMethod:        auth.MethodGitHubAT,
 				AuthMethodSubject: "testuser",
 				Permissions: []auth.Permission{
-					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*"},
+					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*", GitHubOwnerID: 101},
 				},
 			},
 			requestBody: v0.UpdateServerStatusBody{
@@ -193,7 +199,7 @@ func TestUpdateServerStatusEndpoint(t *testing.T) {
 				AuthMethod:        auth.MethodGitHubAT,
 				AuthMethodSubject: "testuser",
 				Permissions: []auth.Permission{
-					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*"},
+					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*", GitHubOwnerID: 101},
 				},
 			},
 			requestBody: v0.UpdateServerStatusBody{
@@ -215,7 +221,7 @@ func TestUpdateServerStatusEndpoint(t *testing.T) {
 				AuthMethod:        auth.MethodGitHubAT,
 				AuthMethodSubject: "testuser",
 				Permissions: []auth.Permission{
-					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*"},
+					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*", GitHubOwnerID: 101},
 				},
 			},
 			requestBody: v0.UpdateServerStatusBody{
@@ -266,7 +272,7 @@ func TestUpdateServerStatusEndpoint(t *testing.T) {
 				AuthMethod:        auth.MethodGitHubAT,
 				AuthMethodSubject: "testuser",
 				Permissions: []auth.Permission{
-					{Action: "read", ResourcePattern: "io.github.testuser/*"},
+					{Action: "read", ResourcePattern: "io.github.testuser/*", GitHubOwnerID: 101},
 				},
 			},
 			requestBody: v0.UpdateServerStatusBody{
@@ -283,7 +289,7 @@ func TestUpdateServerStatusEndpoint(t *testing.T) {
 				AuthMethod:        auth.MethodGitHubAT,
 				AuthMethodSubject: "testuser",
 				Permissions: []auth.Permission{
-					{Action: auth.PermissionActionEdit, ResourcePattern: "io.github.testuser/*"},
+					{Action: auth.PermissionActionEdit, ResourcePattern: "io.github.testuser/*", GitHubOwnerID: 101},
 				},
 			},
 			requestBody: v0.UpdateServerStatusBody{
@@ -303,8 +309,8 @@ func TestUpdateServerStatusEndpoint(t *testing.T) {
 				AuthMethod:        auth.MethodGitHubAT,
 				AuthMethodSubject: "testuser",
 				Permissions: []auth.Permission{
-					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*"},
-					{Action: auth.PermissionActionEdit, ResourcePattern: "io.github.testuser/*"},
+					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*", GitHubOwnerID: 101},
+					{Action: auth.PermissionActionEdit, ResourcePattern: "io.github.testuser/*", GitHubOwnerID: 101},
 				},
 			},
 			requestBody: v0.UpdateServerStatusBody{
@@ -324,7 +330,7 @@ func TestUpdateServerStatusEndpoint(t *testing.T) {
 				AuthMethod:        auth.MethodGitHubAT,
 				AuthMethodSubject: "testuser",
 				Permissions: []auth.Permission{
-					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*"},
+					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*", GitHubOwnerID: 101},
 				},
 			},
 			requestBody: v0.UpdateServerStatusBody{
@@ -341,7 +347,7 @@ func TestUpdateServerStatusEndpoint(t *testing.T) {
 				AuthMethod:        auth.MethodGitHubAT,
 				AuthMethodSubject: "testuser",
 				Permissions: []auth.Permission{
-					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*"},
+					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*", GitHubOwnerID: 101},
 				},
 			},
 			requestBody: v0.UpdateServerStatusBody{
@@ -358,7 +364,7 @@ func TestUpdateServerStatusEndpoint(t *testing.T) {
 				AuthMethod:        auth.MethodGitHubAT,
 				AuthMethodSubject: "testuser",
 				Permissions: []auth.Permission{
-					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*"},
+					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*", GitHubOwnerID: 101},
 				},
 			},
 			requestBody: v0.UpdateServerStatusBody{
@@ -381,7 +387,7 @@ func TestUpdateServerStatusEndpoint(t *testing.T) {
 				AuthMethod:        auth.MethodGitHubAT,
 				AuthMethodSubject: "testuser",
 				Permissions: []auth.Permission{
-					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*"},
+					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*", GitHubOwnerID: 101},
 				},
 			},
 			requestBody: v0.UpdateServerStatusBody{
@@ -599,7 +605,7 @@ func TestUpdateAllVersionsStatusEndpoint(t *testing.T) {
 			ID:     "testuser/multi-version-server",
 		},
 	}
-	_, err = registryService.CreateServer(context.Background(), multiVersionServer)
+	_, err = registryService.CreateServer(database.WithGitHubOwner(t.Context(), "io.github.testuser", 101), multiVersionServer)
 	require.NoError(t, err)
 
 	// Add more versions
@@ -643,7 +649,7 @@ func TestUpdateAllVersionsStatusEndpoint(t *testing.T) {
 				AuthMethod:        auth.MethodGitHubAT,
 				AuthMethodSubject: "testuser",
 				Permissions: []auth.Permission{
-					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*"},
+					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*", GitHubOwnerID: 101},
 				},
 			},
 			requestBody: v0.UpdateServerStatusBody{
@@ -669,7 +675,7 @@ func TestUpdateAllVersionsStatusEndpoint(t *testing.T) {
 				AuthMethod:        auth.MethodGitHubAT,
 				AuthMethodSubject: "testuser",
 				Permissions: []auth.Permission{
-					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*"},
+					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*", GitHubOwnerID: 101},
 				},
 			},
 			requestBody: v0.UpdateServerStatusBody{
@@ -694,7 +700,7 @@ func TestUpdateAllVersionsStatusEndpoint(t *testing.T) {
 				AuthMethod:        auth.MethodGitHubAT,
 				AuthMethodSubject: "testuser",
 				Permissions: []auth.Permission{
-					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*"},
+					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*", GitHubOwnerID: 101},
 				},
 			},
 			requestBody: v0.UpdateServerStatusBody{
@@ -736,7 +742,7 @@ func TestUpdateAllVersionsStatusEndpoint(t *testing.T) {
 				AuthMethod:        auth.MethodGitHubAT,
 				AuthMethodSubject: "testuser",
 				Permissions: []auth.Permission{
-					{Action: "read", ResourcePattern: "io.github.testuser/*"},
+					{Action: "read", ResourcePattern: "io.github.testuser/*", GitHubOwnerID: 101},
 				},
 			},
 			requestBody: v0.UpdateServerStatusBody{
@@ -752,7 +758,7 @@ func TestUpdateAllVersionsStatusEndpoint(t *testing.T) {
 				AuthMethod:        auth.MethodGitHubAT,
 				AuthMethodSubject: "testuser",
 				Permissions: []auth.Permission{
-					{Action: auth.PermissionActionEdit, ResourcePattern: "io.github.testuser/*"},
+					{Action: auth.PermissionActionEdit, ResourcePattern: "io.github.testuser/*", GitHubOwnerID: 101},
 				},
 			},
 			requestBody: v0.UpdateServerStatusBody{
@@ -774,8 +780,8 @@ func TestUpdateAllVersionsStatusEndpoint(t *testing.T) {
 				AuthMethod:        auth.MethodGitHubAT,
 				AuthMethodSubject: "testuser",
 				Permissions: []auth.Permission{
-					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*"},
-					{Action: auth.PermissionActionEdit, ResourcePattern: "io.github.testuser/*"},
+					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*", GitHubOwnerID: 101},
+					{Action: auth.PermissionActionEdit, ResourcePattern: "io.github.testuser/*", GitHubOwnerID: 101},
 				},
 			},
 			requestBody: v0.UpdateServerStatusBody{
@@ -797,7 +803,7 @@ func TestUpdateAllVersionsStatusEndpoint(t *testing.T) {
 				AuthMethod:        auth.MethodGitHubAT,
 				AuthMethodSubject: "testuser",
 				Permissions: []auth.Permission{
-					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*"},
+					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*", GitHubOwnerID: 101},
 				},
 			},
 			requestBody: v0.UpdateServerStatusBody{
@@ -813,7 +819,7 @@ func TestUpdateAllVersionsStatusEndpoint(t *testing.T) {
 				AuthMethod:        auth.MethodGitHubAT,
 				AuthMethodSubject: "testuser",
 				Permissions: []auth.Permission{
-					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*"},
+					{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*", GitHubOwnerID: 101},
 				},
 			},
 			requestBody: v0.UpdateServerStatusBody{
@@ -898,8 +904,8 @@ func TestModeratorHoldLifecycle(t *testing.T) {
 	v0.RegisterStatusEndpoints(api, "/v0", registry, auth.NewJWTManager(cfg))
 	v0.RegisterAllVersionsStatusEndpoints(api, "/v0", registry, auth.NewJWTManager(cfg))
 	moderator := auth.Permission{Action: auth.PermissionActionEdit, ResourcePattern: "*"}
-	publisher := auth.Permission{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*"}
-	editor := auth.Permission{Action: auth.PermissionActionEdit, ResourcePattern: "io.github.testuser/*"}
+	publisher := auth.Permission{Action: auth.PermissionActionPublish, ResourcePattern: "io.github.testuser/*", GitHubOwnerID: 101}
+	editor := auth.Permission{Action: auth.PermissionActionEdit, ResourcePattern: "io.github.testuser/*", GitHubOwnerID: 101}
 	patch := func(scope auth.Permission, version string, status model.Status, want int) {
 		t.Helper()
 		path := "/v0/servers/" + url.PathEscape(name)
