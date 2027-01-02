@@ -83,10 +83,11 @@ func (db *PostgreSQL) SweepBudget(ctx context.Context, b malware.BudgetRequest) 
 // previous listings, credentials, admin reasons, or signing material.
 const recoverable = ` FROM moderation_actions a
  JOIN servers s ON s.server_name=a.previous_listing->'server'->>'name'
- AND s.version=a.previous_listing->'server'->>'version' AND s.updated_at=a.written_at
+ AND s.version=a.previous_listing->'server'->>'version'
+ AND COALESCE(s.content_updated_at, s.updated_at)=a.written_at
  LEFT JOIN moderation_history request ON request.recheck_action_id=a.id
  WHERE (a.acted_at>now()-interval '7 days' OR
-   (request.recorded_at>now()-interval '7 days' AND request.requested_revision=s.updated_at
+   (request.recorded_at>now()-interval '7 days' AND request.requested_revision=a.written_at
     AND s.moderation_hold AND a.rule IN ('broken','image-hold')
     AND (a.recovery_checked_at IS NULL OR a.recovery_checked_at<request.recorded_at)))
  AND a.undone_at IS NULL AND a.recovery_alerted_at IS NULL

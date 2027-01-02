@@ -234,7 +234,8 @@ func (db *PostgreSQL) applyEndpointHold(ctx context.Context, tx pgx.Tx, h *Endpo
 	var id int64
 	err = tx.QueryRow(ctx, `SELECT id FROM endpoint_watches w WHERE id=$1 AND enforcing AND mode_revision=$2 AND fingerprint=$3
  AND revoked_at IS NULL AND expires_at>clock_timestamp()
- AND (SELECT count(*) FROM endpoint_matches m JOIN servers s USING(server_name,version,updated_at)
+ AND (SELECT count(*) FROM endpoint_matches m JOIN servers s ON s.server_name=m.server_name AND s.version=m.version
+ AND COALESCE(s.content_updated_at,s.updated_at)=m.updated_at
  JOIN endpoint_watches related ON related.id=m.watch_id
  WHERE related.incident=w.incident AND related.revoked_at IS NULL AND related.expires_at>clock_timestamp() AND s.status<>'deleted')<=100
  AND COALESCE((SELECT action FROM moderation_history WHERE requested_revision IS NULL AND target=$4 AND version=$5 ORDER BY id DESC LIMIT 1),'') NOT IN ('restore','automation-undo')

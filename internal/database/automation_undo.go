@@ -71,7 +71,7 @@ func (db *PostgreSQL) restoreListing(ctx context.Context, tx pgx.Tx, r recovery,
 	}
 	var ok bool
 	edit := r.rule == RuleRemove || r.rule == RuleImageRemove
-	err := tx.QueryRow(ctx, `SELECT updated_at=$3 AND moderation_hold=$4 FROM servers
+	err := tx.QueryRow(ctx, `SELECT COALESCE(content_updated_at, updated_at)=$3 AND moderation_hold=$4 FROM servers
  WHERE server_name=$1 AND version=$2 FOR UPDATE`, name, version, *r.written, !edit).Scan(&ok)
 	if err != nil {
 		return conflictIfMissing(err)

@@ -32,12 +32,14 @@ func saveMatches(ctx context.Context, tx pgx.Tx, id int64, matches []EndpointMat
 	if len(matches) == 0 {
 		return nil
 	}
-	// Re-observing a revision only refreshes its alternative proof. Keep
-	// the original source and suppress repeat notifications.
+	// Check the public revision before saving evidence, but key the match
+	// on content so later latest-only changes leave the incident intact.
+	// Re-observation refreshes proof without repeating notifications.
 	_, err := tx.Exec(ctx, `INSERT INTO endpoint_matches AS old(watch_id,server_name,version,updated_at,exact,source,verified_at,reported)
- SELECT $1,server,version,"updatedAt",exact,source,"verifiedAt",source='lookup'
- FROM jsonb_to_recordset($2::jsonb) AS x(server text,version text,"updatedAt" timestamptz,exact boolean,source text,"verifiedAt" timestamptz,status text)
- WHERE status<>'deleted' ORDER BY server,version
+ SELECT $1,x.server,x.version,COALESCE(s.content_updated_at,s.updated_at),x.exact,x.source,x."verifiedAt",x.source='lookup'
+ FROM jsonb_to_recordset($2::jsonb) AS x(server text,version text,"updatedAt" timestamptz,exact boolean,source text,"verifiedAt" timestamptz)
+ JOIN servers s ON s.server_name=x.server AND s.version=x.version AND s.updated_at=x."updatedAt"
+ WHERE s.status<>'deleted' ORDER BY x.server,x.version
  ON CONFLICT(watch_id,server_name,version) DO UPDATE SET
  updated_at=excluded.updated_at,exact=excluded.exact,verified_at=excluded.verified_at,
  reported=old.reported AND old.exact,
@@ -153,7 +155,7 @@ func (s *EndpointSummary) collectNew(ctx context.Context, tx pgx.Tx) error {
 	rows, err := tx.Query(ctx, `WITH fresh AS (
  UPDATE endpoint_matches m SET reported=true FROM endpoint_watches w,servers s
  WHERE m.watch_id=w.id AND w.revoked_at IS NULL AND w.expires_at>now()
- AND s.server_name=m.server_name AND s.version=m.version AND s.updated_at=m.updated_at
+ AND s.server_name=m.server_name AND s.version=m.version AND COALESCE(s.content_updated_at,s.updated_at)=m.updated_at
  AND s.status<>'deleted' AND m.exact AND NOT m.reported
  RETURNING w.incident)
  SELECT incident::text,count(*) FROM fresh GROUP BY incident`)

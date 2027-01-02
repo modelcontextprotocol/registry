@@ -36,6 +36,8 @@ func TestPublisherRecoveryPreview(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, reply.Revalidation.Preview)
 		require.Equal(t, "pending", reply.Code)
+		// Losing latest must not supersede the request or create a second one.
+		require.NoError(t, db.UnmarkAsLatest(ctx, nil, held.Server))
 	}
 	targets, err = recoveryTargets(ctx, db.pool)
 	require.NoError(t, err)

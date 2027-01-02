@@ -255,7 +255,8 @@ func endpointIncidents(ctx context.Context, exec Executor) (*EndpointDashboard, 
 		return out, nil
 	}
 	rows, err = exec.Query(ctx, `SELECT `+endpointFields+`,m.watch_id,m.exact,m.source,m.verified_at,count(*) OVER(PARTITION BY m.watch_id),count(*) OVER()
- FROM endpoint_matches m JOIN servers s USING(server_name,version,updated_at)
+ FROM endpoint_matches m JOIN servers s ON s.server_name=m.server_name AND s.version=m.version
+ AND COALESCE(s.content_updated_at,s.updated_at)=m.updated_at
  JOIN endpoint_watches w ON w.id=m.watch_id
  WHERE s.status<>'deleted' AND w.revoked_at IS NULL AND w.expires_at>now()
  ORDER BY m.exact DESC,m.watch_id,s.server_name,s.version LIMIT $1`, malware.MaxEndpointCandidates)

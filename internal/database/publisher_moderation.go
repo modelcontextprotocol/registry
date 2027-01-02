@@ -44,8 +44,8 @@ const publisherEvents = `SELECT h.id,h.recorded_at,h.version,h.action,
    SELECT FROM sweep_findings f WHERE f.id=a.finding_id AND f.revision=a.revision))),
  a.recovery_checked_at,a.recovery_alerted_at, s.moderation_hold
  FROM moderation_history h
- LEFT JOIN servers s ON h.requested_revision=s.updated_at AND h.target=s.server_name AND h.version=s.version
- LEFT JOIN moderation_actions a ON a.id=h.recheck_action_id AND a.rule IN ('broken','image-hold') AND a.undone_at IS NULL AND s.updated_at=a.written_at
+ LEFT JOIN servers s ON h.requested_revision=COALESCE(s.content_updated_at, s.updated_at) AND h.target=s.server_name AND h.version=s.version
+ LEFT JOIN moderation_actions a ON a.id=h.recheck_action_id AND a.rule IN ('broken','image-hold') AND a.undone_at IS NULL AND COALESCE(s.content_updated_at, s.updated_at)=a.written_at
  WHERE h.target=$1 AND h.version<>'' AND h.action IN ('edit','status','remove-package','takedown','restore','revalidation-request')`
 
 func (db *PostgreSQL) PublisherHistory(ctx context.Context, name string, before int64, limit int) (*apiv0.PublisherHistory, error) {
@@ -87,7 +87,7 @@ func (db *PostgreSQL) RequestRevalidation(ctx context.Context, name, version, ac
 			return nil, err
 		}
 		var revision time.Time
-		err := tx.QueryRow(ctx, `SELECT updated_at FROM servers WHERE server_name=$1 AND version=$2
+		err := tx.QueryRow(ctx, `SELECT COALESCE(content_updated_at, updated_at) FROM servers WHERE server_name=$1 AND version=$2
  AND moderation_hold AND status='deleted' FOR SHARE`, name, version).Scan(&revision)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
