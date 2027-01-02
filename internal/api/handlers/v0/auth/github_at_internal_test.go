@@ -44,11 +44,14 @@ func TestGitHubOwnerGrants(t *testing.T) {
 	}
 	actions := &GitHubOIDCHandler{}
 	for _, id := range []string{"", "0", "-1", "unknown", "9223372036854775808"} {
-		if len(actions.buildPermissions(&GitHubOIDCClaims{RepositoryOwner: "example", RepositoryOwnerID: id})) != 0 {
+		perms, err := actions.buildPermissions(&GitHubOIDCClaims{RepositoryOwner: "example", RepositoryOwnerID: id})
+		require.NoError(t, err)
+		if len(perms) != 0 {
 			t.Fatalf("granted a namespace for invalid ID %q", id)
 		}
 	}
-	org := actions.buildPermissions(&GitHubOIDCClaims{RepositoryOwner: "example", RepositoryOwnerID: "456"})
+	org, err := actions.buildPermissions(&GitHubOIDCClaims{RepositoryOwner: "example", RepositoryOwnerID: "456"})
+	require.NoError(t, err)
 	if len(org) != 1 || org[0] != grants[1] {
 		t.Fatal("organization grants must agree across both authentication methods")
 	}

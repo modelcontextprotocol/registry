@@ -31,8 +31,11 @@ type GitHubOIDCTokenExchangeInput struct {
 // GitHubOIDCClaims represents the claims we need from a GitHub OIDC token
 type GitHubOIDCClaims struct {
 	jwt.RegisteredClaims
-	RepositoryOwnerID string `json:"repository_owner_id"`
-	RepositoryOwner   string `json:"repository_owner"` // e.g., "octo-org"
+	RepositoryOwnerID                  string          `json:"repository_owner_id"`
+	RepositoryOwner                    string          `json:"repository_owner"`
+	Environment                        string          `json:"environment,omitempty"`
+	RepoPropertyMCPRegistryPublish     json.RawMessage `json:"repo_property_mcp_registry_publish,omitempty"`
+	RepoPropertyMCPRegistryEnvironment string          `json:"repo_property_mcp_registry_environment,omitempty"`
 }
 
 // JWKS represents a JSON Web Key Set
@@ -399,7 +402,10 @@ func (h *GitHubOIDCHandler) ExchangeToken(ctx context.Context, oidcToken string)
 	}
 
 	// Extract repository information and build permissions
-	permissions := h.buildPermissions(claims)
+	permissions, err := h.buildPermissions(claims)
+	if err != nil {
+		return nil, err
+	}
 
 	// Create JWT claims with GitHub OIDC info
 	jwtClaims := auth.JWTClaims{
@@ -417,23 +423,27 @@ func (h *GitHubOIDCHandler) ExchangeToken(ctx context.Context, oidcToken string)
 	return tokenResponse, nil
 }
 
-func (h *GitHubOIDCHandler) buildPermissions(claims *GitHubOIDCClaims) []auth.Permission {
-	permissions := []auth.Permission{}
-
-	// Validate repository owner name
-	ownerID, err := strconv.ParseInt(claims.RepositoryOwnerID, 10, 64)
-	if err != nil || ownerID <= 0 || !isValidGitHubName(claims.RepositoryOwner) {
-		return nil
+func (h *GitHubOIDCHandler) buildPermissions(claims *GitHubOIDCClaims) ([]auth.Permission, error) {
+	if err := validateOIDCEnvironment(claims); err != nil {
+		return nil, err
 	}
 
-	// Grant publish permissions for the repository owner's namespace
-	// We grant io.github.<owner>/* rather than io.github./repo/* because many people have monorepo setups where they want to deploy multiple servers from
-	// This also reflects GitHub's permission model, in that GitHub Actions can push to any GitHub package in the repository owner's namespace (e.g. for GHCR)
-	permissions = append(permissions, auth.Permission{
+	ownerID, err := strconv.ParseInt(claims.RepositoryOwnerID, 10, 64)
+	if err != nil || ownerID <= 0 || !isValidGitHubName(claims.RepositoryOwner) {
+		if claims.RepoPropertyMCPRegistryPublish != nil {
+			return nil, fmt.Errorf("invalid repository owner or owner ID")
+		}
+		return nil, nil
+	}
+
+	// Only omission preserves the existing namespace grant. An explicit
+	// null, empty or invalid property must never grant the whole namespace.
+	if claims.RepoPropertyMCPRegistryPublish != nil {
+		return buildScopedOIDCPermissions(claims.RepositoryOwner, ownerID, claims.RepoPropertyMCPRegistryPublish)
+	}
+	return []auth.Permission{{
 		Action:          auth.PermissionActionPublish,
 		ResourcePattern: fmt.Sprintf("io.github.%s/*", claims.RepositoryOwner),
 		GitHubOwnerID:   ownerID,
-	})
-
-	return permissions
+	}}, nil
 }

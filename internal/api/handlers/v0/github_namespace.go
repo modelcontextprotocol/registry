@@ -51,7 +51,9 @@ func githubWriteContext(ctx context.Context, claims *auth.JWTClaims, name string
 	}
 	namespace, _, _ := strings.Cut(name, "/")
 	for _, p := range claims.Permissions {
-		if p.ResourcePattern == namespace+"/*" {
+		// A scoped Actions grant proves ownership only for this exact server.
+		exact := claims.AuthMethod == auth.MethodGitHubOIDC && p.Action == auth.PermissionActionPublish && p.ResourcePattern == name
+		if exact || p.ResourcePattern == namespace+"/*" {
 			return database.WithGitHubOwner(ctx, namespace, p.GitHubOwnerID)
 		}
 	}
