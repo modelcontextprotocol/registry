@@ -913,7 +913,6 @@ func TestRecalculateLatest_RestoringHigherVersionPromotesIt(t *testing.T) {
 }
 
 func TestCreateServerPromotesNewVersionWhenCurrentLatestIsDeleted(t *testing.T) {
-	ctx := context.Background()
 	tests := []struct {
 		name          string
 		initialStatus model.Status
@@ -930,6 +929,7 @@ func TestCreateServerPromotesNewVersionWhenCurrentLatestIsDeleted(t *testing.T) 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			db := database.NewTestDB(t)
+			ctx := t.Context()
 			svc := NewRegistryService(db, &config.Config{EnableRegistryValidation: false})
 			serverName := "com.example/latest-regression"
 
