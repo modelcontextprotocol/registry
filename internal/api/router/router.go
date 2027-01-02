@@ -231,6 +231,13 @@ func NewHumaAPI(cfg *config.Config, registry service.RegistryService, mux *http.
 	// Add /metrics for Prometheus metrics using promhttp
 	mux.Handle("/metrics", metrics.PrometheusHandler())
 
+	// Only an explicitly configured, read-only thumbnail cache enables icons.
+	ui := v0.GetUIHTML()
+	if cfg.UIIconsDir != "" {
+		mux.Handle("GET /ui/icons/{file}", v0.UIIcons(cfg.UIIconsDir))
+		ui = strings.Replace(ui, "<html ", "<html data-thumbnails ", 1)
+	}
+
 	// Add UI and 404 handler for all other routes
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/" {
@@ -256,7 +263,7 @@ func NewHumaAPI(cfg *config.Config, registry service.RegistryService, mux *http.
 					"frame-ancestors 'none'; "+
 					"base-uri 'self'; "+
 					"form-action 'self'")
-			_, err := w.Write([]byte(v0.GetUIHTML()))
+			_, err := w.Write([]byte(ui))
 			if err != nil {
 				http.Error(w, "Failed to write response", http.StatusInternalServerError)
 			}

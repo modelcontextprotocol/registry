@@ -35,6 +35,7 @@ type Config struct {
 	DatabaseURL            string `env:"DATABASE_URL" envDefault:"postgres://localhost:5432/mcp-registry?sslmode=disable"`
 	DatabaseMaxConnections int32  `env:"DATABASE_MAX_CONNECTIONS" envDefault:"60"`
 	DatabaseMinConnections int32  `env:"DATABASE_MIN_CONNECTIONS" envDefault:"10"`
+	UIIconsDir             string `env:"UI_ICONS_DIR"`
 	PreparedListingJSON    bool   `env:"PREPARED_LISTING_JSON" envDefault:"false"`
 	EnableAICatalog        bool   `env:"ENABLE_AI_CATALOG" envDefault:"false"`
 	AICatalogBucket        string `env:"AI_CATALOG_BUCKET"`

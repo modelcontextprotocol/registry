@@ -97,6 +97,22 @@ The endpoint is disabled by default. It projects [AI Catalog v0.9](https://githu
 
 By default each process builds its own in-memory snapshot at startup and every 15 minutes. Hosted deployments can [share a snapshot through Cloud Storage](deploy/README.md#shared-ai-catalog). A failed refresh retries after one minute. If the uncompressed catalog exceeds 128 MiB, the refresh fails and preserves the previous snapshot. The endpoint returns HTTP 503 until the first successful build or if the last success is an hour old. Clients can cache responses for 60 seconds and revalidate with `If-None-Match` using the ETag for their chosen encoding.
 
+#### Optional UI thumbnails
+
+The Registry UI can display server icons from a read-only directory. The browser requests only same-origin PNGs. The API never fetches icons on a cache miss. Leave `MCP_REGISTRY_UI_ICONS_DIR` unset to disable thumbnail requests and the route.
+
+1. Select and review records from `/v0.1/servers?version=latest`. Follow `metadata.nextCursor` for more pages. Save the selected response pages as consecutive JSON objects in `approved-pages.json`, retaining each record's official metadata.
+2. Run the builder separately from the API, without credentials and with restricted network access. It contacts the selected publishers. Use a new directory for every run.
+
+   ```bash
+   go run ./cmd/registry-icons -out ./icons-next < approved-pages.json
+   ```
+
+3. Check the exit status and generated count before activating a snapshot. Individual downloads or decodes can fail. Keep the previous snapshot if a refresh fails or coverage drops unexpectedly.
+4. Publish the directory atomically, preserving modification times. Mount it read-only on every replica, ensure the API user can read the files (created with mode `0600`), and set `MCP_REGISTRY_UI_ICONS_DIR` to its mounted path. Refresh daily and replace the whole snapshot to remove withdrawn icons.
+
+The builder considers active latest records only. It accepts up to 10,000 distinct sources, taking the first 100 per host. It uses the hosted URL checks, requires HTTPS without redirects, and re-encodes PNG, JPEG and WebP images up to 512 KiB and 2048 pixels per side as PNGs up to 120 pixels per side. SVGs are skipped. The UI needs Web Crypto (HTTPS or localhost) to compute the thumbnail key. Files older than 48 hours are ignored and responses can be cached for five minutes. Cards remain usable without an icon.
+
 #### Publishing a server
 
 Publishing an MCP server does **not** happen through a pull request to this repository. Adding a `server.json`, a server directory, or an entry in `data/seed.json` will not publish or list your server, even if the PR is merged. Use the `mcp-publisher` CLI from your server's own project instead.

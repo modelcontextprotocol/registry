@@ -320,10 +320,9 @@
                 header.onclick = () => toggleDetails(card, item);
                 header.innerHTML = `
                     <div class="flex items-start justify-between gap-3 mb-2">
-                        ${renderIcon(server)}
                         <div class="flex-1 min-w-0">
                             <h3 class="font-semibold text-gray-900 text-base ${identity.titleWrapClass}">${escapeHtml(identity.displayTitle)}</h3>
-                            ${identity.technicalName ? `<p class="text-xs text-gray-500 leading-tight mt-0.5 break-all">${escapeHtml(identity.technicalName)}</p>` : ''}
+                            ${identity.technicalName ? `<p class="text-xs text-gray-500 leading-tight mt-0.5 break-words">${escapeHtml(identity.technicalName)}</p>` : ''}
                         </div>
                         <span class="text-xs text-gray-500 font-medium whitespace-nowrap">v${escapeHtml(server.version)}</span>
                     </div>
@@ -333,6 +332,7 @@
                     </div>
                 `;
 
+                renderIcon(header.firstElementChild, server);
                 card.appendChild(header);
                 container.appendChild(card);
             });
@@ -421,10 +421,9 @@
                 header.onclick = () => toggleDetails(card, item);
                 header.innerHTML = `
                     <div class="flex items-start justify-between gap-3 mb-2">
-                        ${renderIcon(server)}
                         <div class="flex-1 min-w-0">
                             <h3 class="font-semibold text-gray-900 text-base ${identity.titleWrapClass}">${escapeHtml(identity.displayTitle)}</h3>
-                            ${identity.technicalName ? `<p class="text-xs text-gray-500 leading-tight mt-0.5 break-all">${escapeHtml(identity.technicalName)}</p>` : ''}
+                            ${identity.technicalName ? `<p class="text-xs text-gray-500 leading-tight mt-0.5 break-words">${escapeHtml(identity.technicalName)}</p>` : ''}
                         </div>
                         <span class="text-xs text-gray-500 font-medium whitespace-nowrap">v${escapeHtml(server.version)}</span>
                     </div>
@@ -434,6 +433,7 @@
                     </div>
                 `;
 
+                renderIcon(header.firstElementChild, server);
                 card.appendChild(header);
                 container.appendChild(card);
             });
@@ -590,15 +590,14 @@
         function isSafeIconSrc(src) {
             if (typeof src !== 'string') return false;
             try {
-                return new URL(src, window.location.href).protocol === 'https:';
+                return new URL(src).protocol === 'https:';
             } catch {
                 return false;
             }
         }
 
         // Smallest icon at least as large as the rendered size in device pixels,
-        // so it stays crisp without pulling a needlessly large file. Scalable
-        // icons and icons with omitted sizes (usable at any size) win outright.
+        // so the thumbnail stays crisp. Icons with omitted sizes win outright.
         // `theme: 'dark'` means "for a dark background"; this UI is light, so those
         // are used only when nothing else is available.
         const ICON_RENDER_PX = 40;
@@ -617,24 +616,41 @@
                 : requiredPx * 100 + (requiredPx - Math.max(...widths));
         }
 
-        function pickIcon(server) {
+        function iconSources(server) {
             const icons = Array.isArray(server?.icons) ? server.icons : [];
-            const usable = icons.filter((i) => i && isSafeIconSrc(i.src));
-            if (!usable.length) return null;
-            const preferred = usable.filter((i) => i.theme !== 'dark');
-            const pool = preferred.length ? preferred : usable;
-            return pool.reduce((best, i) => (iconScore(i) < iconScore(best) ? i : best));
+            const usable = icons.filter((i) => i && isSafeIconSrc(i.src)
+                && i.mimeType !== 'image/svg+xml' && !/\.svg$/i.test(i.src));
+            usable.sort((a, b) => Number(a.theme === 'dark') - Number(b.theme === 'dark')
+                || iconScore(a) - iconScore(b));
+            // A snapshot may only contain the second choice. Bound retries per card.
+            return [...new Set(usable.map(i => i.src))].slice(0, 2);
         }
 
-        // alt is intentionally empty: the icon sits beside the server name, so
-        // announcing it again is noise for screen readers. A broken or blocked
-        // image removes itself rather than leaving a placeholder in the layout.
-        function renderIcon(server) {
-            const icon = pickIcon(server);
-            if (!icon) return '';
-            return `<img src="${escapeAttr(icon.src)}" alt=""
-                    class="w-10 h-10 rounded flex-shrink-0 object-contain bg-white border border-gray-200"
-                    loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">`;
+        // Look up a prebuilt PNG on this origin. Never use publisher URLs or
+        // the selected API base as an image source, including on a cache miss.
+        function renderIcon(row, server) {
+            if (!document.documentElement.hasAttribute('data-thumbnails') || !window.crypto?.subtle) return;
+            const sources = iconSources(server);
+            if (!sources.length) return;
+            const img = new Image();
+            img.alt = ''; // The adjacent heading already identifies the server.
+            img.className = 'w-10 h-10 rounded flex-shrink-0 object-contain bg-white border border-gray-200';
+            img.loading = 'lazy';
+            img.referrerPolicy = 'no-referrer';
+            async function loadNext() {
+                const src = sources.shift();
+                if (!src) return img.remove();
+                try {
+                    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(src));
+                    const key = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+                    img.src = `/ui/icons/${key}.png`;
+                } catch {
+                    img.remove();
+                }
+            }
+            img.onerror = loadNext;
+            row.prepend(img);
+            loadNext();
         }
 
         function formatDate(dateStr) {
