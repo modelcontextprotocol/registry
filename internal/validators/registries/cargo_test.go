@@ -12,8 +12,10 @@ import (
 	"testing"
 
 	"github.com/modelcontextprotocol/registry/internal/validators/registries"
+	apiv0 "github.com/modelcontextprotocol/registry/pkg/api/v0"
 	"github.com/modelcontextprotocol/registry/pkg/model"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestValidateCargo_RealPackages(t *testing.T) {
@@ -497,6 +499,11 @@ func TestValidateCargoCombinedFixture(t *testing.T) {
 				url.PathEscape(tt.crateName), url.PathEscape(tt.version))
 			staticPath := "/readme-static/" + url.PathEscape(tt.crateName)
 
+			if r.URL.Path == "/api/v1/crates/"+url.PathEscape(tt.crateName) {
+				http.Error(w, "not found", http.StatusNotFound)
+				return
+			}
+
 			if r.URL.Path == metaPath {
 				lastMetaPath.Store(r.URL.Path)
 				if tt.metaStatus != http.StatusOK {
@@ -565,6 +572,48 @@ func TestValidateCargoCombinedFixture(t *testing.T) {
 			} else {
 				assert.NoError(t, err)
 			}
+		})
+	}
+}
+
+// The publisher CLI retries only package_version_not_found, so a crate that exists
+// without the requested version must be told apart from a crate that does not exist.
+func TestValidateCargo_MissingVersionCode(t *testing.T) {
+	tests := []struct {
+		name        string
+		crateStatus int
+		wantCode    string
+		wantMessage string
+	}{
+		{"crate exists", http.StatusOK, apiv0.PackageVersionNotFound, "exists, but version '9.9.9' was not found"},
+		{"crate missing", http.StatusNotFound, apiv0.PackageInvalid, "'demo-crate' not found on crates.io"},
+		{"crate probe rate-limited", http.StatusTooManyRequests, apiv0.PackageRegistryUnavailable, "transient"},
+		{"crate probe upstream error", http.StatusBadGateway, apiv0.PackageRegistryUnavailable, "transient"},
+		{"crate probe unexpected status", http.StatusTeapot, apiv0.PackageInvalid, "version '9.9.9' not found on crates.io"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var srv *httptest.Server
+			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/crates/demo-crate/9.9.9/readme":
+					_ = json.NewEncoder(w).Encode(map[string]string{"url": srv.URL + "/static"})
+				case "/static", "/api/v1/crates/demo-crate/9.9.9":
+					http.Error(w, "not found", http.StatusNotFound)
+				case "/api/v1/crates/demo-crate":
+					w.WriteHeader(tt.crateStatus)
+				default:
+					t.Errorf("unexpected path %q", r.URL.Path)
+				}
+			}))
+			defer srv.Close()
+
+			pkg := model.Package{RegistryType: model.RegistryTypeCargo, RegistryBaseURL: srv.URL, Identifier: "demo-crate", Version: "9.9.9"}
+			err := registries.ValidateCargoREADME(context.Background(), pkg, "io.github.test/demo")
+			var failure *registries.ValidationError
+			require.ErrorAs(t, err, &failure)
+			assert.Equal(t, tt.wantCode, failure.Code)
+			assert.Contains(t, err.Error(), tt.wantMessage)
 		})
 	}
 }
