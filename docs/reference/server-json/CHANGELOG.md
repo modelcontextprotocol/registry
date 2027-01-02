@@ -6,6 +6,31 @@ Changes to the server.json schema and format.
 
 This section tracks changes that are in development and not yet released. The draft schema is available at [`server.schema.json`](./draft/server.schema.json) in this repository.
 
+### Added
+
+#### Optional `moneyMovement` Declaration ([#1977](https://github.com/modelcontextprotocol/registry/issues/1977))
+
+Publishers can now state whether the server's tools can move money: create a payment, transfer, refund, card charge or crypto transfer.
+
+- `grade` (required inside the object): `none`, `link`, `proposes`, `settles` or `unknown`. It is the strongest money action the server can take without a human signature. `none` means no money movement only, not read-only and not a sign that a client may call the server unattended; other side effects stay with tool annotations such as `readOnlyHint` and `destructiveHint`.
+- `keyHolder` (optional): `user`, `agent` or `server`.
+- `limitEnforcedBy` (optional): `none`, `client`, `server` or `chain`.
+
+`keyHolder` and `limitEnforcedBy` describe what happens once someone signs. A server.json without `moneyMovement` MUST be read as `unknown`, never as `none`.
+
+**Example:**
+```json
+{
+  "moneyMovement": {
+    "grade": "proposes",
+    "keyHolder": "user",
+    "limitEnforcedBy": "chain"
+  }
+}
+```
+
+**Migration:** No changes required. The object is optional and existing servers are read as `unknown`.
+
 ### Changed
 
 #### Transport URL Pattern Now Accepts Template Variables
